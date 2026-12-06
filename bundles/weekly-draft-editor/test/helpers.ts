@@ -33,14 +33,14 @@ export async function cli(
   let out = "";
   let err = "";
   const code = await runCli(["--state-dir", stateDir, ...args], {
-    stdout(chunk) {
-      out += chunk;
+    out(text: string) {
+      out += `${text}\n`;
     },
-    stderr(chunk) {
-      err += chunk;
+    err(text: string) {
+      err += `${text}\n`;
     },
-    stdin: new Uint8Array(),
-    isTTY: false,
+    tty: false,
+    confirm: () => Promise.resolve(false),
   });
   return { code, out, err };
 }

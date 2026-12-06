@@ -5,4 +5,5 @@ This repository hosts incubating domain IPAB App Bundles that consume published
 
 - Do not reference `ipab` core source paths across repositories.
 - Use `pnpm check` for daily static checks, builds, lint and unit/mock tests.
-- Mature bundles may graduate into dedicated repositories under `silvermoon-work`.
+- Mature bundles may graduate into dedicated repositories under
+  `silvermoon-work`.
