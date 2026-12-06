@@ -391,15 +391,23 @@ describe(
     it("covers browser loader caching, mountCraftBrowser hydration, unstarted/error states, and SSR idle state", async () => {
       const visionFactory = await compileViewerFromSource(VISION_VIEWER_SOURCE);
       let importCalls = 0;
-      const loader = createBrowserViewerLoader("http://127.0.0.1:8080/", () => {
-        importCalls++;
-        return Promise.resolve({ default: visionFactory });
-      });
+      const importedUrls: string[] = [];
+      const loader = createBrowserViewerLoader(
+        "http://127.0.0.1:8080/frame/index.html",
+        (url) => {
+          importCalls++;
+          importedUrls.push(url);
+          return Promise.resolve({ default: visionFactory });
+        },
+      );
       const f1 = await loader("bafyview1", "viewer.mjs");
       const f2 = await loader("bafyview1", "viewer.mjs");
       expect(f1).toBe(visionFactory);
       expect(f2).toBe(visionFactory);
       expect(importCalls).toBe(1);
+      expect(importedUrls).toEqual([
+        "http://127.0.0.1:8080/resources/viewer/bafyview1/viewer.mjs",
+      ]);
 
       const badLoader = createBrowserViewerLoader(
         "http://127.0.0.1:8080/",

@@ -107,7 +107,7 @@ function ViewerHost(props: ViewerHostProps) {
         readonly ViewerComponent: ComponentType<CraftViewerProps>;
       }
     | { readonly kind: "error"; readonly message: string }
-  >(loadViewer ? { kind: "loading" } : { kind: "idle" });
+  >({ kind: "idle" });
 
   useEffect(() => {
     if (!loadViewer) {

@@ -25,7 +25,7 @@ export function createBrowserViewerLoader(
     if (cached) return cached;
 
     const url = new URL(
-      `./resources/viewer/${encodeURIComponent(viewerCid)}/${entry}`,
+      `/resources/viewer/${encodeURIComponent(viewerCid)}/${entry}`,
       baseHref,
     ).href;
 
