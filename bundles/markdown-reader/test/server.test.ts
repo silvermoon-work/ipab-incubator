@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runWebApp } from "@ipab/web-app";
-import type * as WebApp from "@ipab/web-app";
+import { runWebApp } from "@ipab/web-app-sdk";
+import type * as WebApp from "@ipab/web-app-sdk";
 import type { ReaderContext } from "../src/server/reader.js";
 import "react-dom/server";
 import "../src/shared/Reader.js";
 import "../src/server/reader.js";
 
-vi.mock("@ipab/web-app", async (original) => ({
+vi.mock("@ipab/web-app-sdk", async (original) => ({
   ...(await original<typeof WebApp>()),
   runWebApp: vi.fn(),
 }));

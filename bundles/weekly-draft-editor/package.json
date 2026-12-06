@@ -19,7 +19,7 @@
   "dependencies": {
     "@ipab/open-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
-    "@ipab/web-app": "catalog:",
+    "@ipab/web-app-sdk": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "zod": "catalog:"
   },

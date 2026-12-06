@@ -16,7 +16,7 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "dependencies": {
-    "@ipab/web-app": "catalog:",
+    "@ipab/web-app-sdk": "catalog:",
     "multiformats": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

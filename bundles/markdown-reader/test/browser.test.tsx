@@ -3,11 +3,11 @@ import { act, createElement, isValidElement } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import type * as ReactDomClient from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectWebApp } from "@ipab/web-app/browser";
+import { connectWebApp } from "@ipab/web-app-sdk/browser";
 import { Reader } from "../src/shared/Reader.js";
 import type { LoadPage, ReaderPage } from "../src/shared/model.js";
 
-vi.mock("@ipab/web-app/browser", () => ({ connectWebApp: vi.fn() }));
+vi.mock("@ipab/web-app-sdk/browser", () => ({ connectWebApp: vi.fn() }));
 vi.mock("react-dom/client", async (original) => ({
   ...(await original<typeof ReactDomClient>()),
   hydrateRoot: vi.fn(),

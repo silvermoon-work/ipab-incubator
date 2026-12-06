@@ -1,4 +1,4 @@
-import { connectWebApp } from "@ipab/web-app/browser";
+import { connectWebApp } from "@ipab/web-app-sdk/browser";
 import { z } from "zod";
 import {
   CHUNK_SIZE,

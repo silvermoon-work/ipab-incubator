@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { defineWebAppMethod } from "@ipab/web-app";
+import { defineWebAppMethod } from "@ipab/web-app-sdk";
 import type { OpenSession } from "@ipab/open-sdk";
 import { z } from "zod";
 import {

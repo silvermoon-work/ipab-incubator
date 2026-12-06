@@ -1,12 +1,12 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WebAppMethod } from "@ipab/web-app";
+import type { WebAppMethod } from "@ipab/web-app-sdk";
 import { bugWeb, renderBug } from "../src/web.js";
 import { sessionFixture } from "./fixtures.js";
 import { mountBug } from "../src/browser.js";
 
 const bridge = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock("@ipab/web-app/browser", () => ({ connectWebApp: bridge.connect }));
+vi.mock("@ipab/web-app-sdk/browser", () => ({ connectWebApp: bridge.connect }));
 afterEach(() => vi.restoreAllMocks());
 
 async function setup() {

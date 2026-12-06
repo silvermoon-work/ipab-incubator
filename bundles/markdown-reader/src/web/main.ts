@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { hydrateRoot } from "react-dom/client";
-import { connectWebApp } from "@ipab/web-app/browser";
+import { connectWebApp } from "@ipab/web-app-sdk/browser";
 import { Reader } from "../shared/Reader.js";
 import { parsePage, record, string, type LoadPage } from "../shared/model.js";
 import "./style.css";

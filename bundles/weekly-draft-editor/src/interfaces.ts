@@ -1,4 +1,4 @@
-import { defineWebAppMethod } from "@ipab/web-app";
+import { defineWebAppMethod } from "@ipab/web-app-sdk";
 import type { OpenSession } from "@ipab/open-sdk";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
