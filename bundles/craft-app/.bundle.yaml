@@ -1,0 +1,5 @@
+title: Craft App Source
+description:
+  Layered Craft & Blueprint progressive concretization host Web App source.
+entry: package.json
+type: .bundle-type.yaml
