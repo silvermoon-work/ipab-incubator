@@ -1,0 +1,4 @@
+title: Product Profile Bundle 与 Viewer 设计
+description: 产品介绍内容类型与只读查看 App 的设计草案，尚未实现。
+entry: proposal.md
+type: .bundle-type.yaml
