@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  connectWebApp,
-  type WebAppConnection,
-} from "@ipab/web-app-sdk/browser";
+  connectMcpAppView,
+  type McpAppViewClient,
+} from "@ipab/open-sdk/mcp-apps/view";
 import type { Draft } from "../src/model.js";
-vi.mock("@ipab/web-app-sdk/browser", () => ({ connectWebApp: vi.fn() }));
+vi.mock("@ipab/open-sdk/mcp-apps/view", () => ({ connectMcpAppView: vi.fn() }));
 class Element extends EventTarget {
   value = "";
   textContent = "";
@@ -58,7 +58,9 @@ function fixture() {
     body: "Body",
   };
   let hash = "first";
-  const request = vi.fn<WebAppConnection["request"]>((name, input) => {
+  const request = vi.fn<
+    (name: string, input?: Record<string, unknown>) => Promise<unknown>
+  >((name, input) => {
     if (name === "read_draft")
       return Promise.resolve(JSON.stringify({ draft, hash }));
     if (name === "validate_submission")
@@ -70,8 +72,7 @@ function fixture() {
         }),
       );
     if (name === "update_draft") {
-      if (typeof input !== "string") throw new Error("Expected encoded draft");
-      const update = JSON.parse(input) as {
+      const update = input as {
         draft: Draft;
         expectedModelHash: string;
       };
@@ -83,18 +84,21 @@ function fixture() {
     return Promise.resolve(JSON.stringify({ bundleCid: "saved", errors: [] }));
   });
   const close = vi.fn();
-  vi.mocked(connectWebApp).mockResolvedValue({
-    request,
-    download: vi.fn(),
-    close,
-    onEvent: vi.fn(),
+  const callTool = vi.fn<McpAppViewClient["callTool"]>(async (name, input) => {
+    const result = await request(name, input);
+    return { content: [{ type: "text", text: result }] };
   });
+  vi.mocked(connectMcpAppView).mockResolvedValue({
+    callTool,
+    close,
+  } as unknown as McpAppViewClient);
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", window);
   return {
     nodes,
     window,
     request,
+    callTool,
     close,
     change() {
       draft = { ...draft, title: "Agent" };
@@ -120,6 +124,60 @@ afterEach(() => {
   vi.resetModules();
 });
 describe("Weekly browser editor", { tags: ["mock"] }, () => {
+  it("reads structured MCP results and displays preserved read-only attachment references", async () => {
+    const ui = fixture();
+    ui.callTool.mockResolvedValueOnce({
+      structuredContent: {
+        hash: "first",
+        draft: {
+          kind: "weekly-contribution",
+          version: 1,
+          title: "With files",
+          body: "Body",
+          authors: ["Author"],
+          attachments: [
+            {
+              id: "image",
+              path: "assets/image.png",
+              mediaType: "image/png",
+              alt: "Screenshot",
+            },
+          ],
+        },
+      },
+    });
+    await import("../src/browser.js");
+    await flush();
+    expect(ui.nodes.title!.value).toBe("With files");
+    expect(ui.nodes["author-mode"]!.value).toBe("named");
+    expect(ui.nodes.attachments!.childElementCount).toBe(1);
+    await ui.event("draft", "input");
+    await ui.event("draft", "submit");
+    expect(
+      ui.request.mock.calls.find(([name]) => name === "update_draft")?.[1],
+    ).toMatchObject({
+      draft: { attachments: [{ path: "assets/image.png" }] },
+    });
+  });
+  it.each([
+    [
+      { isError: true, content: [{ type: "text", text: "Draft conflict" }] },
+      "Draft conflict",
+    ],
+    [{ isError: true }, "Editor action failed."],
+    [{ content: [] }, "Invalid editor response."],
+  ])(
+    "reports MCP tool errors without interpreting them as successful actions (%j)",
+    async (result, message) => {
+      const ui = fixture();
+      await import("../src/browser.js");
+      await flush();
+      ui.callTool.mockResolvedValueOnce(result);
+      await ui.event("checkpoint");
+      expect(ui.nodes.status!.textContent).toBe(message);
+      expect(ui.nodes.saved!.textContent).toBe("");
+    },
+  );
   it("shares edits, preserves dirty forms on Agent changes and exports without publishing", async () => {
     const ui = fixture();
     await import("../src/browser.js");
@@ -150,10 +208,13 @@ describe("Weekly browser editor", { tags: ["mock"] }, () => {
       ui.request.mock.calls
         .filter(([name]) => name === "update_draft")
         .at(-1)?.[1],
-    ).toContain('"authors":["Author One","Author Two"]');
+    ).toMatchObject({ draft: { authors: ["Author One", "Author Two"] } });
     await ui.event("validate");
     await ui.event("prepare");
     await ui.event("checkpoint");
+    expect(ui.nodes.status!.textContent).toContain(
+      "ipab --swarm local fs set snapshots/draft CID",
+    );
     expect(ui.nodes.handoff!.textContent).toContain("saved");
     expect(ui.nodes.saved!.textContent).toContain("saved");
     await ui.event("finish");
@@ -178,9 +239,12 @@ describe("Weekly browser editor", { tags: ["mock"] }, () => {
       ui.request.mock.calls
         .filter(([name]) => name === "update_draft")
         .at(-1)?.[1],
-    ).toContain('"authors":[]');
+    ).toMatchObject({ draft: { authors: [] } });
     ui.window.confirm.mockReturnValue(false);
     await ui.event("cancel");
+    expect(ui.window.confirm).toHaveBeenLastCalledWith(
+      expect.stringContaining("ipab --swarm local fs set snapshots/draft CID"),
+    );
     expect(ui.close).not.toHaveBeenCalled();
     ui.window.confirm.mockReturnValue(true);
     await ui.event("cancel");

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { encodeSchema } from "@ipab/bundle/data";
 import { createOpenSession } from "@ipab/open-sdk";
 import type { OpenStorage } from "@ipab/open-sdk";
@@ -17,10 +18,10 @@ import {
 } from "../src/model.js";
 import type { Draft } from "../src/model.js";
 import { renderEditor } from "../src/page.js";
-import { draftMcp, draftWeb } from "../src/interfaces.js";
+import { draftMcpApp, DRAFT_VIEW_URI } from "../src/interfaces.js";
+import { createMcpAppServer } from "@ipab/open-sdk/mcp-apps";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { vi } from "vitest";
 
 const blank: Draft = {
   kind: "weekly-contribution",
@@ -288,41 +289,47 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
     await work.session.close();
   });
   it("renders a non-publishing editor with escaped input metadata", () => {
-    const html = renderEditor("<script>");
-    expect(html).not.toContain("<script>");
+    const html = renderEditor("<script>", 'console.log("</script>")');
     expect(html).toContain("&#60;script&#62;");
     expect(html).toContain("Nothing here submits to Weekly");
-    expect(html).toContain('src="draft.js"');
+    expect(html).toContain('console.log("<\\/script>")');
+    expect(html).not.toContain('src="');
   });
-  it("uses the same Web and MCP actions for reading, editing, handoff and completion", async () => {
+  it("uses the same MCP Apps actions for reading, editing, handoff and completion", async () => {
     const work = await fixture(filled);
-    const server = draftMcp(work.session);
+    const server = createMcpAppServer(draftMcpApp, work.session, {
+      readAppAsset: () =>
+        Promise.resolve(new TextEncoder().encode("/* offline view */")),
+    });
     const client = new Client({ name: "weekly-test", version: "1" });
     const [left, right] = InMemoryTransport.createLinkedPair();
-    const call = () => ({
-      signal: new AbortController().signal,
-      emit: vi.fn(),
-    });
     try {
       await server.connect(right);
       await client.connect(left);
       const tools = (await client.listTools()).tools;
       expect(tools.map((tool) => tool.name)).toContain("prepare_contribution");
-      const resource = (await client.listResources()).resources[0]!;
       expect(
-        (await client.readResource({ uri: resource.uri })).contents[0],
+        (
+          await client.readResource({
+            uri: `ipab://bundle/${work.original}/draft`,
+          })
+        ).contents[0],
       ).toMatchObject({
         text: JSON.stringify({ draft: filled, hash: hashDraft(filled) }),
       });
-      const web = draftWeb(work.session);
-      expect(await web.renderFrontend()).toContain("Weekly Draft Studio");
-      await web.handlers.update_draft.invoke(
-        JSON.stringify({
+      const view = await client.readResource({ uri: DRAFT_VIEW_URI });
+      expect(view.contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
+      expect(
+        z.object({ text: z.string() }).parse(view.contents[0]).text,
+      ).toContain("Weekly Draft Studio");
+      expect(JSON.stringify(view)).toContain("/* offline view */");
+      await client.callTool({
+        name: "update_draft",
+        arguments: {
           expectedModelHash: hashDraft(filled),
           draft: { ...filled, title: "Human edit" },
-        }),
-        call(),
-      );
+        },
+      });
       const response = await client.callTool({
         name: "read_draft",
         arguments: {},
@@ -347,10 +354,6 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       expect(
         (await client.callTool({ name: "checkpoint", arguments: {} })).isError,
       ).not.toBe(true);
-      await web.handlers.read_draft.invoke("{}", call());
-      await web.handlers.validate_submission.invoke("{}", call());
-      await web.handlers.prepare_contribution.invoke("{}", call());
-      await web.handlers.checkpoint.invoke("{}", call());
       expect(
         (await client.callTool({ name: "finish", arguments: {} })).isError,
       ).not.toBe(true);
@@ -360,14 +363,11 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       await server.close();
       await work.session.close();
     }
-    const other = await fixture();
-    await draftWeb(other.session).handlers.cancel.invoke("{}", call());
-    expect(other.submitted()).toBeUndefined();
-    const finishing = await fixture(filled);
-    await draftWeb(finishing.session).handlers.finish.invoke("{}", call());
-    expect(finishing.submitted()).toBeDefined();
     const cancelled = await fixture();
-    const cancellationServer = draftMcp(cancelled.session);
+    const cancellationServer = createMcpAppServer(
+      draftMcpApp,
+      cancelled.session,
+    );
     const cancellationClient = new Client({ name: "cancel", version: "1" });
     const [a, b] = InMemoryTransport.createLinkedPair();
     try {
@@ -381,6 +381,27 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       await cancellationClient.close();
       await cancellationServer.close();
       await cancelled.session.close();
+    }
+  });
+  it("requires offline view assets and forwards request cancellation", async () => {
+    const work = await fixture();
+    try {
+      const view = draftMcpApp.views[0]!;
+      await expect(view.renderHtml(work.session, {})).rejects.toThrow(
+        "asset reader",
+      );
+      const signal = AbortSignal.abort(new Error("View cancelled"));
+      await expect(
+        view.renderHtml(work.session, {
+          signal,
+          readAppAsset: (_path, options) => {
+            options?.signal?.throwIfAborted();
+            return Promise.resolve(new Uint8Array());
+          },
+        }),
+      ).rejects.toThrow("View cancelled");
+    } finally {
+      await work.session.close();
     }
   });
 });

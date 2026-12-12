@@ -33,7 +33,7 @@ export async function prebuild() {
   if (!output) throw new Error("Use prepareApp to provide IPAB_BUILD_DIR.");
   for (const [entry, outfile, platform, format] of [
     ["main.ts", "app.cjs", "node", "cjs"],
-    ["browser.ts", join("web", "draft.js"), "browser", "iife"],
+    ["browser.ts", join("mcp", "draft.js"), "browser", "iife"],
   ])
     await build({
       entryPoints: [join(root, "src", entry)],
@@ -75,7 +75,7 @@ export async function buildApp() {
       "main.js",
     );
     for (const [command, input, output] of [
-      [["build"], join(root, "dist", "prepared-app"), "app.car"],
+      [["bundle", "assemble"], join(root, "dist", "prepared-app"), "app.car"],
       [["bundle", "build"], content, "draft.car"],
     ]) {
       const result = spawnSync(

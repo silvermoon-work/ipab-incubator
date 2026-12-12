@@ -1,33 +1,34 @@
 # Markdown Reader App
 
-A private, read-only local IPAB Web App for Issues, Work Items and other
+A private, read-only Daemon-hosted IPAB MCP App for Issues, Work Items and other
 Markdown Bundles. Node resolves and verifies content; the browser renders
 Markdown with tables and fenced code, and navigates without executing a target
 App. Initial content is server-rendered and hydrated by the same React UI.
 
 ## Build and run
 
-Use the current workspace CLI: older installed CLIs do not provide the required
-`context.inspectBundle` capability.
+Use published CLI `0.1.0-rc.21` with App SDK and MCP Apps SDK `0.1.0-rc.0`. The
+App opens the `ipab.mcp` channel; it never binds an application HTTP port.
 
 ```powershell
 pnpm exec turbo run build --filter=@ipab/markdown-reader
-node apps\cli\dist\main.js bundle import bundles\markdown-reader\dist\app.car
-node apps\cli\dist\main.js exec <reader-app-cid> ipab:///issues/index
+pnpm exec ipab bundle import bundles\markdown-reader\dist\app.car
+pnpm exec ipab exec <reader-app-cid> ipab:///issues/index
 ```
 
 Pass one CID, packaged builtin, Swarm IPAB reference or `ipfs://CID/path.md`.
-The system browser opens automatically; `--no-open` reports a URL for manual
-opening. The server binds only to localhost and closes after the last browser
-tab disconnects. It is a trusted Node App, not a Node sandbox.
+The Daemon hosts the UI through MCP Apps. MCP clients can invoke `session_exec`
+with `openBrowser: false` to embed it, then close their own session explicitly.
+Browser JavaScript and CSS are inline, so the view works offline without an
+asset server. This is a trusted Node App, not a Node sandbox.
 
 Build creates App/source CARs without importing, pinning, publishing or
 registering them. To retain the imported App, explicitly use `pin APP_CID`. To
 associate **plain** Markdown Bundles, explicitly register the exact type:
 
 ```powershell
-node apps\cli\dist\main.js register set bafyreibgy3656jwtmixp3ysgvgzfhcy2hehvchylkqc35oyddbvxrqeuqi <reader-app-cid> --swarm <url-or-alias>
-node apps\cli\dist\main.js open ipab:///work/items/ipab-swarm-onboarding-reliability --swarm <url-or-alias>
+pnpm exec ipab binding set bafyreibgy3656jwtmixp3ysgvgzfhcy2hehvchylkqc35oyddbvxrqeuqi <reader-app-cid> --swarm <url-or-alias>
+pnpm exec ipab open ipab:///work/items/ipab-swarm-onboarding-reliability --swarm <url-or-alias>
 ```
 
 That type is exactly `{contentType: text/markdown}`. Markdown Bundles with
@@ -64,10 +65,11 @@ the newly requested content.
 The host verifies complete Bundle structure, entry and DAG integrity before
 listing it; its normal Bundle budgets still apply. Selected Markdown is limited
 to 512 KiB of valid UTF-8; prepared page JSON is limited to 1 MiB and
-transferred in 8000-character chunks over the existing bounded Web App bridge.
-Up to 32 in-flight/unreleased snapshots are held for at most 60 seconds, and
-released after reading. Content is retained for the App invocation, not pinned
-or published as a side effect.
+transferred in 8000-character chunks through the app-only `reader_request` MCP
+tool. Its allowlist accepts only load/chunk/release, not filesystem or raw CID
+proxy operations. Up to 32 in-flight/unreleased snapshots are held for at most
+60 seconds, and released after reading. Content is retained for the App
+invocation, not pinned or published as a side effect.
 
 Shared name resolution currently inherits the CLI's bounded control-plane and
 Swarm activation operations. Cancellation interrupts content reads, but does not

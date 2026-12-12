@@ -1,9 +1,8 @@
-import { runOpenApp } from "@ipab/open-sdk";
+import { runMcpApp } from "@ipab/open-sdk/mcp-apps";
 import { bugApp } from "./app.js";
+import { bugMcpApp } from "./web.js";
 
-declare const ipab: Parameters<typeof runOpenApp>[0]["context"];
-
-void runOpenApp({ context: ipab, app: bugApp })
+void runMcpApp({ app: bugApp, mcpApp: bugMcpApp })
   .then((app) => app.closed)
   .catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : "Bug App failed.");

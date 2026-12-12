@@ -1,41 +1,34 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseOpenDescriptor } from "@ipab/bundle/open";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { cli, fixture } from "./helpers.js";
+import { mcpFixture } from "../../../test/mcp-fixture.js";
 import { bugSchema } from "../src/model.js";
+import { BUG_VIEW_URI } from "../src/web.js";
 
 describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
   it(
-    "renders a new Bug template and persists uploaded evidence through real IPC and HTTP",
-    { timeout: 30_000 },
+    "hosts the editor through Daemon MCP and persists chunked evidence through real IPC",
+    {
+      timeout: 60_000,
+    },
     async () => {
-      const work = await fixture();
-      const config = join(work.root, "store.json");
-      await writeFile(config, JSON.stringify(work.store.configuration));
-      vi.stubEnv("TASK_CONTENT_CONFIG", config);
-      let execution: ReturnType<typeof cli> | undefined;
-      let cancel: (() => Promise<unknown>) | undefined;
-      let finished = false;
+      const cli = join(
+        dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+        "dist",
+        "main.js",
+      );
+      const work = await mcpFixture(cli);
       try {
-        async function command(args: string[]) {
-          const result = await cli(work.stateDir, ["--json", ...args]);
-          expect(result.code, result.err).toBe(0);
-          return JSON.parse(result.out) as unknown;
-        }
         const car = (name: string) =>
           fileURLToPath(new URL(`../dist/${name}.car`, import.meta.url));
-        const app = z
-          .object({ cid: z.string() })
-          .parse(await command(["bundle", "import", car("app")]));
         const input = z
           .object({ cid: z.string() })
-          .parse(await command(["bundle", "import", car("bug-example")]));
+          .parse(await work.command(["bundle", "import", car("bug-example")]));
         const rendered = join(work.root, "new-bug");
-        await command([
-          "templates",
+        await work.command([
+          "template",
           "render",
           car("bug-template"),
           'Report with "quotes"',
@@ -49,7 +42,7 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const built = z
           .object({ schemaCid: z.string() })
           .parse(
-            await command([
+            await work.command([
               "bundle",
               "build",
               rendered,
@@ -60,99 +53,67 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
           );
         const inspected = z
           .object({ schemaCid: z.string() })
-          .parse(await command(["bundle", "inspect", input.cid]));
+          .parse(await work.command(["bundle", "inspect", input.cid]));
         expect(built.schemaCid).toBe(inspected.schemaCid);
-        let output = "";
-        let resolveReady!: (line: string) => void;
-        let rejectReady!: (error: Error) => void;
-        const ready = new Promise<string>((resolve, reject) => {
-          resolveReady = resolve;
-          rejectReady = reject;
+        const started = await work.client.callTool({
+          name: "session_exec",
+          arguments: { app: car("app"), argv: [input.cid], openBrowser: false },
         });
-        vi.spyOn(process.stdout, "write").mockImplementation(
-          (
-            chunk: string | Uint8Array,
-            encoding?: BufferEncoding | ((error?: Error | null) => void),
-            callback?: (error?: Error | null) => void,
-          ) => {
-            if (typeof encoding === "function") encoding();
-            else callback?.();
-            output +=
-              typeof chunk === "string"
-                ? chunk
-                : new TextDecoder().decode(chunk);
-            if (output.includes("\n")) resolveReady(output.split("\n")[0]!);
-            return true;
+        expect(started.isError, JSON.stringify(started)).not.toBe(true);
+        const session = z
+          .object({ sessionId: z.string() })
+          .parse(started.structuredContent);
+        const forbidden = await work.client.callTool({
+          name: "session_call",
+          arguments: {
+            sessionId: session.sessionId,
+            tool: "update_bug",
+            arguments: { value: {} },
           },
-        );
-        execution = cli(work.stateDir, [
-          "exec",
-          "--log",
-          app.cid,
-          input.cid,
-          "--no-open",
-        ]);
-        void execution.then((result) => {
-          rejectReady(
-            new Error(
-              `App exited before readiness: ${result.code}, ${result.err}`,
-            ),
+        });
+        expect(forbidden.isError).toBe(true);
+        const browser = z
+          .object({ webUrl: z.string().url() })
+          .parse(
+            await work.command([
+              "session",
+              "view",
+              session.sessionId,
+              "--no-open",
+            ]),
           );
-        }, rejectReady);
-        const descriptor = parseOpenDescriptor(
-          JSON.parse(await ready) as unknown,
-        );
-        const url = descriptor.interfaces.web!.url;
-        const page = await (await fetch(url)).text();
-        const secret = /X-IPAB-Web":"([a-f0-9]+)"/.exec(page)![1]!;
-        const frame = await fetch(`${url}frame/index.html`);
-        expect(await frame.text()).toContain("Example: a draft");
-        expect(frame.headers.get("content-security-policy")).toContain(
-          `media-src ${new URL(url).origin} blob:`,
-        );
-        expect(frame.headers.get("content-security-policy")).toContain(
-          "connect-src 'none'",
-        );
-        for (const asset of ["bug.js", "bug.css"]) {
-          const response = await fetch(`${url}frame/${asset}`);
-          expect(response.status).toBe(200);
-          expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
-        }
-        const headers = {
-          Origin: new URL(url).origin,
-          "Content-Type": "application/json",
-          "X-IPAB-Web": secret,
-        };
-        const browser = z.object({ session: z.string() }).parse(
-          await (
-            await fetch(`${url}session`, {
-              method: "POST",
-              headers,
-              body: "{}",
-            })
-          ).json(),
-        );
-        let sequence = 0;
-        const call = async (method: string, value: unknown) => {
-          const response = await fetch(`${url}call`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              ...browser,
-              id: `r${++sequence}`,
-              method,
-              input: value,
-            }),
+        const host = await fetch(browser.webUrl);
+        expect(host.status).toBe(200);
+        expect(await host.text()).toContain("iframe");
+        const view = await work.client.callTool({
+          name: "session_ui_read_resource",
+          arguments: { sessionId: session.sessionId, uri: BUG_VIEW_URI },
+        });
+        const resource = z
+          .object({
+            contents: z.array(z.object({ text: z.string() })),
+          })
+          .parse(view.structuredContent);
+        const html = resource.contents[0]!.text;
+        expect(html).toContain("Example: a draft");
+        expect(html).toContain("tools/call");
+        expect(html).toContain("<style>");
+        expect(html).not.toContain('src="bug.js"');
+        expect(html).not.toContain('href="bug.css"');
+        const call = async (tool: string, value: unknown) => {
+          const result = await work.client.callTool({
+            name: "session_ui_call",
+            arguments: {
+              sessionId: session.sessionId,
+              tool,
+              arguments: { value },
+            },
           });
-          const result = z
-            .object({
-              type: z.literal("result"),
-              value: z.object({ ok: z.literal(true), value: z.unknown() }),
-            })
-            .parse(await response.json());
-          return result.value.value;
+          expect(result.isError, JSON.stringify(result)).not.toBe(true);
+          return z
+            .object({ ok: z.literal(true), value: z.unknown() })
+            .parse(result.structuredContent).value;
         };
-        cancel = () => call("cancel", null);
         const initial = z
           .object({ bug: bugSchema })
           .parse(await call("read_bug", null)).bug;
@@ -180,15 +141,18 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const saved = z
           .object({ bundleCid: z.string() })
           .parse(await call("checkpoint", null));
-        const result = z
+        const finished = z
           .object({ bundleCid: z.string(), status: z.literal("finished") })
           .parse(await call("finish", null));
-        finished = true;
-        expect(result.bundleCid).toBe(saved.bundleCid);
-        const completed = await execution;
-        expect(completed.code, completed.err).toBe(0);
+        expect(finished.bundleCid).toBe(saved.bundleCid);
         const directory = join(work.root, "saved");
-        await command(["get", result.bundleCid, "--output", directory]);
+        await work.command([
+          "fs",
+          "get",
+          finished.bundleCid,
+          "--output",
+          directory,
+        ]);
         expect(await readFile(join(directory, path))).toEqual(
           Buffer.from([1, 2, 3]),
         );
@@ -200,15 +164,50 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         expect(
           await readFile(join(directory, "bug-type.json"), "utf8"),
         ).toContain("IPAB Bug v1");
+
+        const abandoned = await work.client.callTool({
+          name: "session_exec",
+          arguments: { app: car("app"), argv: [input.cid], openBrowser: false },
+        });
+        expect(abandoned.isError, JSON.stringify(abandoned)).not.toBe(true);
+        const second = z
+          .object({ sessionId: z.string() })
+          .parse(abandoned.structuredContent);
+        const cancelled = await work.client.callTool({
+          name: "session_ui_call",
+          arguments: {
+            sessionId: second.sessionId,
+            tool: "cancel",
+            arguments: { value: null },
+          },
+        });
+        expect(cancelled.isError, JSON.stringify(cancelled)).not.toBe(true);
+        expect(cancelled.structuredContent).toMatchObject({
+          ok: true,
+          value: { status: "cancelled" },
+        });
+        await vi.waitFor(
+          async () => {
+            const detail = await work.client.callTool({
+              name: "session_inspect",
+              arguments: { sessionId: second.sessionId },
+            });
+            const inspected = z
+              .object({
+                session: z.object({
+                  outputCid: z.string().nullable().optional(),
+                  status: z.string(),
+                }),
+              })
+              .parse(detail.structuredContent);
+            expect(inspected.session.status).not.toBe("active");
+            expect(inspected.session.status).not.toBe("detached");
+            expect(inspected.session.outputCid ?? null).toBeNull();
+          },
+          { timeout: 10_000 },
+        );
       } finally {
-        try {
-          if (!finished && cancel) await cancel();
-          await execution;
-        } finally {
-          vi.restoreAllMocks();
-          vi.unstubAllEnvs();
-          await work.cleanup();
-        }
+        await work.close();
       }
     },
   );

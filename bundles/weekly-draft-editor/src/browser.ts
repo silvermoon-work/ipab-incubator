@@ -1,4 +1,4 @@
-import { connectWebApp } from "@ipab/web-app-sdk/browser";
+import { connectMcpAppView } from "@ipab/open-sdk/mcp-apps/view";
 import { z } from "zod";
 import type { Draft } from "./model.js";
 
@@ -7,7 +7,9 @@ interface Snapshot {
   hash: string;
 }
 async function mount() {
-  const connection = await connectWebApp();
+  const connection = await connectMcpAppView({
+    appInfo: { name: "ipab-weekly-draft", version: "1.0.0" },
+  });
   const element = <T extends HTMLElement>(id: string) => {
     const found = document.getElementById(id);
     if (!found) throw new Error(`Missing editor element: ${id}`);
@@ -46,11 +48,18 @@ async function mount() {
   };
   const request = async (
     name: string,
-    input: unknown = {},
+    input: Record<string, unknown> = {},
   ): Promise<string> => {
-    const result = await connection.request(name, JSON.stringify(input));
-    if (typeof result !== "string") throw new Error("Invalid editor response.");
-    return result;
+    const result = await connection.callTool(name, input);
+    const text = result.content?.find((item) => item.type === "text")?.text;
+    if (result.isError)
+      throw new Error(
+        typeof text === "string" ? text : "Editor action failed.",
+      );
+    if (result.structuredContent)
+      return JSON.stringify(result.structuredContent);
+    if (typeof text !== "string") throw new Error("Invalid editor response.");
+    return text;
   };
   const preview = () => {
     element("preview").textContent = `${title.value}\n\n${body.value}`;
@@ -178,7 +187,7 @@ async function mount() {
         if (
           name === "cancel" &&
           !window.confirm(
-            "Cancel without a final result? Unpinned snapshots lose their temporary retention.",
+            "Cancel without a final result? Snapshots not independently retained lose their temporary retention. Retain a saved CID first with: ipab --swarm local fs set snapshots/draft CID",
           )
         )
           return;
@@ -198,7 +207,7 @@ async function mount() {
             : name === "validate"
               ? "Draft checked."
               : name === "checkpoint"
-                ? "Snapshot saved. Pin its CID before exiting."
+                ? "Snapshot saved. Retain its CID before exiting: ipab --swarm local fs set snapshots/draft CID"
                 : name === "finish"
                   ? "Editing finished. Nothing was submitted to Weekly."
                   : "Session cancelled.",

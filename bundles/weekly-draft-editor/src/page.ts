@@ -1,4 +1,4 @@
-export function renderEditor(cid: string): string {
+export function renderEditor(cid: string, script: string): string {
   const escaped = cid.replace(
     /[&<>"']/g,
     (character) => `&#${character.charCodeAt(0)};`,
@@ -24,8 +24,8 @@ aside{min-width:0;overflow-wrap:anywhere}#checks{white-space:pre-line;font-size:
 <details><summary>Contribution handoff</summary><p class="help">Working-copy export only. For delivery, save a snapshot and read that exact CID. Target IDs and remote revisions are supplied separately.</p><pre id="handoff">Run “Prepare handoff” to inspect fields.</pre></details></section>
 <aside><h2>Draft checks</h2><div id="checks">Loading…</div><div class="toolbar"><button id="validate">Check draft</button><button id="prepare">Prepare handoff</button></div>
 <h2>Attached files</h2><ul id="attachments"></ul><p class="help">Existing files are preserved. Add or replace files by rebuilding the content Bundle; this editor does not upload media.</p>
-<h2>Keep your work</h2><div class="toolbar"><button id="checkpoint" class="primary">Save snapshot</button><button id="finish">Finish editing</button><button id="cancel">Cancel session</button></div><p class="help">Snapshots are retained only while this app runs. Pin a snapshot CID before exit for independent retention. Finish depends on enabled execution history.</p><p id="saved" class="help">No snapshot saved in this tab.</p>
+<h2>Keep your work</h2><div class="toolbar"><button id="checkpoint" class="primary">Save snapshot</button><button id="finish">Finish editing</button><button id="cancel">Cancel session</button></div><p class="help">Snapshots are retained only while this app runs. Before exiting, independently retain a saved CID with <code>ipab --swarm local fs set snapshots/draft CID</code> (replace CID with the saved value). Finish depends on enabled execution history.</p><p id="saved" class="help">No snapshot saved in this tab.</p>
 <details><summary>Input Bundle</summary><code>${escaped}</code></details></aside></main>
 <footer>Web and Agent edits share one session. Applying changes is not saving a Bundle. Closing this tab leaves MCP running. Nothing here submits to Weekly.</footer>
-<script src="draft.js" defer></script></body></html>`;
+<script>${script.replace(/<\/script/gi, "<\\/script")}</script></body></html>`;
 }

@@ -1,8 +1,8 @@
-import { runOpenApp } from "@ipab/open-sdk";
+import { runMcpApp } from "@ipab/open-sdk/mcp-apps";
 import { draftApp } from "./app.js";
+import { draftMcpApp } from "./interfaces.js";
 
-declare const ipab: Parameters<typeof runOpenApp>[0]["context"];
-void runOpenApp({ context: ipab, app: draftApp })
+void runMcpApp({ app: draftApp, mcpApp: draftMcpApp })
   .then((app) => app.closed)
   .catch((error: unknown) => {
     console.error(

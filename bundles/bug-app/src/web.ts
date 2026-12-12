@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { defineWebAppMethod } from "@ipab/web-app-sdk";
 import type { OpenSession } from "@ipab/open-sdk";
+import { defineMcpApp } from "@ipab/open-sdk/mcp-apps";
 import { z } from "zod";
 import {
   CHUNK_SIZE,
@@ -21,7 +21,7 @@ async function respond(
   operation: () => unknown,
 ): Promise<z.infer<typeof reply>> {
   try {
-    return { ok: true, value: z.json().parse(await operation()) };
+    return reply.parse({ ok: true, value: await operation() });
   } catch (error) {
     if (!(error instanceof Error)) throw error;
     return { ok: false as const, error: error.message };
@@ -73,9 +73,11 @@ export function renderBug(title: string, cid: string): string {
 <div class="comparison"><section class="expected"><h2>Expected result</h2><div id="expected"></div></section><section class="actual"><h2>Actual result</h2><div id="actual"></div></section></div>
 <div class="actions"><button type="submit">Apply changes</button><button type="button" id="checkpoint">Save checkpoint</button><button type="button" id="finish">Save and finish</button><button type="button" id="reload" class="secondary">Reload report</button><button type="button" id="cancel" class="secondary danger">Cancel session</button></div></fieldset></form>
 <label id="saved-label" hidden>Saved Bundle CID<textarea id="saved" readonly rows="2"></textarea></label>
-<footer><details><summary>Input Bundle</summary><code>${escapeHtml(cid)}</code></details><p>Apply changes updates this session. A checkpoint creates an immutable Bundle; it does not publish to a Swarm. Pin its CID before closing if it must survive cancellation. Closing the tab does not finish the session.</p><p>PNG, JPEG, GIF, WebP, MP4 and WebM. Up to 32 MiB of media per report. No external media requests.</p></footer></main><script src="bug.js" defer></script></body></html>`;
+<footer><details><summary>Input Bundle</summary><code>${escapeHtml(cid)}</code></details><p>Apply changes updates this session. A checkpoint creates an immutable Bundle; it does not publish to a Swarm. Retain it before closing with <code>ipab --swarm local fs set snapshots/bug CID</code> if it must survive cancellation. Closing the tab does not finish the session.</p><p>PNG, JPEG, GIF, WebP, MP4 and WebM. Up to 32 MiB of media per report. No external media requests.</p></footer></main><script src="bug.js" defer></script></body></html>`;
 }
-export function bugWeb(session: OpenSession<unknown>) {
+export const BUG_VIEW_URI = "ui://ipab-bug/editor";
+
+export function bugMethods(session: OpenSession<unknown>) {
   let upload:
     | {
         id: string;
@@ -94,108 +96,194 @@ export function bugWeb(session: OpenSession<unknown>) {
   let mediaRevision = -1;
   let mediaCache = new Map<string, Buffer>();
   function method(operation: (value: unknown, signal: AbortSignal) => unknown) {
-    return defineWebAppMethod({
-      request: z.json(),
-      response: reply,
-      handle: (value, { signal }) => respond(() => operation(value, signal)),
-    });
+    return (value: unknown, signal = new AbortController().signal) =>
+      respond(() => operation(z.json().parse(value), signal));
   }
   return {
-    frontendRoot: "resources/web",
-    handlers: {
-      read_bug: method(() => ({
-        bug: bugModel.parse(session.model).bug,
-        revision: session.revision,
-      })),
-      update_bug: method(async (value, signal) =>
-        session.invoke("update_bug", updateSchema.parse(value), signal),
-      ),
-      upload_start: method((value) => {
-        const input = uploadSchema.parse(value);
-        if (upload && upload.expires >= Date.now())
-          throw new Error(
-            "Another upload is in progress. Retry after it completes.",
-          );
-        upload = {
-          id: randomUUID(),
-          input,
-          chunks: [],
-          received: 0,
-          expires: Date.now() + 120_000,
-        };
-        return { id: upload.id };
-      }),
-      upload_chunk: method((value) => {
-        const input = chunkSchema.parse(value);
-        const pending = active(input.id);
-        const bytes = decodeBase64(input.data);
-        if (
-          !bytes.length ||
-          input.offset !== pending.received ||
-          pending.received + bytes.length > pending.input.size
-        )
-          throw new Error(
-            "Upload chunk is empty, out of order or exceeds the declared file size.",
-          );
-        pending.chunks.push(bytes);
-        pending.received += bytes.length;
-        return { received: pending.received };
-      }),
-      upload_finish: method(async (value, signal) => {
-        const pending = active(z.string().parse(value));
-        if (pending.received !== pending.input.size)
-          throw new Error("Upload is incomplete.");
-        try {
-          return await session.invoke(
-            "attach_media",
-            {
-              previous: pending.input.previous,
-              section: pending.input.section,
-              media: pending.input.media,
-              data: Buffer.concat(pending.chunks).toString("base64"),
-            },
-            signal,
-          );
-        } finally {
-          upload = undefined;
-        }
-      }),
-      upload_cancel: method((value) => {
-        active(z.string().parse(value));
+    read_bug: method(() => ({
+      bug: bugModel.parse(session.model).bug,
+      revision: session.revision,
+    })),
+    update_bug: method(async (value, signal) =>
+      session.invoke("update_bug", updateSchema.parse(value), signal),
+    ),
+    upload_start: method((value) => {
+      const input = uploadSchema.parse(value);
+      if (upload && upload.expires >= Date.now())
+        throw new Error(
+          "Another upload is in progress. Retry after it completes.",
+        );
+      upload = {
+        id: randomUUID(),
+        input,
+        chunks: [],
+        received: 0,
+        expires: Date.now() + 120_000,
+      };
+      return { id: upload.id };
+    }),
+    upload_chunk: method((value) => {
+      const input = chunkSchema.parse(value);
+      const pending = active(input.id);
+      const bytes = decodeBase64(input.data);
+      if (
+        !bytes.length ||
+        input.offset !== pending.received ||
+        pending.received + bytes.length > pending.input.size
+      )
+        throw new Error(
+          "Upload chunk is empty, out of order or exceeds the declared file size.",
+        );
+      pending.chunks.push(bytes);
+      pending.received += bytes.length;
+      return { received: pending.received };
+    }),
+    upload_finish: method(async (value, signal) => {
+      const pending = active(z.string().parse(value));
+      if (pending.received !== pending.input.size)
+        throw new Error("Upload is incomplete.");
+      try {
+        return await session.invoke(
+          "attach_media",
+          {
+            previous: pending.input.previous,
+            section: pending.input.section,
+            media: pending.input.media,
+            data: Buffer.concat(pending.chunks).toString("base64"),
+          },
+          signal,
+        );
+      } finally {
         upload = undefined;
-        return null;
-      }),
-      read_media: method((value) => {
-        const { path, offset } = mediaRequest.parse(value);
-        if (mediaRevision !== session.revision) {
-          const model = bugModel.parse(session.model);
-          mediaCache = new Map(
-            referencedMedia(model.bug).map((ref) => [
-              ref.path,
-              Buffer.from(model.media[ref.path]!, "base64"),
-            ]),
-          );
-          mediaRevision = session.revision;
-        }
-        const data = mediaCache.get(path);
-        if (!data)
-          throw new Error("This media file is not referenced by the Bug.");
-        if (offset >= data.length || offset % CHUNK_SIZE !== 0)
-          throw new Error("Invalid media chunk offset.");
-        return {
-          data: Buffer.from(
-            data.subarray(offset, offset + CHUNK_SIZE),
-          ).toString("base64"),
-          size: data.length,
-        };
-      }),
-      checkpoint: method((_value, signal) => session.checkpoint({ signal })),
-      finish: method((_value, signal) => session.finish({ signal })),
-      cancel: method(() => session.cancel()),
-    },
-    renderFrontend: () =>
-      Promise.resolve(
-        renderBug(bugModel.parse(session.model).bug.title, session.bundle.cid),
-      ),
+      }
+    }),
+    upload_cancel: method((value) => {
+      active(z.string().parse(value));
+      upload = undefined;
+      return null;
+    }),
+    read_media: method((value) => {
+      const { path, offset } = mediaRequest.parse(value);
+      if (mediaRevision !== session.revision) {
+        const model = bugModel.parse(session.model);
+        mediaCache = new Map(
+          referencedMedia(model.bug).map((ref) => [
+            ref.path,
+            Buffer.from(model.media[ref.path]!, "base64"),
+          ]),
+        );
+        mediaRevision = session.revision;
+      }
+      const data = mediaCache.get(path);
+      if (!data)
+        throw new Error("This media file is not referenced by the Bug.");
+      if (offset >= data.length || offset % CHUNK_SIZE !== 0)
+        throw new Error("Invalid media chunk offset.");
+      return {
+        data: Buffer.from(data.subarray(offset, offset + CHUNK_SIZE)).toString(
+          "base64",
+        ),
+        size: data.length,
+      };
+    }),
+    checkpoint: method((_value, signal) => session.checkpoint({ signal })),
+    finish: method((_value, signal) => session.finish({ signal })),
+    cancel: method(() => session.cancel()),
   };
+}
+
+export function bugMcpApp(session: OpenSession<unknown>) {
+  const methods = bugMethods(session);
+  return defineMcpApp({
+    serverInfo: { name: "ipab-bug", version: "1.0.0" },
+    views: [
+      {
+        name: "bug-editor",
+        resourceUri: BUG_VIEW_URI,
+        async renderHtml(active, { readAppAsset, signal }) {
+          if (!readAppAsset)
+            throw new Error("Bug App asset reader is required.");
+          const decoder = new TextDecoder("utf-8", { fatal: true });
+          const options = signal ? { signal } : {};
+          const [script, style] = await Promise.all([
+            readAppAsset("resources/web/bug.js", options),
+            readAppAsset("resources/web/bug.css", options),
+          ]);
+          return renderBug(
+            bugModel.parse(active.model).bug.title,
+            active.bundle.cid,
+          )
+            .replace(
+              '<link rel="stylesheet" href="bug.css">',
+              () =>
+                `<style>${decoder.decode(style).replace(/<\/style/gi, "<\\/style")}</style>`,
+            )
+            .replace(
+              '<script src="bug.js" defer></script>',
+              () =>
+                `<script>${decoder.decode(script).replace(/<\/script/gi, "<\\/script")}</script>`,
+            );
+        },
+      },
+    ],
+    tools: [
+      {
+        name: "session_state",
+        description: "Read bounded session metadata without attachment bytes.",
+        inputSchema: z.object({}).strict(),
+        visibility: ["app"],
+        annotations: { readOnlyHint: true },
+        handler: () => {
+          const state = {
+            revision: session.revision,
+            status: session.status,
+            readOnly: session.readOnly,
+            bundleCid: session.bundle.cid,
+            bug: bugModel.parse(session.model).bug,
+          };
+          return {
+            content: [{ type: "text", text: JSON.stringify(state) }],
+            structuredContent: state,
+          };
+        },
+      },
+      {
+        name: "show_bug",
+        description: "Open the Bug report editor. Does not publish changes.",
+        inputSchema: z.object({}).strict(),
+        viewUri: BUG_VIEW_URI,
+        visibility: ["model", "app"],
+        annotations: { readOnlyHint: true },
+        handler: () => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                bug: bugModel.parse(session.model).bug,
+                revision: session.revision,
+              }),
+            },
+          ],
+        }),
+      },
+      ...Object.entries(methods).map(([name, invoke]) => ({
+        name,
+        description: `Bug editor operation: ${name}. Does not publish to a Swarm.`,
+        inputSchema: z.object({ value: z.json() }).strict(),
+        visibility: ["app"] as const,
+        annotations: {
+          readOnlyHint: name === "read_bug" || name === "read_media",
+        },
+        async handler(input: unknown, { signal }: { signal?: AbortSignal }) {
+          const { value } = z.object({ value: z.json() }).strict().parse(input);
+          const result = await invoke(value, signal);
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify(result) }],
+            structuredContent: result,
+            ...(!result.ok ? { isError: true } : {}),
+          };
+        },
+      })),
+    ],
+  });
 }

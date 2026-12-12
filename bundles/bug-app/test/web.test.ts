@@ -1,18 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { CHUNK_SIZE } from "../src/model.js";
-import { bugWeb, escapeHtml, renderBug } from "../src/web.js";
+import { bugMethods, bugMcpApp, escapeHtml, renderBug } from "../src/web.js";
 import { sessionFixture } from "./fixtures.js";
 
 describe("Bug browser methods", { tags: ["unit"] }, () => {
   it("uploads chunked video, reads only referenced media and saves a final Bundle", async () => {
     const { session, submitted } = await sessionFixture();
-    const web = bugWeb(session);
-    const call = async (name: keyof typeof web.handlers, input: unknown) => {
-      const result = await web.handlers[name].invoke(input, {
-        signal: new AbortController().signal,
-        emit: vi.fn(),
-      });
+    const methods = bugMethods(session);
+    const call = async (name: keyof typeof methods, input: unknown) => {
+      const result = await methods[name](input);
       const parsed = z
         .object({
           ok: z.boolean(),
@@ -23,7 +20,9 @@ describe("Bug browser methods", { tags: ["unit"] }, () => {
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;
     };
-    expect(await web.renderFrontend()).toContain("Example: a draft");
+    expect(renderBug(session.model.bug.title, session.bundle.cid)).toContain(
+      "Example: a draft",
+    );
     expect(await call("read_bug", null)).toMatchObject({ revision: 0 });
     const previous = session.model.bug;
     const begin = {
@@ -78,12 +77,9 @@ describe("Bug browser methods", { tags: ["unit"] }, () => {
   });
   it("bounds and cancels staged uploads and rejects expired or invalid requests with explicit errors", async () => {
     const { session } = await sessionFixture();
-    const web = bugWeb(session);
-    const call = (name: keyof typeof web.handlers, input: unknown) =>
-      web.handlers[name].invoke(input, {
-        signal: new AbortController().signal,
-        emit: vi.fn(),
-      });
+    const methods = bugMethods(session);
+    const call = (name: keyof typeof methods, input: unknown) =>
+      methods[name](input);
     const begin = {
       previous: session.model.bug,
       section: 0,
@@ -133,5 +129,56 @@ describe("Bug browser methods", { tags: ["unit"] }, () => {
     expect(html).toContain('id="expected"');
     expect(html).toContain('id="actual"');
     expect(html).toContain("&lt;cid&gt;");
+  });
+  it("embeds offline assets and binds editor tools to the MCP view", async () => {
+    const { session } = await sessionFixture();
+    const definition = bugMcpApp(session);
+    const view = definition.views[0]!;
+    await expect(view.renderHtml(session, {})).rejects.toThrow("asset reader");
+    const html = await view.renderHtml(session, {
+      readAppAsset: (path) =>
+        Promise.resolve(
+          new TextEncoder().encode(
+            path.endsWith(".js")
+              ? 'console.log("</script>")'
+              : 'body{content:"</style>"}',
+          ),
+        ),
+    });
+    expect(html).not.toContain('src="bug.js"');
+    expect(html).not.toContain('href="bug.css"');
+    expect(html).toContain("<\\/script>");
+    expect(html).toContain("<\\/style>");
+    const show = definition.tools.find((tool) => tool.name === "show_bug")!;
+    expect(show.viewUri).toBe(view.resourceUri);
+    expect(JSON.stringify(await show.handler({}, { session }))).toContain(
+      "Example: a draft",
+    );
+    const state = definition.tools.find(
+      (tool) => tool.name === "session_state",
+    )!;
+    const snapshot = await state.handler({}, { session });
+    expect(snapshot.structuredContent).toMatchObject({
+      bundleCid: session.bundle.cid,
+      revision: 0,
+      status: "open",
+    });
+    expect(snapshot.structuredContent).not.toHaveProperty("media");
+    expect(snapshot.structuredContent).not.toHaveProperty("model");
+    const read = definition.tools.find((tool) => tool.name === "read_bug")!;
+    expect(await read.handler({ value: null }, { session })).toMatchObject({
+      structuredContent: { ok: true, value: { revision: 0 } },
+    });
+    const update = definition.tools.find((tool) => tool.name === "update_bug")!;
+    expect(
+      await update.handler(
+        { value: {} },
+        {
+          session,
+          signal: new AbortController().signal,
+        },
+      ),
+    ).toMatchObject({ isError: true });
+    await session.close();
   });
 });

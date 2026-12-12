@@ -1,5 +1,14 @@
 # Craft App (`@ipab/craft-app`)
 
+## MCP migration status: BLOCKED
+
+Craft retains its existing Web App SDK implementation, SSR and native browser
+ESM viewer loading. Its MCP Apps migration is deferred until core Daemon CSP and
+resource delivery support native ESM without narrowing the viewer contract.
+There is no reduced renderer or automatic fallback. CLI `0.1.0-rc.21` builds the
+prepared App with `bundle assemble`; this upgrade does not migrate Craft to MCP
+Apps.
+
 通用分层造物（**Craft &
 Blueprint**）协议校验、Merkle 层壳自底向上状态推导与宿主可视化 Web App。
 

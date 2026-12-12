@@ -7,7 +7,6 @@ import {
   hashDraft,
   validateSubmission,
 } from "./model.js";
-import { draftWeb, draftMcp } from "./interfaces.js";
 
 const empty = z.object({}).strict();
 export const readDraft = defineAction({
@@ -80,8 +79,6 @@ export const draftApp = defineOpenApp({
         validate_submission: validateDraft,
         prepare_contribution: prepareContribution,
       },
-      web: draftWeb,
-      mcp: draftMcp,
     }),
   ],
 });

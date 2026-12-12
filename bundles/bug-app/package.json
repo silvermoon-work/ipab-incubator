@@ -19,13 +19,12 @@
   "dependencies": {
     "@ipab/open-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
-    "@ipab/web-app-sdk": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
     "@ipab/cli": "catalog:",
     "@ipab/bundle-builder": "catalog:",
-    "@ipab/ipfs-store": "catalog:",
     "@types/node": "catalog:",
     "@types/jsdom": "catalog:",
     "@vitest/coverage-v8": "catalog:",

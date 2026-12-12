@@ -43,12 +43,12 @@ Store or publishing to a Swarm.
 
 ```sh
 ipab --json --swarm DAMoE fs set apps/office-opener --source bundles/office-opener/dist/app.car
-ipab --swarm DAMoE register set TYPE_CID ipab:///apps/office-opener
-ipab --swarm DAMoE register list
+ipab --swarm DAMoE binding set TYPE_CID ipab:///apps/office-opener
+ipab --swarm DAMoE binding list
 ipab --swarm DAMoE open CONTENT_CID
 ```
 
-Repeat `register set` for the six exact type CIDs computed from the format
+Repeat `binding set` for the six exact type CIDs computed from the format
 definitions. Existing associations must be reviewed before explicitly replacing
 them; rebuilding or updating the App Name does not update registry CIDs. For raw
 Office files, create a Content Bundle with a manifest whose `entry` points to

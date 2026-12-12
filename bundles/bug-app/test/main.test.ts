@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const runner = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@ipab/open-sdk", async () => ({
-  ...(await vi.importActual("@ipab/open-sdk")),
-  runOpenApp: runner.run,
+vi.mock("@ipab/open-sdk/mcp-apps", async () => ({
+  ...(await vi.importActual("@ipab/open-sdk/mcp-apps")),
+  runMcpApp: runner.run,
 }));
 afterEach(() => {
   vi.unstubAllGlobals();

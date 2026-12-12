@@ -1,28 +1,36 @@
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WebAppMethod } from "@ipab/web-app-sdk";
-import { bugWeb, renderBug } from "../src/web.js";
+import { bugMethods, renderBug } from "../src/web.js";
 import { sessionFixture } from "./fixtures.js";
 import { mountBug } from "../src/browser.js";
 
 const bridge = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock("@ipab/web-app-sdk/browser", () => ({ connectWebApp: bridge.connect }));
+vi.mock("@ipab/open-sdk/mcp-apps/view", () => ({
+  connectMcpAppView: bridge.connect,
+}));
 afterEach(() => vi.restoreAllMocks());
 
 async function setup() {
   const fixture = await sessionFixture();
-  const web = bugWeb(fixture.session);
-  const handlers: Readonly<Record<string, WebAppMethod>> = web.handlers;
+  const handlers: Readonly<
+    Record<string, (input: unknown) => Promise<unknown>>
+  > = bugMethods(fixture.session);
   const request = vi.fn(async (name: string, input: unknown) => {
     const handler = handlers[name];
     if (!handler) throw new Error("Unknown method");
-    return handler.invoke(input, {
-      signal: new AbortController().signal,
-      emit: vi.fn(),
-    });
+    return handler(input);
   });
-  const connection = { request, close: vi.fn() };
-  bridge.connect.mockResolvedValue(connection);
+  const connection = {
+    callTool: async (name: string, args: { value: unknown }) => ({
+      structuredContent: await request(name, args.value),
+    }),
+    close: vi.fn(),
+  };
+  let teardown: (() => void) | undefined;
+  bridge.connect.mockImplementation((options: { onTeardown: () => void }) => {
+    teardown = options.onTeardown;
+    return Promise.resolve(connection);
+  });
   const dom = new JSDOM(
     renderBug(fixture.session.model.bug.title, fixture.session.bundle.cid),
   );
@@ -81,9 +89,25 @@ async function setup() {
     settled,
     submit,
     upload,
+    teardown() {
+      if (!teardown) throw new Error("Missing MCP view teardown callback");
+      teardown();
+    },
   };
 }
 describe("Bug desk editing", { tags: ["mock"] }, () => {
+  it("tears down the MCP view without cancelling or finishing the shared session", async () => {
+    const ui = await setup();
+    try {
+      ui.teardown();
+      expect(ui.connection.close).toHaveBeenCalled();
+      expect(ui.session.status).toBe("open");
+      expect(ui.submitted).toHaveLength(0);
+    } finally {
+      ui.close();
+      ui.dom.window.close();
+    }
+  });
   it("edits all metadata and sections, preserves choices across step changes and saves the draft before checkpoint", async () => {
     const ui = await setup();
     try {
@@ -350,9 +374,11 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
   });
   it("reports startup errors and closes the bridge instead of enabling a broken form", async () => {
     bridge.connect.mockResolvedValue({
-      request: vi.fn().mockResolvedValue({
-        ok: false,
-        error: "Could not read the input Bundle",
+      callTool: vi.fn().mockResolvedValue({
+        structuredContent: {
+          ok: false,
+          error: "Could not read the input Bundle",
+        },
       }),
       close: vi.fn(),
     });

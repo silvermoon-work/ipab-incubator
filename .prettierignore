@@ -5,3 +5,5 @@ pnpm-lock.yaml
 .turbo/
 .test-work/
 .wrangler/
+.ipab-*-build-*/
+.ipab-app-*/

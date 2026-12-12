@@ -11,6 +11,8 @@ export default tseslint.config(
       "**/.test-work/**",
       "**/.cache/**",
       "**/.content-*/**",
+      "**/.ipab-*-build-*/**",
+      "**/.ipab-app-*/**",
       ".turbo/**",
     ],
   },

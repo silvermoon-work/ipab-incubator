@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { defineWebAppMethod } from "@ipab/web-app-sdk";
+import { defineMethod } from "./method.js";
 import {
   bundlePath,
   markdownFile,
@@ -107,7 +107,7 @@ export function readerMethods(
   let pending = 0;
   const tokenParser = { parse: (value: unknown) => string(value, 64) };
   return {
-    load: defineWebAppMethod({
+    load: defineMethod({
       request: { parse: parseTarget },
       response: {
         parse(value) {
@@ -146,7 +146,7 @@ export function readerMethods(
         }
       },
     }),
-    chunk: defineWebAppMethod({
+    chunk: defineMethod({
       request: {
         parse(value) {
           const data = record(value);
@@ -163,7 +163,7 @@ export function readerMethods(
         return page.text.slice(offset, offset + 8000);
       },
     }),
-    release: defineWebAppMethod({
+    release: defineMethod({
       request: tokenParser,
       response: {
         parse(value) {

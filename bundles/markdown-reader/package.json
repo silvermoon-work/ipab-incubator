@@ -10,18 +10,20 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "ipab-prebuild": "node scripts/ipab-prebuild.mjs",
-    "typecheck": "tsc --noEmit --project tsconfig.json",
-    "test": "vitest run --root . --config ../../vitest.config.ts",
-    "test-ci": "vitest run --root . --config ../../vitest.config.ts --tags-filter \"(unit or mock) and !release-e2e\"",
-    "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node scripts/test.mjs",
+    "test-ci": "node scripts/test-ci.mjs",
+    "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
-    "@ipab/web-app-sdk": "catalog:",
+    "@ipab/app-sdk": "catalog:",
+    "@ipab/mcp-apps-sdk": "catalog:",
     "multiformats": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-markdown": "catalog:",
-    "remark-gfm": "catalog:"
+    "remark-gfm": "catalog:",
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@ipab/cli": "catalog:",

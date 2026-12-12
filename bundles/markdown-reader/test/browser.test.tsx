@@ -3,11 +3,11 @@ import { act, createElement, isValidElement } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import type * as ReactDomClient from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectWebApp } from "@ipab/web-app-sdk/browser";
+import { connectMcpAppView } from "@ipab/mcp-apps-sdk/view";
 import { Reader } from "../src/shared/Reader.js";
 import type { LoadPage, ReaderPage } from "../src/shared/model.js";
 
-vi.mock("@ipab/web-app-sdk/browser", () => ({ connectWebApp: vi.fn() }));
+vi.mock("@ipab/mcp-apps-sdk/view", () => ({ connectMcpAppView: vi.fn() }));
 vi.mock("react-dom/client", async (original) => ({
   ...(await original<typeof ReactDomClient>()),
   hydrateRoot: vi.fn(),
@@ -28,7 +28,7 @@ const page: ReaderPage = {
   text: "# First\n\n[Detail](detail.md)\n\n[Section](#first)\n\n[External](https://example.test)",
 };
 let root: Root | undefined;
-const request = vi.fn<Awaited<ReturnType<typeof connectWebApp>>["request"]>();
+const request = vi.fn<(method: string, value: unknown) => Promise<unknown>>();
 const close = vi.fn();
 beforeEach(() => {
   vi.resetModules();
@@ -40,11 +40,22 @@ beforeEach(() => {
   });
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.mocked(connectWebApp).mockResolvedValue({
-    request,
-    download: vi.fn(),
+  vi.mocked(connectMcpAppView).mockResolvedValue({
+    callTool: vi.fn(async (_name: string, args?: Record<string, unknown>) => ({
+      structuredContent: {
+        value: await request(String(args?.method), args?.value),
+      },
+    })),
     close,
-    onEvent: vi.fn(),
+    closed: false,
+    hostContext: {},
+    hostCapabilities: {},
+    readResource: vi.fn(),
+    updateModelContext: vi.fn(),
+    scheduleModelContext: vi.fn(),
+    sendMessage: vi.fn(),
+    notifySizeChanged: vi.fn(),
+    startPolling: vi.fn(),
   });
   vi.mocked(hydrateRoot).mockReturnValue({
     render: vi.fn(),
@@ -318,7 +329,7 @@ describe("Reader browser transport", { tags: ["mock"] }, () => {
     "surfaces bootstrap failure %s",
     async (failure) => {
       document.body.innerHTML = `<div id="reader"></div><script id="reader-state" type="application/json">${JSON.stringify(page)}</script>`;
-      vi.mocked(connectWebApp).mockRejectedValue(failure);
+      vi.mocked(connectMcpAppView).mockRejectedValue(failure);
       await import("../src/web/main.js");
       await vi.waitFor(() => {
         expect(document.querySelector('[role="alert"]')).not.toBeNull();

@@ -34,6 +34,7 @@
     "typecheck": "tsc --noEmit --project tsconfig.json && turbo run typecheck"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "catalog:",
     "@eslint/js": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

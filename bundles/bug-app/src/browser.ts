@@ -1,4 +1,4 @@
-import { connectWebApp } from "@ipab/web-app-sdk/browser";
+import { connectMcpAppView } from "@ipab/open-sdk/mcp-apps/view";
 import { z } from "zod";
 import {
   CHUNK_SIZE,
@@ -15,7 +15,12 @@ export async function mountBug(
   document: Document,
   window: Pick<Window, "confirm" | "addEventListener">,
 ): Promise<() => void> {
-  const connection = await connectWebApp();
+  const connection = await connectMcpAppView({
+    appInfo: { name: "ipab-bug-editor", version: "1.0.0" },
+    onTeardown: () => {
+      close();
+    },
+  });
   const status = document.querySelector<HTMLElement>("#status")!;
   const fields = document.querySelector<HTMLFieldSetElement>("#fields")!;
   const form = document.querySelector<HTMLFormElement>("#bug")!;
@@ -35,9 +40,10 @@ export async function mountBug(
     z.object({ ok: z.literal(false), error: z.string() }),
   ]);
   async function call(name: string, input: unknown): Promise<unknown> {
-    const result = response.parse(
-      await connection.request(name, z.json().parse(input)),
-    );
+    const called = await connection.callTool(name, {
+      value: z.json().parse(input),
+    });
+    const result = response.parse(called.structuredContent);
     if (!result.ok) throw new Error(result.error);
     return result.value;
   }
@@ -392,7 +398,7 @@ export async function mountBug(
         if (name === "cancel") {
           if (
             !window.confirm(
-              "Cancel without a final result? Pin checkpoints before cancelling if you need to keep them.",
+              "Cancel without a final result? Retain checkpoints under a local Swarm path before cancelling if you need to keep them.",
             )
           )
             return;
@@ -405,7 +411,7 @@ export async function mountBug(
         }
         message(
           name === "checkpoint"
-            ? "Checkpoint saved. Pin the CID before closing to keep it independently."
+            ? "Checkpoint saved. Retain the CID under a local Swarm path before closing to keep it independently."
             : name === "finish"
               ? "Final Bundle saved. Session finished."
               : "Session cancelled. No final Bundle submitted.",

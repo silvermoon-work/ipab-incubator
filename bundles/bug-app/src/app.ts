@@ -21,7 +21,6 @@ import {
   sections,
   updateSchema,
 } from "./model.js";
-import { bugWeb } from "./web.js";
 
 export { supportedTypes } from "@ipab/open-sdk";
 export const bugFormat = defineFormat({
@@ -134,7 +133,6 @@ export const bugApp = defineOpenApp({
       model: bugModel,
       formats: [bugFormat],
       actions: { update_bug: updateBug, attach_media: attachMedia },
-      web: bugWeb,
     }),
   ],
 });

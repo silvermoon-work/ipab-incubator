@@ -1,8 +1,8 @@
 # Weekly Draft Editor
 
-Private Open App Bundle for one portable contribution draft. Web and MCP edit
-the same validated model; nothing contacts Weekly, uploads files, or publishes.
-The body is **plain text**, not a claim of Weekly Markdown support.
+Private MCP Apps Bundle for one portable contribution draft. Browser UI and MCP
+edit the same validated model; nothing contacts Weekly, uploads files, or
+publishes. The body is **plain text**, not a claim of Weekly Markdown support.
 
 ## Build and open
 
@@ -16,20 +16,24 @@ pnpm exec turbo run build --filter=@ipab/weekly-draft-editor
 Import the generated CARs, then run with the App CID and content CID:
 
 ```powershell
-$app = (node apps\cli\dist\main.js --json bundle import .\bundles\weekly-draft-editor\dist\app.car | ConvertFrom-Json).cid
-$draft = (node apps\cli\dist\main.js --json bundle import .\bundles\weekly-draft-editor\dist\draft.car | ConvertFrom-Json).cid
-node apps\cli\dist\main.js exec $app $draft
+$app = (pnpm --filter @ipab/weekly-draft-editor exec ipab --json bundle import .\dist\app.car | ConvertFrom-Json).cid
+$draft = (pnpm --filter @ipab/weekly-draft-editor exec ipab --json bundle import .\dist\draft.car | ConvertFrom-Json).cid
+pnpm --filter @ipab/weekly-draft-editor exec ipab exec $app $draft
 ```
 
 The browser opens a writing workspace. Apply changes shares edits with MCP; Save
-snapshot returns a new content CID. Pin that CID while the app is running if it
-must survive cancellation or history deletion. Finish returns the final Bundle
-through execution history when enabled; closing a tab does not finish the MCP
-session. Trusted Node app, loopback only, **not a sandbox**.
+snapshot returns a new content CID. While the app is running, independently
+retain it with `ipab --swarm local fs set snapshots/draft CID` (replace `CID`
+with the saved value) if it must survive cancellation or history deletion.
+Finish returns the final Bundle through execution history when enabled; closing
+a tab does not finish the MCP session. The Daemon hosts the browser UI; the app
+opens no HTTP port and declares no legacy Web interface. Its offline HTML
+includes its browser code and uses MCP Apps postMessage calls over the zero-port
+`ipab.mcp` channel. Trusted Node app, **not a sandbox**.
 
 Outputs are `dist/app.car`, `dist/app.source.car`, and a blank `dist/draft.car`.
-Build does not import, pin, register, or publish. Register the content's exact
-type CID to the App CID in a selected Swarm to use `ipab open`.
+Build does not import, retain, register, or publish. Register the content's
+exact type CID to the App CID in a selected Swarm to use `ipab open`.
 
 ## Format and authoring
 
@@ -50,7 +54,11 @@ player. Untouched files retain their original links on save.
 
 ## Agent interface
 
-Use the Streamable HTTP MCP URL from stdout's Open Descriptor.
+Use the public CLI MCP service (`ipab mcp`) to start or attach to a Daemon
+session. `session_exec` accepts the App CAR path and content CID in `argv`;
+`session_view` displays the `ui://ipab-weekly-draft/editor` view. Domain tools
+are available through `session_call`, and browser calls through
+`session_ui_call`; there is no app-owned HTTP MCP endpoint.
 
 - `read_draft`: returns `{draft,hash}` from one snapshot.
 - `update_draft`: `{expectedModelHash,draft}`; queued hash checks reject stale

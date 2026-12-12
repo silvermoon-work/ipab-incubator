@@ -72,7 +72,7 @@ After explicit publication and registration (below), with the target Swarm
 selected:
 
 ```sh
-ipab templates render bug "Draft disappears" ./my-bug
+ipab template render bug "Draft disappears" ./my-bug
 ipab bundle build ./my-bug
 ipab open CONTENT_CID
 ```
@@ -86,7 +86,8 @@ applies the current text draft first. Stale multi-tab writes are rejected;
 Reload report explicitly discards local changes after confirmation.
 
 No automatic publication or Name update occurs. A checkpoint is retained only
-while the execution lives; explicitly `ipab pin CID` before closing if needed.
+while the execution lives; explicitly retain it under a local Swarm path before
+closing if needed, for example `ipab --swarm local fs set snapshots/bug CID`.
 Finish retention follows enabled execution history. Cancel, closing a tab and
 terminating the process are not Finish. Input Bundles remain unchanged;
 unmodified resources/metadata retain their original links. Removed media can
@@ -113,10 +114,10 @@ Authorized operators can explicitly publish and register:
 
 ```sh
 ipab --swarm DAMoE fs set apps/bug --source ./bundles/bug-app/dist/app.car
-ipab --swarm DAMoE publish types/bug ./bundles/bug-app/dist/bug-contract.car
-ipab --swarm DAMoE publish ipab/template/bug ./bundles/bug-app/dist/bug-template.car
-ipab --swarm DAMoE publish examples/bug ./bundles/bug-app/dist/bug-example.car
-ipab register set BUG_TYPE_CID APP_CID --swarm DAMoE
+ipab --swarm DAMoE fs publish types/bug ./bundles/bug-app/dist/bug-contract.car
+ipab --swarm DAMoE template set bug ./bundles/bug-app/dist/bug-template.car
+ipab --swarm DAMoE fs publish examples/bug ./bundles/bug-app/dist/bug-example.car
+ipab binding set BUG_TYPE_CID APP_CID --swarm DAMoE
 ```
 
 Use the Swarm's configured template prefix if it differs from `ipab/template`.
@@ -125,7 +126,11 @@ identifies the documentation Bundle, **not** the Bug type itself. Occupied Names
 require inspecting the current target and explicit `--expect OLD_TARGET_CID`; do
 not blindly overwrite existing content.
 
-The App deliberately exposes one Web interface, no generic filesystem/CID proxy
-or MCP server. Agents can author the documented Bundle directly. It uses the
-standard Open SDK final-Bundle protocol and loopback opaque-frame browser
-bridge. Trusted Node execution is not a sandbox.
+The App exposes an MCP Apps editor over the zero-port `ipab.mcp` channel, with
+no application HTTP listener, stdout descriptor or generic filesystem/CID proxy.
+The same offline, self-contained view works in an MCP host and in the Daemon's
+browser host. `show_bug` exposes a read-only report summary to Agents; editing,
+chunked media transfer and lifecycle tools are app-only. Closing the view only
+releases browser resources; Finish and Cancel remain explicit Open operations.
+It uses the standard Open SDK final-Bundle protocol. Trusted Node execution is
+not a sandbox.

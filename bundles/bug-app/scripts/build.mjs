@@ -55,7 +55,7 @@ try {
   await writeFile(join(contract, "bug-type.json"), type);
   await cp(join(root, "README.md"), join(contract, "README.md"));
   for (const [command, input, name] of [
-    [["build"], join(root, "dist", "prepared-app"), "app"],
+    [["bundle", "assemble"], join(root, "dist", "prepared-app"), "app"],
     [["bundle", "build"], example, "bug-example"],
     [["bundle", "build"], template, "bug-template"],
     [["bundle", "build"], contract, "bug-contract"],
