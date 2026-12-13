@@ -219,12 +219,16 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
 
   const handleAddState = (stateMachineId: string): void => {
     const sm = doc.backbone.stateMachines.find((m) => m.id === stateMachineId);
-    const nextIdx = (sm?.states.length ?? 0) + 1;
+    const existing = new Set((sm?.states ?? []).map((s) => s.id));
+    let counter = existing.size + 1;
+    while (existing.has(`state-${counter}`)) {
+      counter += 1;
+    }
     void applyOperator("upsert_state", {
       stateMachineId,
       state: {
-        id: `state-${nextIdx}`,
-        name: `State ${nextIdx}`,
+        id: `state-${counter}`,
+        name: `State ${counter}`,
         kind: "normal",
       },
     });
@@ -239,15 +243,20 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
     if (!interaction || !first || !second) return;
     const nextOrder =
       interaction.messages.reduce((max, m) => Math.max(max, m.order), 0) + 1;
+    const existing = new Set(interaction.messages.map((m) => m.id));
+    let counter = nextOrder;
+    while (existing.has(`msg-${counter}`)) {
+      counter += 1;
+    }
     void applyOperator("upsert_message", {
       interactionId,
       message: {
-        id: `msg-${nextOrder}`,
+        id: `msg-${counter}`,
         order: nextOrder,
         fromParticipantId: first.id,
         toParticipantId: second.id,
         kind: first.id === second.id ? "self" : "sync",
-        label: `call${nextOrder}()`,
+        label: `call${counter}()`,
       },
     });
   };
@@ -317,12 +326,18 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
               Auto-Layout
             </button>
           )}
-          <button type="button" className="uml-btn" onClick={handleExportSvg}>
+          <button
+            type="button"
+            className="uml-btn"
+            disabled={!resolvedViewId}
+            onClick={handleExportSvg}
+          >
             Export SVG
           </button>
           <button
             type="button"
             className="uml-btn"
+            disabled={!resolvedViewId}
             onClick={() => {
               setMermaidDialogTab("export");
             }}
@@ -519,7 +534,7 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
         />
       </div>
 
-      {mermaidDialogTab && resolvedViewId && (
+      {mermaidDialogTab && (
         <MermaidDialog
           key={mermaidDialogTab}
           mode={effectiveMode}

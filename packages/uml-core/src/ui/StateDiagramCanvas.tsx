@@ -15,8 +15,15 @@ import {
   type Node,
   type NodeProps,
   type NodeTypes,
+  type OnNodesChange,
 } from "@xyflow/react";
-import { useMemo, type ReactElement } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import {
   findCrossViewLinks,
   type UmlSelection,
@@ -350,6 +357,19 @@ export function StateDiagramCanvas(
     return { nodes: builtNodes, edges: builtEdges };
   }, [document, eventMap, selection, stateMachine, view]);
 
+  const [flowNodes, setFlowNodes] = useState<UmlFlowNode[]>(nodes);
+
+  useEffect(() => {
+    setFlowNodes(nodes);
+  }, [nodes]);
+
+  const handleNodesChange: OnNodesChange<UmlFlowNode> = useCallback(
+    (changes) => {
+      setFlowNodes((prev) => changes.applyTo(prev));
+    },
+    [],
+  );
+
   if (!stateMachine) {
     return (
       <div className="uml-canvas-stage" role="alert">
@@ -490,7 +510,7 @@ export function StateDiagramCanvas(
 
       <div className="uml-flow-wrapper">
         <ReactFlow
-          nodes={nodes}
+          nodes={flowNodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
@@ -498,6 +518,7 @@ export function StateDiagramCanvas(
           nodesConnectable={mode === "editor"}
           elementsSelectable={true}
           fitView
+          {...(mode === "editor" ? { onNodesChange: handleNodesChange } : {})}
           onNodeClick={(_evt, node) => {
             onSelect({
               elementKind: "state",
@@ -515,17 +536,21 @@ export function StateDiagramCanvas(
           onPaneClick={() => {
             onSelect(null);
           }}
-          onNodeDragStop={(_evt, node) => {
+          onNodeDragStop={(_evt, node, draggedNodes?: UmlFlowNode[]) => {
             if (mode !== "editor" || !onUpdateNodesLayout) return;
-            const prev = view.layout.nodes[node.id];
-            onUpdateNodesLayout({
-              [node.id]: {
-                x: Math.round(node.position.x * 100) / 100,
-                y: Math.round(node.position.y * 100) / 100,
+            const moved =
+              draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
+            const updates: Record<string, StateNodeLayout> = {};
+            for (const item of moved) {
+              const prev = view.layout.nodes[item.id];
+              updates[item.id] = {
+                x: Math.round(item.position.x * 100) / 100,
+                y: Math.round(item.position.y * 100) / 100,
                 ...(prev?.width !== undefined ? { width: prev.width } : {}),
                 ...(prev?.height !== undefined ? { height: prev.height } : {}),
-              },
-            });
+              };
+            }
+            onUpdateNodesLayout(updates);
           }}
           onConnect={handleConnect}
         >

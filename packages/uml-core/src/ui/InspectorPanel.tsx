@@ -167,10 +167,19 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
     if (stateMachine) {
       if (selectedState) {
+        const {
+          entryAction: prevEntry,
+          doActivity: prevDo,
+          exitAction: prevExit,
+          ...baseState
+        } = selectedState;
+        void prevEntry;
+        void prevDo;
+        void prevExit;
         void runApply("upsert_state", {
           stateMachineId: stateMachine.id,
           state: {
-            ...selectedState,
+            ...baseState,
             name: trimOr(primaryText, selectedState.name),
             kind: kindValue as UmlStateKind,
             ...optField("entryAction", secondaryText),
@@ -189,6 +198,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
             ...optField("trigger", primaryText),
             ...optField("guard", secondaryText),
             ...optField("action", tertiaryText),
+            ...(selectedTransition.description !== undefined
+              ? { description: selectedTransition.description }
+              : {}),
           },
         });
       }
@@ -219,6 +231,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
             label: trimOr(primaryText, selectedMessage.label),
             ...optField("eventId", selectedMessage.eventId),
             ...optField("fragmentOperandId", selectedMessage.fragmentOperandId),
+            ...(selectedMessage.description !== undefined
+              ? { description: selectedMessage.description }
+              : {}),
             ...(smId && trId
               ? {
                   triggersTransition: {

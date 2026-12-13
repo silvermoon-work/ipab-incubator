@@ -419,5 +419,82 @@ describe(
         /Line 2:/,
       );
     });
+
+    it("generates non-colliding viewId, smId, and intId after deleting an earlier view/model", () => {
+      // State diagram collision scenario: delete earlier view/stateMachine leaving view-state-2 / sm-imported-2
+      const firstState = importMermaid("stateDiagram-v2\n  [*] --> Alpha", {
+        title: "First State",
+      });
+      const secondState = importMermaid("stateDiagram-v2\n  [*] --> Beta", {
+        document: firstState.document,
+        title: "Second State",
+      });
+      expect(secondState.viewId).toBe("view-state-2");
+
+      // Remove first view & first state machine so lengths drop back to 1 (length + 1 == 2 would collide!)
+      const docAfterStateDelete = {
+        ...secondState.document,
+        backbone: {
+          ...secondState.document.backbone,
+          stateMachines: secondState.document.backbone.stateMachines.filter(
+            (m) => m.id !== "sm-imported-1",
+          ),
+        },
+        views: secondState.document.views.filter(
+          (v) => v.id !== firstState.viewId,
+        ),
+      };
+
+      const thirdState = importMermaid("stateDiagram-v2\n  [*] --> Gamma", {
+        document: docAfterStateDelete,
+        title: "Third State",
+      });
+      expect(thirdState.viewId).not.toBe(secondState.viewId);
+      expect(thirdState.document.views).toHaveLength(2);
+      expect(thirdState.document.backbone.stateMachines).toHaveLength(2);
+      expect(
+        thirdState.document.views.some((v) => v.title === "Second State"),
+      ).toBe(true);
+      expect(
+        thirdState.document.views.some((v) => v.title === "Third State"),
+      ).toBe(true);
+      expect(validateUmlDocument(thirdState.document).valid).toBe(true);
+
+      // Sequence diagram collision scenario: delete earlier view/interaction leaving view-seq-2 / int-imported-2
+      const firstSeq = importMermaid("sequenceDiagram\n  A->>B: one()", {
+        title: "First Seq",
+      });
+      const secondSeq = importMermaid("sequenceDiagram\n  A->>B: two()", {
+        document: firstSeq.document,
+        title: "Second Seq",
+      });
+      expect(secondSeq.viewId).toBe("view-seq-2");
+
+      const docAfterSeqDelete = {
+        ...secondSeq.document,
+        backbone: {
+          ...secondSeq.document.backbone,
+          interactions: secondSeq.document.backbone.interactions.filter(
+            (item) => item.id !== "int-imported-1",
+          ),
+        },
+        views: secondSeq.document.views.filter((v) => v.id !== firstSeq.viewId),
+      };
+
+      const thirdSeq = importMermaid("sequenceDiagram\n  A->>B: three()", {
+        document: docAfterSeqDelete,
+        title: "Third Seq",
+      });
+      expect(thirdSeq.viewId).not.toBe(secondSeq.viewId);
+      expect(thirdSeq.document.views).toHaveLength(2);
+      expect(thirdSeq.document.backbone.interactions).toHaveLength(2);
+      expect(
+        thirdSeq.document.views.some((v) => v.title === "Second Seq"),
+      ).toBe(true);
+      expect(thirdSeq.document.views.some((v) => v.title === "Third Seq")).toBe(
+        true,
+      );
+      expect(validateUmlDocument(thirdSeq.document).valid).toBe(true);
+    });
   },
 );

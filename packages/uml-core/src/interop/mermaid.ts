@@ -61,6 +61,17 @@ function escapeMermaidQuote(text: string): string {
   return text.replaceAll('"', "'");
 }
 
+function nextUniqueId(
+  prefix: string,
+  existingIds: ReadonlySet<string>,
+): string {
+  let counter = existingIds.size + 1;
+  while (existingIds.has(`${prefix}${counter}`)) {
+    counter += 1;
+  }
+  return `${prefix}${counter}`;
+}
+
 function exportStateMermaid(
   doc: UmlDocument,
   view: StateView,
@@ -654,11 +665,14 @@ function parseStateDiagram(
   }
 
   const baseDoc = options.document;
+  const existingSmIds = new Set(
+    (baseDoc?.backbone.stateMachines ?? []).map((m) => m.id),
+  );
+  const existingViewIds = new Set((baseDoc?.views ?? []).map((v) => v.id));
   const smId = options.viewId
     ? `sm-${options.viewId}`
-    : `sm-imported-${(baseDoc?.backbone.stateMachines.length ?? 0) + 1}`;
-  const viewId =
-    options.viewId ?? `view-state-${(baseDoc?.views.length ?? 0) + 1}`;
+    : nextUniqueId("sm-imported-", existingSmIds);
+  const viewId = options.viewId ?? nextUniqueId("view-state-", existingViewIds);
   const title = options.title ?? "Imported State Diagram";
 
   const stateMachine: UmlStateMachine = {
@@ -998,11 +1012,14 @@ function parseSequenceDiagram(
     );
   }
 
+  const existingIntIds = new Set(
+    (baseDoc?.backbone.interactions ?? []).map((item) => item.id),
+  );
+  const existingViewIds = new Set((baseDoc?.views ?? []).map((v) => v.id));
   const intId = options.viewId
     ? `int-${options.viewId}`
-    : `int-imported-${(baseDoc?.backbone.interactions.length ?? 0) + 1}`;
-  const viewId =
-    options.viewId ?? `view-seq-${(baseDoc?.views.length ?? 0) + 1}`;
+    : nextUniqueId("int-imported-", existingIntIds);
+  const viewId = options.viewId ?? nextUniqueId("view-seq-", existingViewIds);
   const title = options.title ?? "Imported Sequence Diagram";
 
   const interaction: UmlInteraction = {

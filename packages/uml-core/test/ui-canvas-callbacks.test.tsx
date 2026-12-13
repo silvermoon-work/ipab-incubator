@@ -187,10 +187,40 @@ describe(
       onPaneClick();
       expect(onSelect).toHaveBeenCalledWith(null);
 
+      // Live dragging via onNodesChange updates controlled flowNodes in editor mode
+      const onNodesChange = capturedFlowProps.onNodesChange as (changes: {
+        applyTo: (
+          prev: Array<{ id: string; position: { x: number; y: number } }>,
+        ) => Array<{ id: string; position: { x: number; y: number } }>;
+      }) => void;
+      expect(typeof onNodesChange).toBe("function");
+      act(() => {
+        onNodesChange({
+          applyTo: (prev) =>
+            prev.map((item) =>
+              item.id === "pending"
+                ? { ...item, position: { x: 250, y: 175 } }
+                : item,
+            ),
+        });
+      });
+      const updatedNodes = capturedFlowProps.nodes as Array<{
+        id: string;
+        position: { x: number; y: number };
+      }>;
+      expect(
+        updatedNodes.find((item) => item.id === "pending")?.position,
+      ).toEqual({ x: 250, y: 175 });
+
       const onNodeDragStop = capturedFlowProps.onNodeDragStop as (
         e: unknown,
         n: { id: string; position: { x: number; y: number } },
+        draggedNodes?: Array<{
+          id: string;
+          position: { x: number; y: number };
+        }>,
       ) => void;
+      // Fallback to [node] when draggedNodes is omitted
       onNodeDragStop(
         {},
         { id: "pending", position: { x: 142.345, y: 88.123 } },
@@ -201,12 +231,65 @@ describe(
       expect(dragArg.pending.x).toBe(142.35);
       expect(dragArg.pending.y).toBe(88.12);
 
+      // Multi-node drag persists every dragged node in a single layout update
+      onNodeDragStop(
+        {},
+        { id: "pending", position: { x: 150.556, y: 90.444 } },
+        [
+          { id: "pending", position: { x: 150.556, y: 90.444 } },
+          { id: "confirmed", position: { x: 420.129, y: 210.981 } },
+        ],
+      );
+      const multiDragArg = onUpdateNodesLayout.mock.calls[1]?.[0] as Record<
+        string,
+        { x: number; y: number }
+      >;
+      expect(multiDragArg.pending).toMatchObject({ x: 150.56, y: 90.44 });
+      expect(multiDragArg.confirmed).toMatchObject({ x: 420.13, y: 210.98 });
+
+      // Empty draggedNodes array also falls back to [node]
+      onNodeDragStop({}, { id: "confirmed", position: { x: 300, y: 120 } }, []);
+      expect(onUpdateNodesLayout.mock.calls[2]?.[0]).toMatchObject({
+        confirmed: { x: 300, y: 120 },
+      });
+
       const onConnect = capturedFlowProps.onConnect as (conn: {
         source: string;
         target: string;
       }) => void;
       onConnect({ source: "pending", target: "confirmed" });
       expect(onCreateTransition).toHaveBeenCalledWith("pending", "confirmed");
+
+      // Viewer mode does not attach onNodesChange
+      act(() => {
+        root!.render(
+          <StateDiagramCanvas
+            mode="viewer"
+            document={doc}
+            view={stateView}
+            selection={null}
+            onSelect={onSelect}
+          />,
+        );
+      });
+      expect(capturedFlowProps.onNodesChange).toBeUndefined();
+
+      // Re-render editor mode to test alignment buttons
+      act(() => {
+        root!.render(
+          <StateDiagramCanvas
+            mode="editor"
+            document={doc}
+            view={stateView}
+            selection={{ elementKind: "state", elementId: "pending" }}
+            onSelect={onSelect}
+            onUpdateNodesLayout={onUpdateNodesLayout}
+            onCreateTransition={onCreateTransition}
+            onAlignNodes={onAlignNodes}
+            onAddState={onAddState}
+          />,
+        );
+      });
 
       // Click Align Top and Distribute H buttons
       const alignTop = [...container.querySelectorAll("button")].find((b) =>

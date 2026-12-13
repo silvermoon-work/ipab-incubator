@@ -13,8 +13,13 @@ export interface MermaidDialogProps {
 
 export function MermaidDialog(props: MermaidDialogProps): ReactElement {
   const { mode, document, activeViewId, onClose, onImport } = props;
+  const hasActiveView = activeViewId.trim().length > 0;
   const [tab, setTab] = useState<"export" | "import">(
-    mode === "editor" ? props.initialTab : "export",
+    mode === "editor"
+      ? hasActiveView
+        ? props.initialTab
+        : "import"
+      : "export",
   );
   const [importSource, setImportSource] = useState<string>("");
   const [importTitle, setImportTitle] = useState<string>("");
@@ -22,9 +27,9 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
 
-  const exported = exportMermaid(document, activeViewId);
-  const exportedMermaid = exported.mermaid;
-  const exportWarnings = exported.warnings;
+  const exported = hasActiveView ? exportMermaid(document, activeViewId) : null;
+  const exportedMermaid = exported?.mermaid ?? "";
+  const exportWarnings = exported?.warnings ?? [];
 
   const handleCopy = (): void => {
     if ("clipboard" in navigator) {
@@ -76,6 +81,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
             type="button"
             role="tab"
             aria-selected={tab === "export"}
+            disabled={!hasActiveView}
             className="uml-tab"
             onClick={() => {
               setTab("export");
@@ -116,6 +122,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
               <button
                 type="button"
                 className="uml-btn uml-btn--primary"
+                disabled={!hasActiveView}
                 onClick={handleCopy}
               >
                 {copied ? "Copied" : "Copy Mermaid"}

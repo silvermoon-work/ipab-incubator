@@ -1239,3 +1239,220 @@ describe(
     });
   },
 );
+
+describe(
+  "Regression fixes: unique IDs, clearing state actions, preserving descriptions, and 0-view Mermaid import",
+  { tags: ["mock"] },
+  () => {
+    it("generates non-colliding IDs in + Add State and + Add Message after deletions", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      // Keep only state-1 and state-3 so states.length + 1 === 3 would collide with state-3
+      const sm = doc.backbone.stateMachines[0]!;
+      sm.states = [
+        { id: "state-1", name: "State 1", kind: "normal" },
+        { id: "state-3", name: "State 3", kind: "normal" },
+      ];
+      sm.transitions = [];
+
+      // Keep only msg-2 with order 1 so nextOrder === 2 would collide with msg-2
+      const interaction = doc.backbone.interactions[0]!;
+      const p0 = interaction.participants[0]!;
+      const p1 = interaction.participants[1]!;
+      interaction.messages = [
+        {
+          id: "msg-2",
+          order: 1,
+          fromParticipantId: p0.id,
+          toParticipantId: p1.id,
+          kind: "sync",
+          label: "existing()",
+        },
+      ];
+      interaction.fragments = [];
+      interaction.stateInvariants = [];
+      interaction.notes = [];
+
+      const mock = createMockEditorRuntime(doc);
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add State");
+      });
+      const updatedSm = mock.runtime.current.model.backbone.stateMachines[0]!;
+      expect(updatedSm.states.map((s) => s.id)).toEqual([
+        "state-1",
+        "state-3",
+        "state-4",
+      ]);
+
+      clickButtonByText(container, "Checkout & Payment Flow");
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add Message");
+      });
+      const updatedInt = mock.runtime.current.model.backbone.interactions[0]!;
+      expect(updatedInt.messages.map((m) => m.id)).toEqual(["msg-2", "msg-3"]);
+      expect(updatedInt.messages.find((m) => m.id === "msg-2")?.label).toBe(
+        "existing()",
+      );
+    });
+
+    it("clears entryAction/doActivity/exitAction on State while preserving parentStateId and description, and preserves Transition & Message descriptions", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const sm = doc.backbone.stateMachines[0]!;
+      const subState = sm.states.find((s) => s.id === "payment-pending")!;
+      subState.entryAction = "startTimer()";
+      subState.doActivity = "pollGateway()";
+      subState.exitAction = "stopTimer()";
+      subState.description = "Awaiting payment settlement";
+
+      const tr = sm.transitions.find((t) => t.id === "tr-submit")!;
+      tr.description = "Triggered when customer submits checkout";
+
+      const msg = doc.backbone.interactions[0]!.messages.find(
+        (m) => m.id === "msg-submit-order",
+      )!;
+      msg.description = "Initial checkout submission from browser";
+
+      const mock = createMockEditorRuntime(doc);
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      // Clear entryAction, doActivity, exitAction on payment-pending
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[data-uml-id="payment-pending"]',
+          )!
+          .click();
+      });
+      setControlValue(container.querySelector("#insp-state-entry")!, "");
+      setControlValue(container.querySelector("#insp-state-do")!, "   ");
+      setControlValue(container.querySelector("#insp-state-exit")!, "");
+      await flushAct(() => {
+        container
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+
+      const savedState =
+        mock.runtime.current.model.backbone.stateMachines[0]!.states.find(
+          (s) => s.id === "payment-pending",
+        )!;
+      expect(savedState.entryAction).toBeUndefined();
+      expect(savedState.doActivity).toBeUndefined();
+      expect(savedState.exitAction).toBeUndefined();
+      expect(savedState.parentStateId).toBe("processing");
+      expect(savedState.description).toBe("Awaiting payment settlement");
+
+      // Edit transition and verify description is preserved
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-uml-id="tr-submit"]')!
+          .click();
+      });
+      setControlValue(
+        container.querySelector("#insp-tr-trigger")!,
+        "submitCheckout",
+      );
+      await flushAct(() => {
+        container
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      const savedTr =
+        mock.runtime.current.model.backbone.stateMachines[0]!.transitions.find(
+          (t) => t.id === "tr-submit",
+        )!;
+      expect(savedTr.trigger).toBe("submitCheckout");
+      expect(savedTr.description).toBe(
+        "Triggered when customer submits checkout",
+      );
+
+      // Edit message in Sequence View and verify description is preserved
+      clickButtonByText(container, "Checkout & Payment Flow");
+      act(() => {
+        container
+          .querySelector<SVGGElement>('g[data-uml-id="msg-submit-order"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      setControlValue(
+        container.querySelector("#insp-msg-label")!,
+        "Submit Order v2",
+      );
+      await flushAct(() => {
+        container
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      const savedMsg =
+        mock.runtime.current.model.backbone.interactions[0]!.messages.find(
+          (m) => m.id === "msg-submit-order",
+        )!;
+      expect(savedMsg.label).toBe("Submit Order v2");
+      expect(savedMsg.description).toBe(
+        "Initial checkout submission from browser",
+      );
+    });
+
+    it("supports Import Mermaid on a 0-view document while disabling Export SVG and Export Mermaid", async () => {
+      const emptyDoc: UmlDocument = {
+        ...createOrderCheckoutSampleDocument(),
+        views: [],
+      };
+      const mock = createMockEditorRuntime(emptyDoc);
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      const exportSvgBtn = [...container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Export SVG",
+      )!;
+      const exportMermaidBtn = [...container.querySelectorAll("button")].find(
+        (b) => b.textContent === "Export Mermaid",
+      )!;
+      expect(exportSvgBtn.disabled).toBe(true);
+      expect(exportMermaidBtn.disabled).toBe(true);
+
+      // Open Import Mermaid dialog on 0-view doc
+      clickButtonByText(container, "Import Mermaid");
+      const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+
+      const dialogExportTab = [...dialog.querySelectorAll('[role="tab"]')].find(
+        (b) => b.textContent === "Export Mermaid",
+      ) as HTMLButtonElement;
+      expect(dialogExportTab.disabled).toBe(true);
+
+      const sourceArea = dialog.querySelector<HTMLTextAreaElement>(
+        "#uml-mermaid-source",
+      )!;
+      setControlValue(sourceArea, "stateDiagram-v2\n  [*] --> Booted");
+      await act(async () => {
+        clickButtonByText(dialog, "Import Diagram");
+        await Promise.all(
+          mock.apply.mock.results.map((r) => Promise.resolve(r.value)),
+        );
+      });
+
+      expect(mock.apply).toHaveBeenCalledWith(
+        "import_mermaid",
+        expect.objectContaining({
+          source: "stateDiagram-v2\n  [*] --> Booted",
+        }),
+      );
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(mock.runtime.current.model.views).toHaveLength(1);
+      expect(exportSvgBtn.disabled).toBe(false);
+      expect(exportMermaidBtn.disabled).toBe(false);
+    });
+  },
+);
