@@ -1,0 +1,14 @@
+entry: app.cjs
+resources:
+  - mcp
+supportedSchemas:
+  - schemas/uml-studio.json
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.server.json
+      entry: src/main.ts
+    - config: tsconfig.web.json
+      entry: src/view/main.tsx
+app: {}

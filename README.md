@@ -11,6 +11,8 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
   (`@ipab/weekly-draft-editor`)
 - [Markdown Reader](bundles/markdown-reader/README.md) (`@ipab/markdown-reader`)
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
+- [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
+- [UML Editor](bundles/uml-editor/README.md) (`@ipab/uml-editor`)
 
 ## Design Proposals
 
