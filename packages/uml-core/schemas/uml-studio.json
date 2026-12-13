@@ -1,0 +1,373 @@
+{
+  "contentType": "application/json",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "IPAB UML Studio Document v1.0",
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["schemaVersion", "id", "title", "backbone", "views"],
+    "properties": {
+      "schemaVersion": { "const": "1.0" },
+      "id": { "$ref": "#/$defs/id" },
+      "title": { "$ref": "#/$defs/nonEmptyString" },
+      "description": { "type": "string", "maxLength": 4000 },
+      "backbone": { "$ref": "#/$defs/logicBackbone" },
+      "views": {
+        "type": "array",
+        "items": { "$ref": "#/$defs/umlView" }
+      }
+    },
+    "$defs": {
+      "id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "pattern": "\\S"
+      },
+      "nonEmptyString": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 240,
+        "pattern": "\\S"
+      },
+      "point2d": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["x", "y"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" }
+        }
+      },
+      "logicBackbone": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["entities", "events", "stateMachines", "interactions"],
+        "properties": {
+          "entities": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlEntity" }
+          },
+          "events": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlEvent" }
+          },
+          "stateMachines": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlStateMachine" }
+          },
+          "interactions": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlInteraction" }
+          }
+        }
+      },
+      "umlEntity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "kind"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "$ref": "#/$defs/nonEmptyString" },
+          "kind": {
+            "enum": ["actor", "service", "component", "database", "external"]
+          },
+          "stereotype": { "type": "string", "maxLength": 120 },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "umlEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "$ref": "#/$defs/nonEmptyString" },
+          "payload": { "type": "string", "maxLength": 1000 },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "umlState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "kind"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "type": "string", "maxLength": 240 },
+          "kind": {
+            "enum": ["initial", "normal", "final", "choice", "composite"]
+          },
+          "parentStateId": { "$ref": "#/$defs/id" },
+          "entryAction": { "type": "string", "maxLength": 500 },
+          "doActivity": { "type": "string", "maxLength": 500 },
+          "exitAction": { "type": "string", "maxLength": 500 },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "umlTransition": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "sourceStateId", "targetStateId"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "sourceStateId": { "$ref": "#/$defs/id" },
+          "targetStateId": { "$ref": "#/$defs/id" },
+          "eventId": { "$ref": "#/$defs/id" },
+          "trigger": { "type": "string", "maxLength": 240 },
+          "guard": { "type": "string", "maxLength": 500 },
+          "action": { "type": "string", "maxLength": 500 },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "umlStateMachine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "states", "transitions"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "$ref": "#/$defs/nonEmptyString" },
+          "ownerEntityId": { "$ref": "#/$defs/id" },
+          "description": { "type": "string", "maxLength": 2000 },
+          "states": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlState" }
+          },
+          "transitions": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlTransition" }
+          }
+        }
+      },
+      "umlParticipant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "entityId", "order"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "entityId": { "$ref": "#/$defs/id" },
+          "alias": { "type": "string", "maxLength": 240 },
+          "order": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "umlTransitionRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stateMachineId", "transitionId"],
+        "properties": {
+          "stateMachineId": { "$ref": "#/$defs/id" },
+          "transitionId": { "$ref": "#/$defs/id" }
+        }
+      },
+      "umlStateRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stateMachineId", "stateId"],
+        "properties": {
+          "stateMachineId": { "$ref": "#/$defs/id" },
+          "stateId": { "$ref": "#/$defs/id" }
+        }
+      },
+      "umlMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "order",
+          "fromParticipantId",
+          "toParticipantId",
+          "kind",
+          "label"
+        ],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "order": { "type": "integer", "minimum": 0 },
+          "fromParticipantId": { "$ref": "#/$defs/id" },
+          "toParticipantId": { "$ref": "#/$defs/id" },
+          "kind": {
+            "enum": ["sync", "async", "reply", "create", "destroy", "self"]
+          },
+          "label": { "type": "string", "maxLength": 500 },
+          "eventId": { "$ref": "#/$defs/id" },
+          "triggersTransition": { "$ref": "#/$defs/umlTransitionRef" },
+          "fragmentOperandId": { "$ref": "#/$defs/id" },
+          "description": { "type": "string", "maxLength": 2000 }
+        }
+      },
+      "umlFragmentOperand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "messageIds"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "guard": { "type": "string", "maxLength": 500 },
+          "messageIds": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/id" }
+          }
+        }
+      },
+      "umlFragment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "label", "operands"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "kind": { "enum": ["alt", "opt", "loop", "par"] },
+          "label": { "type": "string", "maxLength": 240 },
+          "operands": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/umlFragmentOperand" }
+          }
+        }
+      },
+      "umlStateInvariant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "participantId", "afterMessageOrder", "label"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "participantId": { "$ref": "#/$defs/id" },
+          "afterMessageOrder": { "type": "integer", "minimum": 0 },
+          "label": { "$ref": "#/$defs/nonEmptyString" },
+          "stateRef": { "$ref": "#/$defs/umlStateRef" }
+        }
+      },
+      "umlNote": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "targetParticipantIds"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "text": { "$ref": "#/$defs/nonEmptyString" },
+          "targetParticipantIds": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/id" }
+          },
+          "afterMessageOrder": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "umlInteraction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "participants",
+          "messages",
+          "fragments",
+          "stateInvariants",
+          "notes"
+        ],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "name": { "$ref": "#/$defs/nonEmptyString" },
+          "description": { "type": "string", "maxLength": 2000 },
+          "participants": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlParticipant" }
+          },
+          "messages": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlMessage" }
+          },
+          "fragments": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlFragment" }
+          },
+          "stateInvariants": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlStateInvariant" }
+          },
+          "notes": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/umlNote" }
+          }
+        }
+      },
+      "stateNodeLayout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["x", "y"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "width": { "type": "number", "minimum": 1 },
+          "height": { "type": "number", "minimum": 1 }
+        }
+      },
+      "stateEdgeLayout": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "waypoints": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/point2d" }
+          },
+          "labelOffset": { "$ref": "#/$defs/point2d" }
+        }
+      },
+      "stateView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "title", "stateMachineId", "layout"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "kind": { "const": "state" },
+          "title": { "$ref": "#/$defs/nonEmptyString" },
+          "stateMachineId": { "$ref": "#/$defs/id" },
+          "layout": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["direction", "nodes", "edges"],
+            "properties": {
+              "direction": { "enum": ["RIGHT", "DOWN"] },
+              "nodes": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/stateNodeLayout" }
+              },
+              "edges": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/$defs/stateEdgeLayout" }
+              }
+            }
+          }
+        }
+      },
+      "sequenceView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "title", "interactionId", "layout"],
+        "properties": {
+          "id": { "$ref": "#/$defs/id" },
+          "kind": { "const": "sequence" },
+          "title": { "$ref": "#/$defs/nonEmptyString" },
+          "interactionId": { "$ref": "#/$defs/id" },
+          "layout": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "participantOrder": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/id" }
+              },
+              "participantSpacing": { "type": "number", "minimum": 80 },
+              "messageSpacing": { "type": "number", "minimum": 24 },
+              "collapsedFragmentIds": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/id" }
+              }
+            }
+          }
+        }
+      },
+      "umlView": {
+        "oneOf": [
+          { "$ref": "#/$defs/stateView" },
+          { "$ref": "#/$defs/sequenceView" }
+        ]
+      }
+    }
+  }
+}

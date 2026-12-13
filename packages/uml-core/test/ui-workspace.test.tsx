@@ -1,0 +1,1241 @@
+// @vitest-environment jsdom
+import type {
+  EditorViewRuntime,
+  McpAppHostContext,
+  McpAppModelContextParams,
+  OpenSaveResult,
+  OpenSessionViewState,
+  ViewerViewRuntime,
+  ViewerViewState,
+} from "@ipab/open-sdk/editor/view";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  autoLayoutStateView,
+  buildSelectionModelContext,
+  createOrderCheckoutSampleDocument,
+  deleteFragment,
+  deleteMessage,
+  deleteNote,
+  deleteParticipant,
+  deleteState,
+  deleteStateInvariant,
+  deleteTransition,
+  importMermaidIntoDocument,
+  reorderMessages,
+  reorderParticipants,
+  updateStateLayout,
+  upsertFragment,
+  upsertMessage,
+  upsertNote,
+  upsertParticipant,
+  upsertState,
+  upsertStateInvariant,
+  upsertTransition,
+  type SelectionModelContextPayload,
+  type UmlDocument,
+} from "../src/index.js";
+import { UmlStudioApp } from "../src/ui/index.js";
+
+// Enable React 19 act environment in jsdom
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    globalThis.ResizeObserver = class ResizeObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+  }
+  if (typeof globalThis.DOMMatrixReadOnly === "undefined") {
+    globalThis.DOMMatrixReadOnly = class DOMMatrixReadOnly {
+      m22 = 1;
+      m11 = 1;
+    } as unknown as typeof DOMMatrixReadOnly;
+  }
+  // Provide non-zero container dimensions for React Flow in jsdom
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    value: 960,
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    value: 640,
+  });
+  HTMLElement.prototype.getBoundingClientRect = () => ({
+    x: 0,
+    y: 0,
+    top: 0,
+    left: 0,
+    right: 960,
+    bottom: 640,
+    width: 960,
+    height: 640,
+    toJSON: () => ({}),
+  });
+  HTMLAnchorElement.prototype.click = vi.fn();
+  if (typeof URL.createObjectURL !== "function") {
+    URL.createObjectURL = vi.fn(() => "blob:uml-test");
+  }
+  if (typeof URL.revokeObjectURL !== "function") {
+    URL.revokeObjectURL = vi.fn();
+  }
+});
+
+async function flushAct(fn: () => void): Promise<void> {
+  await act(async () => {
+    fn();
+    await Promise.resolve();
+  });
+}
+
+function setControlValue(
+  el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  val: string,
+): void {
+  const proto =
+    el instanceof HTMLSelectElement
+      ? HTMLSelectElement.prototype
+      : el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+  act(() => {
+    const desc = Object.getOwnPropertyDescriptor(proto, "value") as {
+      set?: (this: HTMLElement, v: string) => void;
+    };
+    desc.set?.call(el, val);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+function createMockViewerRuntime(doc: UmlDocument) {
+  const stateListeners = new Set<(s: ViewerViewState<UmlDocument>) => void>();
+  const hostListeners = new Set<(c: McpAppHostContext) => void>();
+  const state: ViewerViewState<UmlDocument> = {
+    model: doc,
+    meta: {
+      status: "open",
+      bundle: { cid: "bafyreiexampleviewer12345", typeCid: "bafytype" },
+    },
+  };
+  let hostCtx: McpAppHostContext = { theme: "light" };
+
+  const scheduleModelContext = vi.fn(
+    (
+      ...args: [
+        McpAppModelContextParams | null,
+        { readonly debounceMs?: number }?,
+      ]
+    ) => {
+      void args;
+      return Promise.resolve();
+    },
+  );
+  const close = vi.fn(() => Promise.resolve());
+  const query = vi.fn(() => Promise.resolve({}));
+
+  const runtime: ViewerViewRuntime<UmlDocument> = {
+    get current() {
+      return state;
+    },
+    get hostContext() {
+      return hostCtx;
+    },
+    subscribe(listener) {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+    subscribeHostContext(listener) {
+      hostListeners.add(listener);
+      return () => {
+        hostListeners.delete(listener);
+      };
+    },
+    scheduleModelContext,
+    query: query as ViewerViewRuntime<UmlDocument>["query"],
+    close,
+  };
+
+  return {
+    runtime,
+    scheduleModelContext,
+    close,
+    stateListeners,
+    hostListeners,
+    emitHostContext(next: McpAppHostContext) {
+      hostCtx = next;
+      for (const l of hostListeners) l(next);
+    },
+  };
+}
+
+function createMockEditorRuntime(
+  initialDoc: UmlDocument,
+  saveResult: OpenSaveResult = {
+    status: "saved",
+    bundleCid: "bafyreisavedcheckpoint999",
+    revision: 2,
+    uri: null,
+  },
+) {
+  const stateListeners = new Set<
+    (s: OpenSessionViewState<UmlDocument>) => void
+  >();
+  const hostListeners = new Set<(c: McpAppHostContext) => void>();
+  let state: OpenSessionViewState<UmlDocument> = {
+    model: initialDoc,
+    meta: {
+      revision: 1,
+      confirmedCid: "bafyreiconfirmed000",
+      dirty: false,
+      readOnly: false,
+      status: "open",
+      target: null,
+      pendingDraft: null,
+    },
+  };
+  let hostCtx: McpAppHostContext = { theme: "light" };
+  let nextSaveResult: OpenSaveResult = saveResult;
+
+  const scheduleModelContext = vi.fn(
+    (
+      ...args: [
+        McpAppModelContextParams | null,
+        { readonly debounceMs?: number }?,
+      ]
+    ) => {
+      void args;
+      return Promise.resolve();
+    },
+  );
+  const close = vi.fn(() => Promise.resolve());
+  const query = vi.fn(() => Promise.resolve({}));
+
+  const apply = vi.fn(async (operator: string, input: unknown) => {
+    const inp = input as Record<string, unknown>;
+    let nextModel = state.model;
+    switch (operator) {
+      case "auto_layout_state_view":
+        nextModel = await autoLayoutStateView(
+          nextModel,
+          inp as Parameters<typeof autoLayoutStateView>[1],
+        );
+        break;
+      case "update_state_layout":
+        nextModel = updateStateLayout(
+          nextModel,
+          inp as Parameters<typeof updateStateLayout>[1],
+        );
+        break;
+      case "upsert_state":
+        nextModel = upsertState(
+          nextModel,
+          inp as Parameters<typeof upsertState>[1],
+        );
+        break;
+      case "delete_state":
+        nextModel = deleteState(
+          nextModel,
+          inp as Parameters<typeof deleteState>[1],
+        );
+        break;
+      case "upsert_transition":
+        nextModel = upsertTransition(
+          nextModel,
+          inp as Parameters<typeof upsertTransition>[1],
+        );
+        break;
+      case "delete_transition":
+        nextModel = deleteTransition(
+          nextModel,
+          inp as Parameters<typeof deleteTransition>[1],
+        );
+        break;
+      case "reorder_participants":
+        nextModel = reorderParticipants(
+          nextModel,
+          inp as Parameters<typeof reorderParticipants>[1],
+        );
+        break;
+      case "upsert_participant":
+        nextModel = upsertParticipant(
+          nextModel,
+          inp as Parameters<typeof upsertParticipant>[1],
+        );
+        break;
+      case "delete_participant":
+        nextModel = deleteParticipant(
+          nextModel,
+          inp as Parameters<typeof deleteParticipant>[1],
+        );
+        break;
+      case "reorder_messages":
+        nextModel = reorderMessages(
+          nextModel,
+          inp as Parameters<typeof reorderMessages>[1],
+        );
+        break;
+      case "upsert_message":
+        nextModel = upsertMessage(
+          nextModel,
+          inp as Parameters<typeof upsertMessage>[1],
+        );
+        break;
+      case "delete_message":
+        nextModel = deleteMessage(
+          nextModel,
+          inp as Parameters<typeof deleteMessage>[1],
+        );
+        break;
+      case "upsert_fragment":
+        nextModel = upsertFragment(
+          nextModel,
+          inp as Parameters<typeof upsertFragment>[1],
+        );
+        break;
+      case "delete_fragment":
+        nextModel = deleteFragment(
+          nextModel,
+          inp as Parameters<typeof deleteFragment>[1],
+        );
+        break;
+      case "upsert_state_invariant":
+        nextModel = upsertStateInvariant(
+          nextModel,
+          inp as Parameters<typeof upsertStateInvariant>[1],
+        );
+        break;
+      case "delete_state_invariant":
+        nextModel = deleteStateInvariant(
+          nextModel,
+          inp as Parameters<typeof deleteStateInvariant>[1],
+        );
+        break;
+      case "upsert_note":
+        nextModel = upsertNote(
+          nextModel,
+          inp as Parameters<typeof upsertNote>[1],
+        );
+        break;
+      case "delete_note":
+        nextModel = deleteNote(
+          nextModel,
+          inp as Parameters<typeof deleteNote>[1],
+        );
+        break;
+      case "import_mermaid": {
+        const res = await importMermaidIntoDocument(
+          nextModel,
+          inp as Parameters<typeof importMermaidIntoDocument>[1],
+        );
+        nextModel = res.document;
+        break;
+      }
+      default:
+        throw new Error(`Unknown operator ${operator}`);
+    }
+    state = {
+      model: nextModel,
+      meta: {
+        ...state.meta,
+        revision: state.meta.revision + 1,
+        dirty: true,
+      },
+    };
+    for (const l of stateListeners) l(state);
+    return state;
+  });
+
+  const save = vi.fn(() => Promise.resolve(nextSaveResult));
+
+  const runtime: EditorViewRuntime<UmlDocument> = {
+    get current() {
+      return state;
+    },
+    get hostContext() {
+      return hostCtx;
+    },
+    subscribe(listener) {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    },
+    subscribeHostContext(listener) {
+      hostListeners.add(listener);
+      return () => {
+        hostListeners.delete(listener);
+      };
+    },
+    scheduleModelContext,
+    query: query as EditorViewRuntime<UmlDocument>["query"],
+    close,
+    apply,
+    save,
+  };
+
+  return {
+    runtime,
+    apply,
+    save,
+    scheduleModelContext,
+    close,
+    setSaveResult(res: OpenSaveResult) {
+      nextSaveResult = res;
+    },
+    emitHostContext(next: McpAppHostContext) {
+      hostCtx = next;
+      for (const l of hostListeners) l(next);
+    },
+  };
+}
+
+let mountedRoot: Root | null = null;
+let mountedContainer: HTMLDivElement | null = null;
+
+function mountApp(element: React.ReactElement): HTMLDivElement {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(element);
+  });
+  mountedRoot = root;
+  mountedContainer = container;
+  return container;
+}
+
+afterEach(() => {
+  if (mountedRoot) {
+    act(() => {
+      mountedRoot!.unmount();
+    });
+    mountedRoot = null;
+  }
+  if (mountedContainer) {
+    mountedContainer.remove();
+    mountedContainer = null;
+  }
+});
+
+function clickButtonByText(container: HTMLElement, text: string): void {
+  const btn = [...container.querySelectorAll("button")].find((b) =>
+    b.textContent.includes(text),
+  );
+  if (!btn) {
+    throw new Error(`Button containing "${text}" not found.`);
+  }
+  act(() => {
+    btn.click();
+  });
+}
+
+describe(
+  "TC-008: State Diagram canvas in Viewer & Editor modes",
+  { tags: ["mock"] },
+  () => {
+    it("enforces strict read-only boundary in Viewer mode and supports cross-view jump", () => {
+      const mock = createMockViewerRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="viewer" runtime={mock.runtime} />,
+      );
+
+      const buttonsText = [...container.querySelectorAll("button")].map(
+        (b) => b.textContent,
+      );
+      expect(buttonsText.some((t) => t.includes("Auto-Layout"))).toBe(false);
+      expect(buttonsText.some((t) => t.includes("Import Mermaid"))).toBe(false);
+      expect(buttonsText.some((t) => t === "Save")).toBe(false);
+      expect(container.querySelector("form")).toBeNull();
+
+      // Select a state with cross-view link ("confirmed") and jump to Sequence View
+      const confirmedBtn = container.querySelector<HTMLButtonElement>(
+        'button[data-uml-id="confirmed"]',
+      )!;
+      act(() => {
+        confirmedBtn.click();
+      });
+      expect(container.textContent).toContain("observedByInvariant");
+      clickButtonByText(container, "Jump to Sequence View");
+      expect(
+        container.querySelector('[data-canvas-kind="sequence"]'),
+      ).not.toBeNull();
+
+      // Theme updates via subscribeHostContext
+      act(() => {
+        mock.emitHostContext({ theme: "dark" });
+      });
+      expect(
+        container.querySelector(".uml-studio")?.getAttribute("data-theme"),
+      ).toBe("dark");
+    });
+
+    it("supports Auto-Layout, Alignment, Add State, Inspector editing, Mermaid import, and Save in Editor mode", async () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      // Auto-Layout
+      await flushAct(() => {
+        clickButtonByText(container, "Auto-Layout");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "auto_layout_state_view",
+        expect.objectContaining({ viewId: "view-order-state" }),
+      );
+
+      // Alignment
+      await flushAct(() => {
+        clickButtonByText(container, "Align Left");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "update_state_layout",
+        expect.objectContaining({ viewId: "view-order-state" }),
+      );
+
+      // Add State
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add State");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "upsert_state",
+        expect.objectContaining({ stateMachineId: "order-lifecycle" }),
+      );
+
+      // Select state and submit Inspector edit form
+      const pendingBtn = container.querySelector<HTMLButtonElement>(
+        'button[data-uml-id="pending"]',
+      )!;
+      act(() => {
+        pendingBtn.click();
+      });
+      const form = container.querySelector("form")!;
+      await flushAct(() => {
+        form.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        );
+      });
+      const upsertCall = mock.apply.mock.calls.at(-1)!;
+      expect(upsertCall[0]).toBe("upsert_state");
+      expect(
+        (upsertCall[1] as { stateMachineId: string; state: { id: string } })
+          .state.id,
+      ).toBe("pending");
+
+      // Export SVG & Mermaid Dialog (Export + Import)
+      clickButtonByText(container, "Export SVG");
+      expect(container.textContent).toContain("Exported SVG");
+
+      clickButtonByText(container, "Export Mermaid");
+      const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog).not.toBeNull();
+      clickButtonByText(dialog, "Copy Mermaid");
+      clickButtonByText(dialog, "Import Mermaid");
+
+      const sourceArea = dialog.querySelector<HTMLTextAreaElement>(
+        "#uml-mermaid-source",
+      )!;
+      setControlValue(sourceArea, "stateDiagram-v2\n  [*] --> Live");
+      await flushAct(() => {
+        clickButtonByText(container, "Import Diagram");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "import_mermaid",
+        expect.objectContaining({ source: "stateDiagram-v2\n  [*] --> Live" }),
+      );
+
+      // Save outcomes: saved, unchanged, conflict
+      await flushAct(() => {
+        clickButtonByText(container, "Save");
+      });
+      expect(mock.save).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain("Saved checkpoint");
+
+      mock.setSaveResult({
+        status: "unchanged",
+        bundleCid: "bafyreiconfirmed000",
+        revision: 2,
+        uri: null,
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Save");
+      });
+      expect(container.textContent).toContain("No unsaved changes");
+
+      mock.setSaveResult({
+        status: "conflict",
+        uri: "ipab://local/samples/order-checkout",
+        baseCid: "bafy1",
+        localCid: "bafy2",
+        remoteCid: "bafy3",
+        revision: 2,
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Save");
+      });
+      expect(container.textContent).toContain("Save conflict");
+    });
+  },
+);
+
+describe(
+  "TC-009: Sequence Diagram canvas in Viewer & Editor modes",
+  { tags: ["mock"] },
+  () => {
+    it("renders all sequence elements in Viewer mode and jumps cross-view from invariant & message", () => {
+      const mock = createMockViewerRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="viewer" runtime={mock.runtime} />,
+      );
+
+      clickButtonByText(container, "Checkout & Payment Flow");
+      expect(
+        container.querySelectorAll('g[data-uml-kind="participant"]').length,
+      ).toBe(4);
+      expect(
+        container.querySelectorAll('g[data-uml-kind="message"]').length,
+      ).toBe(8);
+      expect(
+        container.querySelectorAll('g[data-uml-kind="fragment"]').length,
+      ).toBe(2);
+      expect(
+        container.querySelectorAll('g[data-uml-kind="stateInvariant"]').length,
+      ).toBe(2);
+      expect(container.querySelectorAll('g[data-uml-kind="note"]').length).toBe(
+        1,
+      );
+      expect(
+        container.querySelectorAll('rect[data-uml-kind="activation"]').length,
+      ).toBeGreaterThan(0);
+
+      // Click state invariant -> cross-view link -> jump to State View
+      const invEl = container.querySelector<SVGGElement>(
+        'g[data-uml-id="inv-confirmed"]',
+      )!;
+      act(() => {
+        invEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(container.textContent).toContain("stateInvariantRef");
+      clickButtonByText(container, "Jump to State View");
+      expect(
+        container.querySelector('[data-canvas-kind="state"]'),
+      ).not.toBeNull();
+    });
+
+    it("reorders participants and messages and edits message triggersTransition in Editor mode", async () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      clickButtonByText(container, "Checkout & Payment Flow");
+
+      // Select participant and move right
+      const partEl = container.querySelector<SVGGElement>(
+        'g[data-uml-id="p-customer"]',
+      )!;
+      act(() => {
+        partEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Move Participant Right");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "reorder_participants",
+        expect.objectContaining({
+          interactionId: "checkout-payment-flow",
+          participantIds: [
+            "p-checkout-ui",
+            "p-customer",
+            "p-order-service",
+            "p-payment-gateway",
+          ],
+        }),
+      );
+
+      // Select message, move down, and edit via Inspector
+      const msgEl = container.querySelector<SVGGElement>(
+        'g[data-uml-id="msg-submit-order"]',
+      )!;
+      act(() => {
+        msgEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Move Message Down");
+      });
+      expect(mock.apply).toHaveBeenCalledWith(
+        "reorder_messages",
+        expect.objectContaining({ interactionId: "checkout-payment-flow" }),
+      );
+
+      const form = container.querySelector("form")!;
+      await flushAct(() => {
+        form.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        );
+      });
+      const msgCall = mock.apply.mock.calls.at(-1)!;
+      expect(msgCall[0]).toBe("upsert_message");
+      expect((msgCall[1] as { message: { id: string } }).message.id).toBe(
+        "msg-submit-order",
+      );
+
+      // Add message & zoom controls
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add Message");
+      });
+      const zoomIn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Zoom in"]',
+      )!;
+      const zoomOut = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Zoom out"]',
+      )!;
+      act(() => {
+        zoomIn.click();
+        zoomOut.click();
+      });
+      expect(container.textContent).toContain("100%");
+    });
+  },
+);
+
+describe(
+  "TC-010 & TC-011: Selection context push, background clear, view switch, and unmount",
+  { tags: ["mock"] },
+  () => {
+    it("pushes structured Backbone + bidirectional crossViewLinks via scheduleModelContext with debounceMs: 150", () => {
+      const doc = createOrderCheckoutSampleDocument();
+
+      // Direct unit check on buildSelectionModelContext
+      const directMsgCtx = buildSelectionModelContext(
+        doc,
+        "view-checkout-seq",
+        {
+          elementKind: "message",
+          elementId: "msg-payment-approved",
+        },
+      );
+      const directPayload =
+        directMsgCtx.structuredContent as unknown as SelectionModelContextPayload;
+      expect(directPayload.selection?.elementId).toBe("msg-payment-approved");
+      expect(
+        directPayload.crossViewLinks.some(
+          (l) =>
+            l.relation === "triggersTransition" &&
+            l.targetElementId === "tr-approved",
+        ),
+      ).toBe(true);
+
+      const mock = createMockViewerRuntime(doc);
+      const container = mountApp(
+        <UmlStudioApp mode="viewer" runtime={mock.runtime} />,
+      );
+
+      // Switch to Sequence View & click "Payment Approved" message
+      clickButtonByText(container, "Checkout & Payment Flow");
+      const approvedEl = container.querySelector<SVGGElement>(
+        'g[data-uml-id="msg-payment-approved"]',
+      )!;
+      act(() => {
+        approvedEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+
+      const lastCall = mock.scheduleModelContext.mock.calls.at(-1)!;
+      expect(lastCall[1]).toEqual({ debounceMs: 150 });
+      const msgParams = lastCall[0]!;
+      expect(msgParams.content?.[0]?.text).toContain("Payment Approved");
+      const msgStructured =
+        msgParams.structuredContent as unknown as SelectionModelContextPayload;
+      expect(msgStructured.crossViewLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            relation: "triggersTransition",
+            targetViewId: "view-order-state",
+            targetElementId: "tr-approved",
+          }),
+        ]),
+      );
+
+      // Click background -> selection resets to null (TC-011)
+      const bgRect = container.querySelector<SVGRectElement>(
+        'rect[data-uml-background="true"]',
+      )!;
+      act(() => {
+        bgRect.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      const clearedPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(clearedPayload.selection).toBeNull();
+      expect(clearedPayload.activeView.id).toBe("view-checkout-seq");
+
+      // Select message again, then switch to State View -> selection resets & activeView updates (TC-011)
+      act(() => {
+        approvedEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      clickButtonByText(container, "Order Lifecycle");
+      const switchedPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(switchedPayload.activeView.id).toBe("view-order-state");
+      expect(switchedPayload.selection).toBeNull();
+
+      // Select transition tr-approved and state confirmed -> reverse crossViewLinks (TC-010)
+      const trBtn = container.querySelector<HTMLButtonElement>(
+        'button[data-uml-id="tr-approved"]',
+      )!;
+      act(() => {
+        trBtn.click();
+      });
+      const trPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(trPayload.crossViewLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            relation: "triggeredByMessage",
+            targetViewId: "view-checkout-seq",
+            targetElementId: "msg-payment-approved",
+          }),
+        ]),
+      );
+
+      const confBtn = container.querySelector<HTMLButtonElement>(
+        'button[data-uml-id="confirmed"]',
+      )!;
+      act(() => {
+        confBtn.click();
+      });
+      const confPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(confPayload.crossViewLinks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            relation: "observedByInvariant",
+            targetElementId: "inv-confirmed",
+          }),
+        ]),
+      );
+
+      // Close button invokes runtime.close(), and unmount cleans up listeners (TC-011)
+      clickButtonByText(container, "Close");
+      expect(mock.close).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        mountedRoot!.unmount();
+        mountedRoot = null;
+      });
+      expect(mock.stateListeners.size).toBe(0);
+      expect(mock.hostListeners.size).toBe(0);
+    });
+
+    it("covers Inspector editing/deletion across all element kinds, Sequence double-click jump, Mermaid errors, and empty/error states", async () => {
+      const setInputValue = setControlValue;
+
+      // 1. Viewer mode: inspect all 7 element kinds + Mermaid viewer modal
+      const viewerMock = createMockViewerRuntime(
+        createOrderCheckoutSampleDocument(),
+      );
+      const vContainer = mountApp(
+        <UmlStudioApp mode="viewer" runtime={viewerMock.runtime} />,
+      );
+      // Select transition in State view
+      act(() => {
+        vContainer
+          .querySelector<HTMLButtonElement>('button[data-uml-id="tr-submit"]')!
+          .click();
+      });
+      expect(vContainer.textContent).toContain("pending → processing");
+
+      // Switch via left sidebar to Sequence View
+      const seqSidebarBtn = [
+        ...vContainer.querySelectorAll(".uml-sidebar button"),
+      ].find((b) => b.textContent.includes("Checkout & Payment Flow"))!;
+      act(() => {
+        (seqSidebarBtn as HTMLButtonElement).click();
+      });
+
+      // Click participant, self-message, fragment, note, and double-click linked message
+      for (const sel of [
+        'g[data-uml-id="p-order-service"]',
+        'g[data-uml-id="msg-validate-totals"]',
+        'g[data-uml-id="frag-payment-outcome"]',
+        'g[data-uml-id="note-idempotency"]',
+        'g[data-uml-id="msg-payment-approved"]',
+      ]) {
+        const el = vContainer.querySelector<SVGGElement>(sel)!;
+        act(() => {
+          el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        });
+      }
+      const msgEl = vContainer.querySelector<SVGGElement>(
+        'g[data-uml-id="msg-payment-approved"]',
+      )!;
+      act(() => {
+        msgEl.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(
+        vContainer.querySelector('[data-canvas-kind="state"]'),
+      ).not.toBeNull();
+
+      // Double-click linked invariant jumps to State View
+      const invEl2 = vContainer.querySelector<SVGGElement>(
+        'g[data-uml-id="inv-confirmed"]',
+      )!;
+      // Wait: we're back on state view after msg dblclick, switch to sequence again to test invariant dblclick + svg click
+      clickButtonByText(vContainer, "Checkout & Payment Flow");
+      const seqSvg =
+        vContainer.querySelector<SVGSVGElement>("svg.uml-seq-svg")!;
+      act(() => {
+        seqSvg.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      const invDbl = vContainer.querySelector<SVGGElement>(
+        'g[data-uml-id="inv-confirmed"]',
+      )!;
+      act(() => {
+        invDbl.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+      expect(
+        vContainer.querySelector('[data-canvas-kind="state"]'),
+      ).not.toBeNull();
+      void invEl2;
+
+      // Open Mermaid modal in Viewer mode (no Import tab) and close it
+      clickButtonByText(vContainer, "Export Mermaid");
+      const vDialog = vContainer.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(vDialog.textContent).not.toContain("Import Mermaid");
+      clickButtonByText(vDialog, "Close");
+
+      // Unmount viewer before mounting editor
+      act(() => {
+        mountedRoot!.unmount();
+        mountedRoot = null;
+      });
+      mountedContainer!.remove();
+      mountedContainer = null;
+
+      // 2. Editor mode: edit & delete every element kind in Inspector + Mermaid import error + Dismiss banner
+      const edMock = createMockEditorRuntime(
+        createOrderCheckoutSampleDocument(),
+      );
+      const eContainer = mountApp(
+        <UmlStudioApp mode="editor" runtime={edMock.runtime} />,
+      );
+
+      // Clicking already-active tab is a no-op; clearing optional state fields works
+      clickButtonByText(eContainer, "Order Lifecycle");
+      act(() => {
+        eContainer
+          .querySelector<HTMLButtonElement>('button[data-uml-id="pending"]')!
+          .click();
+      });
+      setInputValue(eContainer.querySelector("#insp-state-name")!, "   ");
+      setInputValue(eContainer.querySelector("#insp-state-entry")!, "");
+      setInputValue(eContainer.querySelector("#insp-state-do")!, "");
+      setInputValue(eContainer.querySelector("#insp-state-exit")!, "");
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-state-name")!,
+        "Pending v2",
+      );
+      setInputValue(eContainer.querySelector("#insp-state-kind")!, "normal");
+      setInputValue(eContainer.querySelector("#insp-state-entry")!, "enter()");
+      setInputValue(eContainer.querySelector("#insp-state-do")!, "work()");
+      setInputValue(eContainer.querySelector("#insp-state-exit")!, "leave()");
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+
+      // Edit & delete transition
+      act(() => {
+        eContainer
+          .querySelector<HTMLButtonElement>('button[data-uml-id="tr-ship"]')!
+          .click();
+      });
+      setInputValue(eContainer.querySelector("#insp-tr-trigger")!, "dispatch");
+      setInputValue(eContainer.querySelector("#insp-tr-guard")!, "packed");
+      setInputValue(eContainer.querySelector("#insp-tr-action")!, "send()");
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+      expect(edMock.apply).toHaveBeenCalledWith(
+        "delete_transition",
+        expect.objectContaining({ transitionId: "tr-ship" }),
+      );
+
+      // Delete state
+      act(() => {
+        eContainer
+          .querySelector<HTMLButtonElement>('button[data-uml-id="shipped"]')!
+          .click();
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+      expect(edMock.apply).toHaveBeenCalledWith(
+        "delete_state",
+        expect.objectContaining({ stateId: "shipped" }),
+      );
+
+      // Switch to Sequence View & edit participant, message (with link), fragment, invariant (with stateRef), note + delete
+      clickButtonByText(eContainer, "Checkout & Payment Flow");
+
+      // Participant move left + edit alias
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="p-checkout-ui"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Move Participant Left");
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-part-alias")!,
+        "Storefront",
+      );
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+
+      // Message move up + edit label/kind/link + delete
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="msg-create-order"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Move Message Up");
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-msg-label")!,
+        "createOrderV2",
+      );
+      setInputValue(eContainer.querySelector("#insp-msg-kind")!, "sync");
+      setInputValue(
+        eContainer.querySelector("#insp-msg-link")!,
+        "order-lifecycle::tr-submit",
+      );
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+
+      // Fragment edit & delete
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="frag-reserve-stock"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-frag-label")!,
+        "Reserve Opt",
+      );
+      setInputValue(eContainer.querySelector("#insp-frag-kind")!, "opt");
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+
+      // StateInvariant edit & delete
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="inv-processing"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-inv-label")!,
+        "In Processing",
+      );
+      setInputValue(
+        eContainer.querySelector("#insp-inv-ref")!,
+        "order-lifecycle::processing",
+      );
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+
+      // Note edit & delete
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="note-idempotency"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      setInputValue(
+        eContainer.querySelector("#insp-note-text")!,
+        "Updated note",
+      );
+      await flushAct(() => {
+        eContainer
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          );
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+
+      // Participant delete
+      act(() => {
+        eContainer
+          .querySelector<SVGGElement>('g[data-uml-id="p-payment-gateway"]')!
+          .dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Delete");
+      });
+
+      // Mermaid dialog: invalid source triggers inline error alert inside dialog, then Cancel closes it
+      clickButtonByText(eContainer, "Import Mermaid");
+      const eDialog = eContainer.querySelector<HTMLElement>('[role="dialog"]')!;
+      setInputValue(eDialog.querySelector("#uml-mermaid-title")!, "Bad Import");
+      setInputValue(
+        eDialog.querySelector("#uml-mermaid-source")!,
+        "graph TD\n A-->B",
+      );
+      await flushAct(() => {
+        clickButtonByText(eDialog, "Import Diagram");
+      });
+      expect(eDialog.querySelector('[role="alert"]')?.textContent).toContain(
+        "Line 1",
+      );
+      clickButtonByText(eDialog, "Cancel");
+      expect(eContainer.querySelector('[role="dialog"]')).toBeNull();
+
+      // Operator failure triggers top error banner + Dismiss clears it
+      edMock.apply.mockRejectedValueOnce(new Error("Operator failed"));
+      await flushAct(() => {
+        clickButtonByText(eContainer, "+ Add Message");
+      });
+      expect(eContainer.querySelector('[role="alert"]')?.textContent).toContain(
+        "Operator failed",
+      );
+      clickButtonByText(eContainer, "Dismiss");
+      expect(eContainer.querySelector('[role="alert"]')).toBeNull();
+
+      // Save error catch displays error banner
+      edMock.save.mockRejectedValueOnce(new Error("Network error during save"));
+      await flushAct(() => {
+        clickButtonByText(eContainer, "Save");
+      });
+      expect(eContainer.textContent).toContain("Network error during save");
+      clickButtonByText(eContainer, "Dismiss");
+
+      // Export tab switch inside dialog as well
+      clickButtonByText(eContainer, "Import Mermaid");
+      const eDialogTab =
+        eContainer.querySelector<HTMLElement>('[role="dialog"]')!;
+      clickButtonByText(eDialogTab, "Export Mermaid");
+      clickButtonByText(eDialogTab, "Close");
+
+      // Unmount and verify empty-views document & readOnly editor mode render gracefully
+      act(() => {
+        mountedRoot!.unmount();
+        mountedRoot = null;
+      });
+      mountedContainer!.remove();
+      mountedContainer = null;
+
+      const emptyDoc = { ...createOrderCheckoutSampleDocument(), views: [] };
+      const emptyMock = createMockViewerRuntime(emptyDoc);
+      const emptyContainer = mountApp(
+        <UmlStudioApp mode="viewer" runtime={emptyMock.runtime} />,
+      );
+      expect(emptyContainer.textContent).toContain(
+        "No views in this UML document",
+      );
+
+      // Read-only editor mode falls back to viewer read-only UI
+      act(() => {
+        mountedRoot!.unmount();
+        mountedRoot = null;
+      });
+      mountedContainer!.remove();
+      mountedContainer = null;
+
+      const roMock = createMockEditorRuntime(
+        createOrderCheckoutSampleDocument(),
+      );
+      (roMock.runtime.current.meta as { readOnly: boolean }).readOnly = true;
+      const roContainer = mountApp(
+        <UmlStudioApp mode="editor" runtime={roMock.runtime} />,
+      );
+      expect(
+        roContainer.querySelector(".uml-studio")?.getAttribute("data-mode"),
+      ).toBe("viewer");
+
+      // Sequence view with a single participant creates a self message on + Add Message
+      act(() => {
+        mountedRoot!.unmount();
+        mountedRoot = null;
+      });
+      mountedContainer!.remove();
+      mountedContainer = null;
+
+      const singleP = createOrderCheckoutSampleDocument();
+      singleP.backbone.interactions[0]!.participants = [
+        singleP.backbone.interactions[0]!.participants[0]!,
+      ];
+      singleP.backbone.interactions[0]!.messages = [];
+      singleP.backbone.interactions[0]!.fragments = [];
+      singleP.backbone.interactions[0]!.stateInvariants = [];
+      singleP.backbone.interactions[0]!.notes = [];
+      const spMock = createMockEditorRuntime(singleP);
+      const spContainer = mountApp(
+        <UmlStudioApp mode="editor" runtime={spMock.runtime} />,
+      );
+      clickButtonByText(spContainer, "Checkout & Payment Flow");
+      await flushAct(() => {
+        clickButtonByText(spContainer, "+ Add Message");
+      });
+      const selfCall = spMock.apply.mock.calls.at(-1)!;
+      expect(selfCall[0]).toBe("upsert_message");
+      expect((selfCall[1] as { message: { kind: string } }).message.kind).toBe(
+        "self",
+      );
+    });
+  },
+);

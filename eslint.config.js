@@ -38,6 +38,20 @@ export default tseslint.config(
     },
   },
   {
+    files: [
+      "packages/*/src/ui/**/*.{ts,tsx}",
+      "bundles/*/src/view/**/*.{ts,tsx}",
+      "packages/*/test/**/*.tsx",
+      "bundles/*/test/**/*.tsx",
+    ],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        ...globals.browser,
+      },
+    },
+  },
+  {
     files: ["**/*.js", "**/*.mjs"],
     languageOptions: {
       globals: globals.node,

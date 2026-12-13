@@ -1,0 +1,549 @@
+import type {
+  EditorViewRuntime,
+  McpAppHostContext,
+  OpenSaveResult,
+  OpenSessionViewState,
+  ViewerViewRuntime,
+  ViewerViewState,
+} from "@ipab/open-sdk/editor/view";
+import { useEffect, useState, type ReactElement } from "react";
+import {
+  buildSelectionModelContext,
+  type CrossViewLink,
+  type UmlSelection,
+} from "../context/selection-context.js";
+import { exportSvg } from "../export/svg.js";
+import { alignStateNodes, type StateAlignMode } from "../operators.js";
+import type { StateNodeLayout, UmlDocument } from "../schema.js";
+import { InspectorPanel } from "./InspectorPanel.js";
+import { MermaidDialog } from "./MermaidDialog.js";
+import { SequenceDiagramCanvas } from "./SequenceDiagramCanvas.js";
+import { StateDiagramCanvas } from "./StateDiagramCanvas.js";
+
+export type UmlStudioAppProps =
+  | {
+      mode: "viewer";
+      runtime: ViewerViewRuntime<UmlDocument>;
+    }
+  | {
+      mode: "editor";
+      runtime: EditorViewRuntime<UmlDocument>;
+    };
+
+export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
+  const { mode, runtime } = props;
+
+  const [viewState, setViewState] = useState<
+    ViewerViewState<UmlDocument> | OpenSessionViewState<UmlDocument>
+  >(() => runtime.current);
+  const [hostContext, setHostContext] = useState<McpAppHostContext>(
+    () => runtime.hostContext,
+  );
+  const [activeViewId, setActiveViewId] = useState<string>(
+    () => runtime.current.model.views[0]?.id ?? "",
+  );
+  const [selection, setSelection] = useState<UmlSelection | null>(null);
+  const [mermaidDialogTab, setMermaidDialogTab] = useState<
+    "export" | "import" | null
+  >(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    kind: "info" | "error";
+    text: string;
+  } | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  const doc = viewState.model;
+  const activeView =
+    doc.views.find((v) => v.id === activeViewId) ?? doc.views[0];
+  const resolvedViewId = activeView?.id ?? "";
+
+  useEffect(() => {
+    const unsubState = runtime.subscribe((next) => {
+      setViewState(next);
+    });
+    const unsubHost = runtime.subscribeHostContext((nextCtx) => {
+      setHostContext(nextCtx);
+    });
+    return () => {
+      unsubState();
+      unsubHost();
+    };
+  }, [runtime]);
+
+  // Keep activeViewId valid if views list changes
+  useEffect(() => {
+    const firstView = doc.views[0];
+    if (firstView && !doc.views.some((v) => v.id === activeViewId)) {
+      setActiveViewId(firstView.id);
+      setSelection(null);
+    }
+  }, [activeViewId, doc.views]);
+
+  // Push standardized selection & activeView context to the host AI Agent
+  useEffect(() => {
+    if (!resolvedViewId) return;
+    const params = buildSelectionModelContext(doc, resolvedViewId, selection);
+    void runtime.scheduleModelContext(params, { debounceMs: 150 });
+  }, [doc, resolvedViewId, runtime, selection]);
+
+  const editorRuntime = mode === "editor" ? runtime : null;
+  const editorMeta =
+    mode === "editor"
+      ? (viewState as OpenSessionViewState<UmlDocument>).meta
+      : null;
+  const viewerMeta =
+    mode === "viewer" ? (viewState as ViewerViewState<UmlDocument>).meta : null;
+
+  const isReadOnlyEditor = Boolean(editorMeta?.readOnly);
+  const effectiveMode: "viewer" | "editor" =
+    mode === "editor" && !isReadOnlyEditor ? "editor" : "viewer";
+
+  const applyOperator = async (
+    operator: string,
+    input: unknown,
+  ): Promise<void> => {
+    if (!editorRuntime) return;
+    setStatusBanner(null);
+    try {
+      const next = await editorRuntime.apply(operator, input);
+      setViewState(next);
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text:
+          err instanceof Error ? err.message : `Operator ${operator} failed.`,
+      });
+    }
+  };
+
+  const handleSwitchView = (nextViewId: string): void => {
+    if (nextViewId === resolvedViewId) return;
+    setActiveViewId(nextViewId);
+    setSelection(null);
+  };
+
+  const handleJumpCrossView = (link: CrossViewLink): void => {
+    setActiveViewId(link.targetViewId);
+    setSelection({
+      elementKind: link.targetElementKind,
+      elementId: link.targetElementId,
+    });
+  };
+
+  const handleExportSvg = (): void => {
+    if (!resolvedViewId) return;
+    const result = exportSvg(doc, { viewId: resolvedViewId });
+    if (typeof URL.createObjectURL === "function") {
+      const blob = new Blob([result.svg], { type: "image/svg+xml" });
+      const url = URL.createObjectURL(blob);
+      const anchor = globalThis.document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${resolvedViewId}.svg`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    }
+    setStatusBanner({
+      kind: "info",
+      text: `Exported SVG (${result.width}×${result.height}, ${result.exportedElementIds.length} elements).`,
+    });
+  };
+
+  const handleSave = async (): Promise<void> => {
+    if (!editorRuntime) return;
+    setSaving(true);
+    setStatusBanner(null);
+    try {
+      const result: OpenSaveResult = await editorRuntime.save();
+      if (result.status === "saved") {
+        setStatusBanner({
+          kind: "info",
+          text: `Saved checkpoint (rev ${result.revision}, CID ${result.bundleCid.slice(0, 12)}…).`,
+        });
+      } else if (result.status === "unchanged") {
+        setStatusBanner({
+          kind: "info",
+          text: "No unsaved changes.",
+        });
+      } else {
+        setStatusBanner({
+          kind: "error",
+          text: `Save conflict on ${result.uri}: remote CID changed while editing.`,
+        });
+      }
+    } catch (err) {
+      setStatusBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Save failed.",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAlignStateNodes = (
+    viewId: string,
+    stateIds: string[],
+    alignMode: StateAlignMode,
+  ): void => {
+    const aligned = alignStateNodes(doc, {
+      viewId,
+      stateIds,
+      mode: alignMode,
+    });
+    const updatedView = aligned.views.find((v) => v.id === viewId);
+    if (updatedView?.kind === "state") {
+      void applyOperator("update_state_layout", {
+        viewId,
+        nodes: updatedView.layout.nodes,
+      });
+    }
+  };
+
+  const handleCreateTransition = (
+    stateMachineId: string,
+    sourceStateId: string,
+    targetStateId: string,
+  ): void => {
+    const sm = doc.backbone.stateMachines.find((m) => m.id === stateMachineId);
+    const nextIdx = (sm?.transitions.length ?? 0) + 1;
+    void applyOperator("upsert_transition", {
+      stateMachineId,
+      transition: {
+        id: `tr-${Date.now().toString(36)}-${nextIdx}`,
+        sourceStateId,
+        targetStateId,
+        trigger: "transition",
+      },
+    });
+  };
+
+  const handleAddState = (stateMachineId: string): void => {
+    const sm = doc.backbone.stateMachines.find((m) => m.id === stateMachineId);
+    const nextIdx = (sm?.states.length ?? 0) + 1;
+    void applyOperator("upsert_state", {
+      stateMachineId,
+      state: {
+        id: `state-${nextIdx}`,
+        name: `State ${nextIdx}`,
+        kind: "normal",
+      },
+    });
+  };
+
+  const handleAddMessage = (interactionId: string): void => {
+    const interaction = doc.backbone.interactions.find(
+      (i) => i.id === interactionId,
+    );
+    const first = interaction?.participants[0];
+    const second = interaction?.participants[1] ?? first;
+    if (!interaction || !first || !second) return;
+    const nextOrder =
+      interaction.messages.reduce((max, m) => Math.max(max, m.order), 0) + 1;
+    void applyOperator("upsert_message", {
+      interactionId,
+      message: {
+        id: `msg-${nextOrder}`,
+        order: nextOrder,
+        fromParticipantId: first.id,
+        toParticipantId: second.id,
+        kind: first.id === second.id ? "self" : "sync",
+        label: `call${nextOrder}()`,
+      },
+    });
+  };
+
+  const theme = hostContext.theme === "dark" ? "dark" : "light";
+
+  return (
+    <div className="uml-studio" data-theme={theme} data-mode={effectiveMode}>
+      <header className="uml-toolbar">
+        <div className="uml-toolbar-group">
+          <div className="uml-brand">
+            <span>UML Studio</span>
+            <span style={{ color: "var(--uml-text-muted)", fontWeight: 400 }}>
+              {doc.title}
+            </span>
+          </div>
+
+          {effectiveMode === "viewer" ? (
+            <span className="uml-badge">
+              Viewer ·{" "}
+              {viewerMeta?.bundle.cid
+                ? viewerMeta.bundle.cid.slice(0, 10)
+                : "read-only"}
+            </span>
+          ) : (
+            <>
+              <span className="uml-badge uml-badge--accent">
+                Editor · rev {editorMeta?.revision ?? 0}
+              </span>
+              {editorMeta?.dirty && (
+                <span className="uml-badge uml-badge--dirty">Unsaved</span>
+              )}
+            </>
+          )}
+        </div>
+
+        <nav className="uml-tabs" role="tablist" aria-label="Diagram Views">
+          {doc.views.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              role="tab"
+              aria-selected={v.id === resolvedViewId}
+              className="uml-tab"
+              onClick={() => {
+                handleSwitchView(v.id);
+              }}
+            >
+              <span>{v.kind === "state" ? "◎" : "⇅"}</span>
+              <span>{v.title}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="uml-toolbar-group">
+          {effectiveMode === "editor" && activeView?.kind === "state" && (
+            <button
+              type="button"
+              className="uml-btn"
+              onClick={() => {
+                void applyOperator("auto_layout_state_view", {
+                  viewId: activeView.id,
+                  direction: activeView.layout.direction,
+                });
+              }}
+            >
+              Auto-Layout
+            </button>
+          )}
+          <button type="button" className="uml-btn" onClick={handleExportSvg}>
+            Export SVG
+          </button>
+          <button
+            type="button"
+            className="uml-btn"
+            onClick={() => {
+              setMermaidDialogTab("export");
+            }}
+          >
+            Export Mermaid
+          </button>
+          {effectiveMode === "editor" && (
+            <>
+              <button
+                type="button"
+                className="uml-btn"
+                onClick={() => {
+                  setMermaidDialogTab("import");
+                }}
+              >
+                Import Mermaid
+              </button>
+              <button
+                type="button"
+                className="uml-btn uml-btn--primary"
+                disabled={saving}
+                onClick={() => {
+                  void handleSave();
+                }}
+              >
+                {saving ? "Saving…" : "Save"}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="uml-btn"
+            onClick={() => {
+              void runtime.close();
+            }}
+          >
+            Close
+          </button>
+        </div>
+      </header>
+
+      {statusBanner && (
+        <div
+          className={`uml-banner uml-banner--${statusBanner.kind}`}
+          role={statusBanner.kind === "error" ? "alert" : "status"}
+        >
+          <span>{statusBanner.text}</span>
+          <button
+            type="button"
+            className="uml-btn uml-btn--sm"
+            onClick={() => {
+              setStatusBanner(null);
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div className="uml-body">
+        <aside className="uml-sidebar" aria-label="Logic Backbone Navigator">
+          <div>
+            <h2 className="uml-section-title">Views ({doc.views.length})</h2>
+            <ul className="uml-tree-list">
+              {doc.views.map((v) => (
+                <li key={v.id}>
+                  <button
+                    type="button"
+                    className={`uml-tree-item${
+                      v.id === resolvedViewId ? " uml-tree-item--active" : ""
+                    }`}
+                    onClick={() => {
+                      handleSwitchView(v.id);
+                    }}
+                  >
+                    <span>{v.title}</span>
+                    <span className="uml-tree-meta">{v.kind}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div>
+            <h2 className="uml-section-title">
+              Entities ({doc.backbone.entities.length})
+            </h2>
+            <ul className="uml-tree-list">
+              {doc.backbone.entities.map((ent) => (
+                <li key={ent.id} className="uml-tree-item">
+                  <span>{ent.name}</span>
+                  <span className="uml-tree-meta">{ent.kind}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div>
+            <h2 className="uml-section-title">
+              Events ({doc.backbone.events.length})
+            </h2>
+            <ul className="uml-tree-list">
+              {doc.backbone.events.map((evt) => (
+                <li key={evt.id} className="uml-tree-item">
+                  <span>{evt.name}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </aside>
+
+        <main className="uml-canvas-stage">
+          {!activeView ? (
+            <div style={{ padding: 24, color: "var(--uml-text-muted)" }}>
+              No views in this UML document.
+            </div>
+          ) : activeView.kind === "state" ? (
+            <StateDiagramCanvas
+              mode={effectiveMode}
+              document={doc}
+              view={activeView}
+              selection={selection}
+              onSelect={setSelection}
+              {...(effectiveMode === "editor"
+                ? {
+                    onUpdateNodesLayout: (
+                      nodes: Record<string, StateNodeLayout>,
+                    ) => {
+                      void applyOperator("update_state_layout", {
+                        viewId: activeView.id,
+                        nodes,
+                      });
+                    },
+                    onCreateTransition: (src: string, dst: string) => {
+                      handleCreateTransition(
+                        activeView.stateMachineId,
+                        src,
+                        dst,
+                      );
+                    },
+                    onAlignNodes: (
+                      stateIds: string[],
+                      alignMode: StateAlignMode,
+                    ) => {
+                      handleAlignStateNodes(activeView.id, stateIds, alignMode);
+                    },
+                    onAddState: () => {
+                      handleAddState(activeView.stateMachineId);
+                    },
+                  }
+                : {})}
+            />
+          ) : (
+            <SequenceDiagramCanvas
+              mode={effectiveMode}
+              document={doc}
+              view={activeView}
+              selection={selection}
+              onSelect={setSelection}
+              onJumpCrossView={handleJumpCrossView}
+              {...(effectiveMode === "editor"
+                ? {
+                    onReorderParticipants: (participantIds: string[]) => {
+                      void applyOperator("reorder_participants", {
+                        interactionId: activeView.interactionId,
+                        participantIds,
+                      });
+                    },
+                    onReorderMessages: (messageIds: string[]) => {
+                      void applyOperator("reorder_messages", {
+                        interactionId: activeView.interactionId,
+                        messageIds,
+                      });
+                    },
+                    onAddMessage: () => {
+                      handleAddMessage(activeView.interactionId);
+                    },
+                  }
+                : {})}
+            />
+          )}
+        </main>
+
+        <InspectorPanel
+          mode={effectiveMode}
+          document={doc}
+          activeViewId={resolvedViewId}
+          selection={selection}
+          onJumpCrossView={handleJumpCrossView}
+          {...(effectiveMode === "editor" ? { onApply: applyOperator } : {})}
+          onClearSelection={() => {
+            setSelection(null);
+          }}
+        />
+      </div>
+
+      {mermaidDialogTab && resolvedViewId && (
+        <MermaidDialog
+          key={mermaidDialogTab}
+          mode={effectiveMode}
+          initialTab={mermaidDialogTab}
+          document={doc}
+          activeViewId={resolvedViewId}
+          onClose={() => {
+            setMermaidDialogTab(null);
+          }}
+          {...(effectiveMode === "editor" && editorRuntime
+            ? {
+                onImport: async (input) => {
+                  const next = await editorRuntime.apply(
+                    "import_mermaid",
+                    input,
+                  );
+                  setViewState(next);
+                },
+              }
+            : {})}
+        />
+      )}
+    </div>
+  );
+}
+
+export const UmlWorkspace = UmlStudioApp;
