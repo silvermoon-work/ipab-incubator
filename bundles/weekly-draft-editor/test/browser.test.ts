@@ -1,285 +1,510 @@
+import { readFileSync } from "node:fs";
+import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  connectMcpAppView,
-  type McpAppViewClient,
-} from "@ipab/open-sdk/mcp-apps/view";
+  bootEditorView,
+  type EditorViewRuntime,
+  type OpenSaveResult,
+  type OpenSessionViewState,
+} from "@ipab/open-sdk/editor/view";
+import type * as OpenSdkEditorView from "@ipab/open-sdk/editor/view";
 import type { Draft } from "../src/model.js";
-vi.mock("@ipab/open-sdk/mcp-apps/view", () => ({ connectMcpAppView: vi.fn() }));
-class Element extends EventTarget {
-  value = "";
-  textContent = "";
-  disabled = false;
-  childElementCount = 0;
-  classList = { toggle: vi.fn(), add: vi.fn() };
-  replaceChildren() {
-    this.childElementCount = 0;
-  }
-  append() {
-    this.childElementCount++;
-  }
-}
-function fixture() {
-  const nodes = Object.fromEntries(
-    [
-      "title",
-      "body",
-      "authors",
-      "author-mode",
-      "link",
-      "status",
-      "preview",
-      "attachments",
-      "draft",
-      "reload",
-      "validate",
-      "prepare",
-      "checkpoint",
-      "finish",
-      "cancel",
-      "checks",
-      "handoff",
-      "saved",
-    ].map((id) => [id, new Element()]),
-  );
-  const window = Object.assign(new EventTarget(), {
-    confirm: vi.fn(() => true),
-    setInterval: vi.fn<typeof globalThis.setInterval>(),
-    clearInterval: vi.fn(),
+import { mountWeeklyEditor, startWeeklyEditor } from "../src/browser.js";
+
+vi.mock("@ipab/open-sdk/editor/view", async (original) => ({
+  ...(await original<typeof OpenSdkEditorView>()),
+  bootEditorView: vi.fn(),
+}));
+
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+function createRuntime(initialDraft?: Draft) {
+  let state: OpenSessionViewState<Draft> = {
+    model: initialDraft ?? {
+      kind: "weekly-contribution",
+      version: 1,
+      title: "Initial",
+      body: "Body",
+    },
+    meta: {
+      revision: 0,
+      confirmedCid: "bafy-initial",
+      dirty: false,
+      readOnly: false,
+      status: "open",
+      target: null,
+      pendingDraft: null,
+    },
+  };
+  let hash = "hash-0";
+  const listeners = new Set<(next: OpenSessionViewState<Draft>) => void>();
+  const notify = () => {
+    for (const listener of listeners) listener(state);
+  };
+
+  const query = vi.fn((name: string) => {
+    if (name === "read_draft") {
+      return Promise.resolve({ draft: state.model, hash });
+    }
+    if (name === "validate_submission") {
+      return Promise.resolve({
+        errors: state.model.title.trim() ? [] : ["Add an article title."],
+        warnings: ["Plain-text local preview."],
+        lengths: {
+          title: state.model.title.length,
+          body: state.model.body.length,
+        },
+      });
+    }
+    if (name === "prepare_contribution") {
+      return Promise.resolve({
+        fields: { title: state.model.title, body: state.model.body },
+        attachments: state.model.attachments ?? [],
+        warnings: [],
+      });
+    }
+    return Promise.reject(new Error(`Unknown query: ${name}`));
   });
-  const document = {
-    getElementById: (id: string) => nodes[id],
-    createElement: () => new Element(),
-    querySelectorAll: () => [nodes.finish!, nodes.cancel!],
+
+  const apply = vi.fn((operator: string, input: unknown) => {
+    if (operator !== "update_draft") {
+      return Promise.reject(new Error(`Unknown operator: ${operator}`));
+    }
+    const update = input as { expectedModelHash: string; draft: Draft };
+    if (update.expectedModelHash !== hash) {
+      return Promise.reject(
+        new Error(
+          "Draft conflict: reload the shared draft before applying changes.",
+        ),
+      );
+    }
+    hash += "x";
+    state = {
+      model: structuredClone(update.draft),
+      meta: {
+        ...state.meta,
+        revision: state.meta.revision + 1,
+        dirty: true,
+      },
+    };
+    notify();
+    return Promise.resolve(state);
+  });
+
+  const save = vi.fn<EditorViewRuntime<Draft>["save"]>(() => {
+    const result: OpenSaveResult = state.meta.dirty
+      ? {
+          status: "saved",
+          bundleCid: "bafy-saved",
+          revision: state.meta.revision,
+          uri: null,
+        }
+      : {
+          status: "unchanged",
+          bundleCid: state.meta.confirmedCid,
+          revision: state.meta.revision,
+          uri: null,
+        };
+    if (result.status === "saved") {
+      state = {
+        ...state,
+        meta: { ...state.meta, confirmedCid: result.bundleCid, dirty: false },
+      };
+      notify();
+    }
+    return Promise.resolve(result);
+  });
+
+  const close = vi.fn<EditorViewRuntime<Draft>["close"]>(() => {
+    state = { ...state, meta: { ...state.meta, status: "closed" } };
+    notify();
+    return Promise.resolve();
+  });
+
+  const runtime: EditorViewRuntime<Draft> = {
+    get current() {
+      return state;
+    },
+    hostContext: {},
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeHostContext: () => () => {},
+    scheduleModelContext: () => Promise.resolve(),
+    query: query as EditorViewRuntime<Draft>["query"],
+    apply,
+    save,
+    close,
   };
-  let draft: Draft = {
-    kind: "weekly-contribution",
-    version: 1,
-    title: "Initial",
-    body: "Body",
+
+  return {
+    runtime,
+    query,
+    apply,
+    save,
+    close,
+    remoteUpdate(nextDraft: Draft) {
+      hash += "-agent";
+      state = {
+        model: nextDraft,
+        meta: {
+          ...state.meta,
+          revision: state.meta.revision + 1,
+          dirty: true,
+        },
+      };
+      notify();
+    },
+    remoteClose() {
+      state = { ...state, meta: { ...state.meta, status: "closed" } };
+      notify();
+    },
   };
-  let hash = "first";
-  const request = vi.fn<
-    (name: string, input?: Record<string, unknown>) => Promise<unknown>
-  >((name, input) => {
-    if (name === "read_draft")
-      return Promise.resolve(JSON.stringify({ draft, hash }));
-    if (name === "validate_submission")
-      return Promise.resolve(
-        JSON.stringify({
-          errors: [],
-          warnings: [],
-          lengths: { title: draft.title.length, body: draft.body.length },
+}
+
+async function flush() {
+  for (let count = 0; count < 20; count++) await Promise.resolve();
+}
+
+function setup(initialDraft?: Draft) {
+  const dom = new JSDOM(html);
+  const confirm = vi.spyOn(dom.window, "confirm").mockReturnValue(true);
+  const mock = createRuntime(initialDraft);
+  const container = dom.window.document.getElementById("app")!;
+  const unmount = mountWeeklyEditor(container, mock.runtime, dom.window);
+  const byId = <T extends HTMLElement>(id: string) =>
+    dom.window.document.getElementById(id) as T;
+  return {
+    dom,
+    confirm,
+    unmount,
+    byId,
+    ...mock,
+    async dispatch(id: string, type = "click") {
+      byId(id).dispatchEvent(
+        new dom.window.Event(type, { bubbles: true, cancelable: true }),
+      );
+      await flush();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("Weekly browser editor", { tags: ["mock"] }, () => {
+  it("renders initial draft and preserved read-only attachments, then applies edits", async () => {
+    const ui = setup({
+      kind: "weekly-contribution",
+      version: 1,
+      title: "With files",
+      body: "Body",
+      authors: ["Author"],
+      attachments: [
+        {
+          id: "image",
+          path: "assets/image.png",
+          mediaType: "image/png",
+          alt: "Screenshot",
+        },
+      ],
+    });
+    try {
+      await flush();
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("With files");
+      expect(ui.byId<HTMLSelectElement>("author-mode").value).toBe("named");
+      expect(ui.byId("attachments").childElementCount).toBe(1);
+      expect(ui.byId("bundle-cid").textContent).toBe("bafy-initial");
+      await ui.dispatch("draft", "input");
+      await ui.dispatch("draft", "submit");
+      expect(ui.apply).toHaveBeenCalledWith(
+        "update_draft",
+        expect.objectContaining({
+          draft: expect.objectContaining({
+            attachments: [
+              expect.objectContaining({ path: "assets/image.png" }),
+            ],
+          }) as unknown,
         }),
       );
-    if (name === "update_draft") {
-      const update = input as {
-        draft: Draft;
-        expectedModelHash: string;
-      };
-      if (update.expectedModelHash !== hash)
-        return Promise.reject(new Error("Draft conflict"));
-      draft = update.draft;
-      hash += "x";
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
     }
-    return Promise.resolve(JSON.stringify({ bundleCid: "saved", errors: [] }));
   });
-  const close = vi.fn();
-  const callTool = vi.fn<McpAppViewClient["callTool"]>(async (name, input) => {
-    const result = await request(name, input);
-    return { content: [{ type: "text", text: result }] };
-  });
-  vi.mocked(connectMcpAppView).mockResolvedValue({
-    callTool,
-    close,
-  } as unknown as McpAppViewClient);
-  vi.stubGlobal("document", document);
-  vi.stubGlobal("window", window);
-  return {
-    nodes,
-    window,
-    request,
-    callTool,
-    close,
-    change() {
-      draft = { ...draft, title: "Agent" };
-      hash += "agent";
-    },
-    async poll() {
-      const callback = window.setInterval.mock.calls[0]![0];
-      if (typeof callback === "function") callback();
+
+  it("shares edits via runtime.subscribe, preserves dirty forms on Agent changes, saves, handles conflicts, and closes", async () => {
+    const ui = setup();
+    try {
       await flush();
-    },
-    async event(id: string, type = "click") {
-      nodes[id]!.dispatchEvent(new Event(type, { cancelable: true }));
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Initial");
+
+      // Remote update while clean syncs automatically
+      ui.remoteUpdate({
+        kind: "weekly-contribution",
+        version: 1,
+        title: "Remote clean",
+        body: "Body",
+      });
       await flush();
-    },
-  };
-}
-async function flush() {
-  for (let count = 0; count < 30; count++) await Promise.resolve();
-}
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
-  vi.resetModules();
-});
-describe("Weekly browser editor", { tags: ["mock"] }, () => {
-  it("reads structured MCP results and displays preserved read-only attachment references", async () => {
-    const ui = fixture();
-    ui.callTool.mockResolvedValueOnce({
-      structuredContent: {
-        hash: "first",
-        draft: {
-          kind: "weekly-contribution",
-          version: 1,
-          title: "With files",
-          body: "Body",
-          authors: ["Author"],
-          attachments: [
-            {
-              id: "image",
-              path: "assets/image.png",
-              mediaType: "image/png",
-              alt: "Screenshot",
-            },
-          ],
-        },
-      },
-    });
-    await import("../src/browser.js");
-    await flush();
-    expect(ui.nodes.title!.value).toBe("With files");
-    expect(ui.nodes["author-mode"]!.value).toBe("named");
-    expect(ui.nodes.attachments!.childElementCount).toBe(1);
-    await ui.event("draft", "input");
-    await ui.event("draft", "submit");
-    expect(
-      ui.request.mock.calls.find(([name]) => name === "update_draft")?.[1],
-    ).toMatchObject({
-      draft: { attachments: [{ path: "assets/image.png" }] },
-    });
-  });
-  it.each([
-    [
-      { isError: true, content: [{ type: "text", text: "Draft conflict" }] },
-      "Draft conflict",
-    ],
-    [{ isError: true }, "Editor action failed."],
-    [{ content: [] }, "Invalid editor response."],
-  ])(
-    "reports MCP tool errors without interpreting them as successful actions (%j)",
-    async (result, message) => {
-      const ui = fixture();
-      await import("../src/browser.js");
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Remote clean");
+
+      // Local dirty edit blocks save/validate/prepare and is preserved on Agent change
+      ui.byId<HTMLInputElement>("title").value = "Local";
+      await ui.dispatch("draft", "input");
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toContain("Apply local");
+
+      ui.remoteUpdate({
+        kind: "weekly-contribution",
+        version: 1,
+        title: "Agent",
+        body: "Body",
+      });
       await flush();
-      ui.callTool.mockResolvedValueOnce(result);
-      await ui.event("checkpoint");
-      expect(ui.nodes.status!.textContent).toBe(message);
-      expect(ui.nodes.saved!.textContent).toBe("");
-    },
-  );
-  it("shares edits, preserves dirty forms on Agent changes and exports without publishing", async () => {
-    const ui = fixture();
-    await import("../src/browser.js");
-    await flush();
-    expect(ui.nodes.title!.value).toBe("Initial");
-    ui.nodes.title!.value = "Local";
-    await ui.event("draft", "input");
-    await ui.event("checkpoint");
-    expect(ui.nodes.status!.textContent).toContain("Apply local");
-    ui.change();
-    await ui.poll();
-    expect(ui.nodes.title!.value).toBe("Local");
-    expect(ui.nodes.status!.textContent).toContain("preserved");
-    await ui.event("draft", "submit");
-    expect(ui.nodes.status!.textContent).toContain("conflict");
-    ui.window.confirm.mockReturnValue(false);
-    await ui.event("reload");
-    expect(ui.nodes.title!.value).toBe("Local");
-    ui.window.confirm.mockReturnValue(true);
-    await ui.event("reload");
-    expect(ui.nodes.title!.value).toBe("Agent");
-    ui.nodes["author-mode"]!.value = "named";
-    ui.nodes.authors!.value = "Author One\nAuthor Two";
-    ui.nodes.link!.value = "https://example.com";
-    await ui.event("draft", "input");
-    await ui.event("draft", "submit");
-    expect(
-      ui.request.mock.calls
-        .filter(([name]) => name === "update_draft")
-        .at(-1)?.[1],
-    ).toMatchObject({ draft: { authors: ["Author One", "Author Two"] } });
-    await ui.event("validate");
-    await ui.event("prepare");
-    await ui.event("checkpoint");
-    expect(ui.nodes.status!.textContent).toContain(
-      "ipab --swarm local fs set snapshots/draft CID",
-    );
-    expect(ui.nodes.handoff!.textContent).toContain("saved");
-    expect(ui.nodes.saved!.textContent).toContain("saved");
-    await ui.event("finish");
-    expect(ui.close).toHaveBeenCalledOnce();
-    expect(ui.nodes.finish!.disabled).toBe(true);
-    await ui.poll();
-    await ui.event("checkpoint");
-    ui.window.dispatchEvent(new Event("pagehide"));
-    expect(ui.window.clearInterval).toHaveBeenCalled();
-  });
-  it("requires explicit authors or explicit clearing and confirms cancellation", async () => {
-    const ui = fixture();
-    await import("../src/browser.js");
-    await flush();
-    ui.nodes["author-mode"]!.value = "named";
-    await ui.event("draft", "input");
-    await ui.event("draft", "submit");
-    expect(ui.nodes.status!.textContent).toContain("at least one author");
-    ui.nodes["author-mode"]!.value = "clear";
-    await ui.event("draft", "submit");
-    expect(
-      ui.request.mock.calls
-        .filter(([name]) => name === "update_draft")
-        .at(-1)?.[1],
-    ).toMatchObject({ draft: { authors: [] } });
-    ui.window.confirm.mockReturnValue(false);
-    await ui.event("cancel");
-    expect(ui.window.confirm).toHaveBeenLastCalledWith(
-      expect.stringContaining("ipab --swarm local fs set snapshots/draft CID"),
-    );
-    expect(ui.close).not.toHaveBeenCalled();
-    ui.window.confirm.mockReturnValue(true);
-    await ui.event("cancel");
-    expect(ui.close).toHaveBeenCalledOnce();
-  });
-  it.each([null, "null", '{"hash":2}', new Error("Offline")])(
-    "reports invalid or failed startup (%j)",
-    async (value) => {
-      const ui = fixture();
-      if (value instanceof Error) ui.request.mockRejectedValue(value);
-      else ui.request.mockResolvedValue(value);
-      await import("../src/browser.js");
-      await flush();
-      expect(ui.nodes.status!.classList.add).toHaveBeenCalledWith("error");
-      expect(ui.close).toHaveBeenCalled();
-    },
-  );
-  it("retains edits typed during an in-flight write", async () => {
-    const ui = fixture();
-    await import("../src/browser.js");
-    await flush();
-    await ui.event("draft", "input");
-    let resolve!: (value: string) => void;
-    ui.request.mockImplementationOnce(
-      () =>
-        new Promise((done) => {
-          resolve = done;
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Local");
+      expect(ui.byId("status").textContent).toContain("preserved");
+
+      // Stale submit reports conflict
+      await ui.dispatch("draft", "submit");
+      expect(ui.byId("status").textContent).toContain("conflict");
+
+      // Reload confirmation
+      ui.confirm.mockReturnValueOnce(false);
+      await ui.dispatch("reload");
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Local");
+      ui.confirm.mockReturnValueOnce(true);
+      await ui.dispatch("reload");
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Agent");
+
+      // Named authors + external link + submit + validate + prepare
+      ui.byId<HTMLSelectElement>("author-mode").value = "named";
+      ui.byId<HTMLTextAreaElement>("authors").value = "Author One\nAuthor Two";
+      ui.byId<HTMLInputElement>("link").value = "https://example.com";
+      await ui.dispatch("draft", "input");
+      await ui.dispatch("draft", "submit");
+      expect(ui.apply).toHaveBeenLastCalledWith(
+        "update_draft",
+        expect.objectContaining({
+          draft: expect.objectContaining({
+            authors: ["Author One", "Author Two"],
+            externalLink: "https://example.com",
+          }) as unknown,
         }),
-    );
-    await ui.event("draft", "submit");
-    ui.nodes.title!.value = "Newer";
-    await ui.event("draft", "input");
-    resolve("{}");
-    await flush();
-    expect(ui.nodes.title!.value).toBe("Newer");
-    expect(ui.nodes.status!.textContent).toContain("newer local edits");
+      );
+      await ui.dispatch("validate");
+      expect(ui.byId("status").textContent).toBe("Draft checked.");
+      await ui.dispatch("prepare");
+      expect(ui.byId("handoff").textContent).toContain("Agent");
+
+      // Save statuses: conflict, saved with target uri, local checkpoint, unchanged
+      ui.save.mockResolvedValueOnce({
+        status: "conflict",
+        uri: "ipab://local/draft",
+        baseCid: "bafy-a",
+        localCid: "bafy-b",
+        remoteCid: "bafy-c",
+        revision: 3,
+      });
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toContain("Save conflict");
+      expect(ui.byId("status").classList.contains("error")).toBe(true);
+
+      ui.save.mockResolvedValueOnce({
+        status: "saved",
+        bundleCid: "bafy-target",
+        revision: 3,
+        uri: "ipab://local/draft",
+      });
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toContain(
+        "Saved to ipab://local/draft",
+      );
+
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toContain(
+        "ipab --swarm local fs set snapshots/draft CID",
+      );
+      expect(ui.byId("saved").textContent).toContain("bafy-saved");
+
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toBe("No changes to save.");
+
+      // Close session
+      await ui.dispatch("close");
+      expect(ui.close).toHaveBeenCalledOnce();
+      expect(ui.byId<HTMLButtonElement>("close").disabled).toBe(true);
+      await ui.dispatch("save");
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
+  it("requires explicit authors or explicit clearing, confirms unsaved close, and handles remote close", async () => {
+    const ui = setup();
+    try {
+      await flush();
+      ui.byId<HTMLSelectElement>("author-mode").value = "named";
+      await ui.dispatch("draft", "input");
+      await ui.dispatch("draft", "submit");
+      expect(ui.byId("status").textContent).toContain("at least one author");
+
+      ui.byId<HTMLSelectElement>("author-mode").value = "clear";
+      await ui.dispatch("draft", "submit");
+      expect(ui.apply).toHaveBeenLastCalledWith(
+        "update_draft",
+        expect.objectContaining({
+          draft: expect.objectContaining({ authors: [] }) as unknown,
+        }),
+      );
+
+      // Confirm close when session has unsaved changes (meta.dirty === true)
+      ui.confirm.mockReturnValueOnce(false);
+      await ui.dispatch("close");
+      expect(ui.close).not.toHaveBeenCalled();
+
+      // Remote session close disables UI
+      ui.remoteClose();
+      expect(ui.byId<HTMLButtonElement>("save").disabled).toBe(true);
+      expect(ui.byId("status").textContent).toContain("Session closed");
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
+  it("retains edits typed during an in-flight apply", async () => {
+    const ui = setup();
+    try {
+      await flush();
+      await ui.dispatch("draft", "input");
+      let resolveApply!: (value: OpenSessionViewState<Draft>) => void;
+      ui.apply.mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolveApply = done;
+          }),
+      );
+      await ui.dispatch("draft", "submit");
+      ui.byId<HTMLInputElement>("title").value = "Newer";
+      await ui.dispatch("draft", "input");
+      resolveApply({
+        model: { ...ui.runtime.current.model, title: "Applied" },
+        meta: { ...ui.runtime.current.meta, revision: 1, dirty: true },
+      });
+      await flush();
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Newer");
+      expect(ui.byId("status").textContent).toContain("newer local edits");
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
+  it("boots via bootEditorView and reports missing container", async () => {
+    const dom = new JSDOM(html);
+    try {
+      const dispose = vi.fn();
+      vi.mocked(bootEditorView).mockResolvedValueOnce({ dispose });
+      const handle = await startWeeklyEditor(dom.window.document);
+      expect(bootEditorView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appInfo: { name: "ipab-weekly-draft", version: "1.0.0" },
+          mount: mountWeeklyEditor,
+        }),
+      );
+      handle.dispose();
+      expect(dispose).toHaveBeenCalledOnce();
+    } finally {
+      dom.window.close();
+    }
+
+    const emptyDom = new JSDOM("<!doctype html><body></body>");
+    try {
+      await expect(startWeeklyEditor(emptyDom.window.document)).rejects.toThrow(
+        "Missing editor root element",
+      );
+      expect(() =>
+        mountWeeklyEditor(
+          emptyDom.window.document.body,
+          createRuntime().runtime,
+          emptyDom.window,
+        ),
+      ).toThrow("Missing editor element");
+    } finally {
+      emptyDom.window.close();
+    }
+  });
+
+  it("handles validation errors, dirty tool guards, null remoteCid conflicts, and remote refresh failures", async () => {
+    const ui = setup({
+      kind: "weekly-contribution",
+      version: 1,
+      title: "",
+      body: "",
+      attachments: [
+        { id: "clip", path: "assets/clip.mp4", mediaType: "video/mp4" },
+      ],
+    });
+    try {
+      await flush();
+      expect(ui.byId("checks").textContent).toContain("Add an article title.");
+      expect(ui.byId("attachments").textContent).toBe(
+        "assets/clip.mp4 (video/mp4)",
+      );
+
+      await ui.dispatch("draft", "input");
+      await ui.dispatch("validate");
+      expect(ui.byId("status").textContent).toContain("Apply local");
+      await ui.dispatch("prepare");
+      expect(ui.byId("status").textContent).toContain("Apply local");
+      await ui.dispatch("reload");
+
+      ui.save.mockResolvedValueOnce({
+        status: "conflict",
+        uri: "ipab://local/draft",
+        baseCid: "bafy-a",
+        localCid: "bafy-b",
+        remoteCid: null,
+        revision: 1,
+      });
+      await ui.dispatch("save");
+      expect(ui.byId("status").textContent).toContain("remoteCid=null");
+
+      ui.query.mockRejectedValueOnce("opaque-error");
+      ui.remoteUpdate({
+        kind: "weekly-contribution",
+        version: 1,
+        title: "Updated remotely",
+        body: "Body",
+      });
+      await flush();
+      expect(ui.byId("status").textContent).toBe("opaque-error");
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
+  it("auto-boots when global document is present and reports boot errors", async () => {
+    const dom = new JSDOM(html);
+    vi.stubGlobal("document", dom.window.document);
+    vi.mocked(bootEditorView).mockRejectedValueOnce(new Error("Host offline"));
+    try {
+      vi.resetModules();
+      await import("../src/browser.js");
+      await flush();
+      expect(
+        dom.window.document.getElementById("status")?.textContent,
+      ).toContain("Host offline");
+    } finally {
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
   });
 });

@@ -1,4 +1,5 @@
 packages:
+  - packages/*
   - bundles/*
 
 engineStrict: true
@@ -10,14 +11,16 @@ allowBuilds:
 
 catalog:
   "@ipab/app-sdk": 0.1.0-rc.0
-  "@ipab/mcp-apps-sdk": 0.1.0-rc.0
+  "@ipab/mcp-apps-sdk": 0.1.0-rc.1
   "@ipab/bundle": 0.1.0-rc.13
   "@ipab/bundle-builder": 0.1.0-rc.13
-  "@ipab/cli": 0.1.0-rc.21
+  "@ipab/cli": 0.1.0-rc.22
   "@ipab/ipfs-store": 0.1.0-rc.9
-  "@ipab/open-sdk": 0.1.0-rc.3
+  "@ipab/open-sdk": 0.1.0-rc.4
   "@ipab/web-app-sdk": 0.1.0-rc.1
   "@modelcontextprotocol/sdk": 1.32.2
+  "@xyflow/react": 13.1.0
+  elkjs: 0.12.2
   zod: 4.6.7
   react: 19.3.1
   react-dom: 19.3.1
@@ -45,8 +48,9 @@ catalog:
 minimumReleaseAgeExclude:
   - "@eslint/config-array@0.23.6"
   - eslint@10.15.0
-  - "@ipab/cli@0.1.0-rc.21"
-  - "@ipab/open-sdk@0.1.0-rc.3"
+  - "@ipab/cli@0.1.0-rc.22"
+  - "@ipab/open-sdk@0.1.0-rc.4"
+  - "@ipab/mcp-apps-sdk@0.1.0-rc.1"
   - "@ipab/web-app-sdk@0.1.0-rc.1"
   - "@ipab/app-sdk@0.1.0-rc.0"
-  - "@ipab/hub-protocol@0.1.0-rc.0"
+  - "@ipab/hub-protocol@0.1.0-rc.1"

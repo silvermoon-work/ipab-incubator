@@ -28,17 +28,19 @@ pnpm check
 ### IPAB compatibility
 
 The workspace catalog pins the published `rc` channel: CLI (including Daemon)
-`0.1.0-rc.21`, Bundle and Bundle Builder `0.1.0-rc.13`, IPFS Store `0.1.0-rc.9`,
-Open SDK `0.1.0-rc.3`, App SDK and MCP Apps SDK `0.1.0-rc.0`. The registry's
-`latest` tag still identifies placeholder `0.0.0` packages; do not use it to
-update these dependencies.
+`0.1.0-rc.22`, Bundle and Bundle Builder `0.1.0-rc.13`, IPFS Store `0.1.0-rc.9`,
+Open SDK `0.1.0-rc.4`, App SDK `0.1.0-rc.0`, and MCP Apps SDK `0.1.0-rc.1`. The
+registry's `latest` tag still identifies placeholder `0.0.0` packages; do not
+use it to update these dependencies.
 
 Bug Desk, Weekly Draft Editor and Markdown Reader use the zero-port `ipab.mcp`
 channel. The Daemon hosts their browser views; they no longer start independent
-Web or MCP HTTP listeners or emit stdout discovery descriptors. Open SDK rc.3
-removes the old Web interfaces. View assets are embedded locally for offline
-operation, and closing a view does not finish an editing session. Office Opener
-remains an external-application launcher.
+Web or MCP HTTP listeners or emit stdout discovery descriptors. Open SDK rc.4
+adopts the two-tier Viewer/Editor model (`defineViewer`/`defineEditor`,
+`runViewer`/`runEditor`, `bootViewerView`/`bootEditorView`) with multi-file
+offline `resources/mcp` view assets hosted by the Daemon and explicit
+`save`/`close` lifecycle semantics. Closing a view does not close an editing
+session. Office Opener remains an external-application launcher.
 
 Craft's MCP migration is blocked on native browser ESM support in the Daemon
 host. Its existing Web runtime and exact Viewer module semantics are retained;

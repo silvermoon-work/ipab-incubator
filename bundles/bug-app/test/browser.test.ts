@@ -1,49 +1,81 @@
+import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { bugMethods, renderBug } from "../src/web.js";
+import {
+  bootEditorView,
+  type EditorViewRuntime,
+  type OpenSessionViewState,
+} from "@ipab/open-sdk/editor/view";
+import type * as OpenSdkEditorView from "@ipab/open-sdk/editor/view";
+import type { BugModel } from "../src/model.js";
+import { mountBug, startBugEditor } from "../src/browser.js";
 import { sessionFixture } from "./fixtures.js";
-import { mountBug } from "../src/browser.js";
 
-const bridge = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock("@ipab/open-sdk/mcp-apps/view", () => ({
-  connectMcpAppView: bridge.connect,
+vi.mock("@ipab/open-sdk/editor/view", async (original) => ({
+  ...(await original<typeof OpenSdkEditorView>()),
+  bootEditorView: vi.fn(),
 }));
-afterEach(() => vi.restoreAllMocks());
+
+const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
 
 async function setup() {
   const fixture = await sessionFixture();
-  const handlers: Readonly<
-    Record<string, (input: unknown) => Promise<unknown>>
-  > = bugMethods(fixture.session);
-  const request = vi.fn(async (name: string, input: unknown) => {
-    const handler = handlers[name];
-    if (!handler) throw new Error("Unknown method");
-    return handler(input);
-  });
-  const connection = {
-    callTool: async (name: string, args: { value: unknown }) => ({
-      structuredContent: await request(name, args.value),
-    }),
-    close: vi.fn(),
-  };
-  let teardown: (() => void) | undefined;
-  bridge.connect.mockImplementation((options: { onTeardown: () => void }) => {
-    teardown = options.onTeardown;
-    return Promise.resolve(connection);
-  });
-  const dom = new JSDOM(
-    renderBug(fixture.session.model.bug.title, fixture.session.bundle.cid),
+  const { session } = fixture;
+  const querySpy = vi.fn((name: string, input?: unknown) =>
+    session.query(name, input ?? {}),
   );
+  const applySpy = vi.fn((operator: string, input: unknown) =>
+    session.apply(operator, input),
+  );
+  const saveSpy = vi.fn<EditorViewRuntime<BugModel>["save"]>((options) =>
+    session.save(options),
+  );
+  const closeSpy = vi.fn<EditorViewRuntime<BugModel>["close"]>(async () => {
+    await session.close();
+  });
+  const listeners = new Set<(state: OpenSessionViewState<BugModel>) => void>();
+  const unsubSession = session.subscribe((next) => {
+    for (const listener of listeners) listener(next);
+  });
+  const runtime: EditorViewRuntime<BugModel> = {
+    get current(): OpenSessionViewState<BugModel> {
+      return session.state();
+    },
+    hostContext: {},
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    subscribeHostContext: () => () => {},
+    scheduleModelContext: () => Promise.resolve(),
+    query: querySpy as EditorViewRuntime<BugModel>["query"],
+    apply: applySpy,
+    save: saveSpy,
+    close: closeSpy,
+  };
+  const dom = new JSDOM(html);
   const document = dom.window.document;
   const confirm = vi.spyOn(dom.window, "confirm").mockReturnValue(true);
-  const close = await mountBug(document, dom.window);
+  const container = document.getElementById("app")!;
+  const unmountView = mountBug(container, runtime, dom.window);
+  const unmount = () => {
+    unmountView();
+    unsubSession();
+  };
   const text = () => document.querySelector("#status")!.textContent;
   const click = (id: string) => {
     document.querySelector<HTMLButtonElement>(`#${id}`)!.click();
   };
   function edit(selector: string, value: string) {
     const input = document.querySelector<
-      HTMLInputElement | HTMLTextAreaElement
+      HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
     >(selector)!;
     input.value = value;
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -80,35 +112,40 @@ async function setup() {
     dom,
     document,
     confirm,
-    close,
-    connection,
-    request,
+    unmount,
+    runtime,
+    querySpy,
+    applySpy,
+    saveSpy,
+    closeSpy,
     text,
     click,
     edit,
     settled,
     submit,
     upload,
-    teardown() {
-      if (!teardown) throw new Error("Missing MCP view teardown callback");
-      teardown();
+    notifyEnded() {
+      const closed = session.state();
+      for (const listener of listeners) {
+        listener({ ...closed, meta: { ...closed.meta, status: "closed" } });
+      }
     },
   };
 }
+
 describe("Bug desk editing", { tags: ["mock"] }, () => {
-  it("tears down the MCP view without cancelling or finishing the shared session", async () => {
+  it("unmounts cleanly without closing the shared session", async () => {
     const ui = await setup();
     try {
-      ui.teardown();
-      expect(ui.connection.close).toHaveBeenCalled();
+      ui.unmount();
       expect(ui.session.status).toBe("open");
       expect(ui.submitted).toHaveLength(0);
     } finally {
-      ui.close();
       ui.dom.window.close();
     }
   });
-  it("edits all metadata and sections, preserves choices across step changes and saves the draft before checkpoint", async () => {
+
+  it("edits all metadata and sections, preserves choices across step changes, saves, and handles conflicts", async () => {
     const ui = await setup();
     try {
       ui.edit("#title", "Mobile report");
@@ -124,7 +161,7 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
         ui.document.querySelector<HTMLSelectElement>("#priority")!.value,
       ).toBe("P1");
       ui.edit("#steps li:last-child textarea", "Third action");
-      ui.click("checkpoint");
+      ui.click("save");
       await ui.settled("Checkpoint saved");
       expect(ui.session.model.bug).toMatchObject({
         title: "Mobile report",
@@ -139,6 +176,32 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       expect(
         ui.document.querySelector<HTMLElement>("#saved-label")!.hidden,
       ).toBe(false);
+
+      // Unchanged save
+      ui.click("save");
+      await ui.settled("No changes to save.");
+
+      // Target URI save and CAS conflict messages
+      ui.saveSpy.mockResolvedValueOnce({
+        status: "saved",
+        bundleCid: "bafy-target",
+        revision: 1,
+        uri: "ipab://local/bugs/1",
+      });
+      ui.click("save");
+      await ui.settled("Saved to ipab://local/bugs/1.");
+
+      ui.saveSpy.mockResolvedValueOnce({
+        status: "conflict",
+        uri: "ipab://local/bugs/1",
+        baseCid: "bafy-a",
+        localCid: "bafy-b",
+        remoteCid: null,
+        revision: 1,
+      });
+      ui.click("save");
+      await ui.settled("Save conflict");
+
       const step = ui.document.querySelector("#steps li:last-child")!;
       [...step.querySelectorAll("button")]
         .find((button) => button.textContent === "Remove step")!
@@ -148,27 +211,39 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       expect(ui.session.model.bug.reproSteps).toHaveLength(2);
       ui.click("reload");
       await ui.settled("Loaded");
-      ui.close();
-      expect(ui.connection.close).toHaveBeenCalled();
     } finally {
-      ui.close();
+      ui.unmount();
       ui.dom.window.close();
     }
   });
-  it("preserves stale local edits, requires confirmed reload and finishes only after applying a draft", async () => {
+
+  it("syncs clean remote updates, preserves dirty local edits on conflict, requires confirmed reload, and saves before close", async () => {
     const ui = await setup();
     try {
+      // Remote update while clean auto-syncs
+      const initial = ui.session.model.bug;
+      await ui.session.apply("update_bug", {
+        previous: initial,
+        bug: { ...initial, title: "Clean remote sync" },
+      });
+      expect(ui.document.querySelector<HTMLInputElement>("#title")!.value).toBe(
+        "Clean remote sync",
+      );
+
+      // Dirty local edit preserved when Agent changes shared model
       ui.edit("#title", "Local edit");
       const previous = ui.session.model.bug;
-      await ui.session.invoke("update_bug", {
+      await ui.session.apply("update_bug", {
         previous,
         bug: { ...previous, title: "Another tab" },
       });
-      ui.submit();
-      await ui.settled("another tab");
+      expect(ui.text()).toContain("local edits are preserved");
       expect(ui.document.querySelector<HTMLInputElement>("#title")!.value).toBe(
         "Local edit",
       );
+
+      ui.submit();
+      await ui.settled("another tab");
       ui.confirm.mockReturnValueOnce(false);
       ui.click("reload");
       await ui.settled("another tab");
@@ -180,23 +255,27 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       expect(ui.document.querySelector<HTMLInputElement>("#title")!.value).toBe(
         "Another tab",
       );
+
       ui.edit("#title", "Final title");
-      ui.click("finish");
+      ui.click("save");
+      await ui.settled("Checkpoint saved");
+      ui.click("close");
       await vi.waitFor(() => {
-        expect(ui.text()).toContain("Session finished");
+        expect(ui.text()).toContain("Session closed");
       });
       expect(ui.session.model.bug.title).toBe("Final title");
       expect(ui.submitted).toHaveLength(1);
       expect(
         ui.document.querySelector<HTMLFieldSetElement>("#fields")!.disabled,
       ).toBe(true);
-      ui.click("checkpoint");
+      ui.click("save");
     } finally {
-      ui.close();
+      ui.unmount();
       ui.dom.window.close();
     }
   });
-  it("handles optional product fields and validation failures without losing local text", async () => {
+
+  it("handles optional product fields, validation failures, and confirmed unsaved close", async () => {
     const ui = await setup();
     try {
       ui.edit("#product", "");
@@ -217,18 +296,20 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       ui.submit();
       await ui.settled("Changes applied");
       ui.confirm.mockReturnValueOnce(false);
-      ui.click("cancel");
+      ui.click("close");
       await ui.settled("Changes applied");
-      ui.click("cancel");
+      ui.click("close");
       await vi.waitFor(() => {
-        expect(ui.text()).toContain("Session cancelled");
+        expect(ui.text()).toContain("Session closed");
       });
-      expect(ui.submitted).toEqual([]);
+      // Unsaved edits are not submitted; original inputCid is submitted
+      expect(ui.submitted).toEqual([ui.original.bundle.cid]);
     } finally {
-      ui.close();
+      ui.unmount();
       ui.dom.window.close();
     }
   });
+
   it("uploads image/video evidence, edits descriptions, previews chunks, surfaces decode errors and removes attachments", async () => {
     const ui = await setup();
     const createUrl = vi
@@ -292,12 +373,15 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       expect(ui.session.model.bug.expected.media).toHaveLength(1);
       expect(revokeUrl).toHaveBeenCalled();
     } finally {
-      ui.close();
+      ui.unmount();
       ui.dom.window.close();
     }
   });
-  it("rejects unsupported, empty and oversized files and reports interrupted uploads", async () => {
+
+  it("rejects unsupported, empty and oversized files and reports failed media reads with retry", async () => {
     const ui = await setup();
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:retry");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     try {
       for (const file of [
         new File(["svg"], "x.svg", { type: "image/svg+xml" }),
@@ -312,87 +396,82 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       Object.defineProperty(oversized, "size", { value: 32 * 1024 * 1024 + 1 });
       await ui.upload(oversized);
       expect(ui.text()).toContain("32 MiB");
-      const request = ui.request.getMockImplementation()!;
-      ui.request.mockImplementation(async (name, value) => {
-        if (name === "upload_chunk") throw new Error("Connection interrupted");
-        return request(name, value);
-      });
-      await ui.upload(new File(["x"], "x.png", { type: "image/png" }));
-      expect(ui.text()).toContain("interrupted");
-      expect(ui.request).toHaveBeenCalledWith(
-        "upload_cancel",
-        expect.any(String),
-      );
-      ui.request.mockImplementation(request);
-      await ui.upload(new File(["x"], "retry.png", { type: "image/png" }));
-      expect(ui.text()).toContain("Attachment added");
-      ui.dom.window.dispatchEvent(new ui.dom.window.Event("pagehide"));
-      expect(ui.connection.close).toHaveBeenCalled();
-    } finally {
-      ui.close();
-      ui.dom.window.close();
-    }
-  });
-  it("reports failed media reads, supports retry and rejects malformed chunks before creating a preview", async () => {
-    const ui = await setup();
-    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:retry");
-    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
-    try {
+
       await ui.upload(new File(["x"], "image.png", { type: "image/png" }));
-      const request = ui.request.getMockImplementation()!;
-      ui.request.mockResolvedValueOnce({
-        ok: false,
-        error: "Media read interrupted",
-      });
+      ui.querySpy.mockRejectedValueOnce(new Error("Media read interrupted"));
       ui.document
         .querySelector<HTMLButtonElement>("#actual .media button")!
         .click();
       await vi.waitFor(() => {
         expect(ui.text()).toContain("Media read interrupted");
       });
-      ui.request.mockResolvedValueOnce({
-        ok: true,
-        value: { data: "", size: 1 },
-      });
+      ui.querySpy.mockResolvedValueOnce({ data: "", size: 1 });
       ui.document
         .querySelector<HTMLButtonElement>("#actual .media button")!
         .click();
       await vi.waitFor(() => {
         expect(ui.text()).toContain("Invalid media chunk");
       });
-      ui.request.mockImplementation(request);
       ui.document
         .querySelector<HTMLButtonElement>("#actual .media button")!
         .click();
       await vi.waitFor(() => {
         expect(ui.document.querySelector("#actual img")).not.toBeNull();
       });
+
+      // Remote close disables form
+      await ui.session.close();
+      ui.notifyEnded();
+      expect(
+        ui.document.querySelector<HTMLFieldSetElement>("#fields")!.disabled,
+      ).toBe(true);
     } finally {
-      ui.close();
+      ui.unmount();
       ui.dom.window.close();
     }
   });
-  it("reports startup errors and closes the bridge instead of enabling a broken form", async () => {
-    bridge.connect.mockResolvedValue({
-      callTool: vi.fn().mockResolvedValue({
-        structuredContent: {
-          ok: false,
-          error: "Could not read the input Bundle",
-        },
-      }),
-      close: vi.fn(),
-    });
-    const dom = new JSDOM(renderBug("Bug", "cid"));
+
+  it("boots via bootEditorView, rejects missing root, and surfaces auto-boot errors", async () => {
+    const dom = new JSDOM(html);
     try {
-      await expect(mountBug(dom.window.document, dom.window)).rejects.toThrow(
-        "input Bundle",
+      const dispose = vi.fn();
+      vi.mocked(bootEditorView).mockResolvedValueOnce({ dispose });
+      const handle = await startBugEditor(dom.window.document);
+      expect(bootEditorView).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appInfo: { name: "ipab-bug-editor", version: "1.0.0" },
+          mount: mountBug,
+        }),
       );
-      expect(
-        dom.window.document.querySelector<HTMLFieldSetElement>("#fields")!
-          .disabled,
-      ).toBe(true);
+      handle.dispose();
+      expect(dispose).toHaveBeenCalledOnce();
     } finally {
       dom.window.close();
+    }
+
+    const emptyDom = new JSDOM("<!doctype html><body></body>");
+    try {
+      await expect(startBugEditor(emptyDom.window.document)).rejects.toThrow(
+        "Missing Bug editor root element",
+      );
+    } finally {
+      emptyDom.window.close();
+    }
+
+    const errorDom = new JSDOM(html);
+    vi.stubGlobal("document", errorDom.window.document);
+    vi.mocked(bootEditorView).mockRejectedValueOnce(new Error("Host offline"));
+    try {
+      vi.resetModules();
+      await import("../src/browser.js");
+      await vi.waitFor(() => {
+        expect(
+          errorDom.window.document.querySelector("#status")?.textContent,
+        ).toContain("Host offline");
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      errorDom.window.close();
     }
   });
 });

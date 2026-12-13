@@ -1,5 +1,8 @@
-import { defineFormat, readOpenFile } from "@ipab/open-sdk";
-import type { OpenBundleReader } from "@ipab/open-sdk";
+import {
+  readOpenFile,
+  type BundleCodec,
+  type OpenBundleReader,
+} from "@ipab/open-sdk/editor";
 import typeDefinition from "../schemas/contribution.json" with { type: "json" };
 import { draftSchema } from "./model.js";
 import type { Draft } from "./model.js";
@@ -35,8 +38,8 @@ export async function checkAttachments(
       );
   }
 }
-export const draftFormat = defineFormat({
-  model: draftSchema,
+
+export const draftCodec: BundleCodec<Draft> = {
   type: typeDefinition,
   async load(bundle, { signal }) {
     const bytes = await readOpenFile(
@@ -58,4 +61,4 @@ export const draftFormat = defineFormat({
       throw new Error("Encoded draft exceeds 1 MiB.");
     return { [bundle.manifest.entry]: bytes };
   },
-});
+};

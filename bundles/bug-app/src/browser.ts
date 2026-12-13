@@ -1,4 +1,8 @@
-import { connectMcpAppView } from "@ipab/open-sdk/mcp-apps/view";
+import {
+  bootEditorView,
+  type EditorViewRuntime,
+  type OpenSessionMeta,
+} from "@ipab/open-sdk/editor/view";
 import { z } from "zod";
 import {
   CHUNK_SIZE,
@@ -8,55 +12,69 @@ import {
   decodeBase64,
   parseBug,
 } from "./model.js";
-import type { Bug, Media, Section } from "./model.js";
+import type { Bug, BugModel, Media, Section } from "./model.js";
 import "./style.css";
 
-export async function mountBug(
-  document: Document,
-  window: Pick<Window, "confirm" | "addEventListener">,
-): Promise<() => void> {
-  const connection = await connectMcpAppView({
-    appInfo: { name: "ipab-bug-editor", version: "1.0.0" },
-    onTeardown: () => {
-      close();
-    },
-  });
-  const status = document.querySelector<HTMLElement>("#status")!;
-  const fields = document.querySelector<HTMLFieldSetElement>("#fields")!;
-  const form = document.querySelector<HTMLFormElement>("#bug")!;
+async function encodeFileBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE) {
+    const slice = bytes.subarray(offset, offset + CHUNK_SIZE);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+export function mountBug(
+  container: HTMLElement,
+  runtime: EditorViewRuntime<BugModel>,
+  win: Pick<Window, "confirm"> = window,
+): () => void {
+  const doc = container.ownerDocument;
+  const status = container.querySelector<HTMLElement>("#status")!;
+  const fields = container.querySelector<HTMLFieldSetElement>("#fields")!;
+  const form = container.querySelector<HTMLFormElement>("#bug")!;
   const query = (id: string) =>
-    document.querySelector<
+    container.querySelector<
       HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement
     >(`#${id}`)!;
-  let original: Bug;
-  let draft: Bug;
+  let original: Bug = parseBug(runtime.current.model.bug);
+  let draft: Bug = structuredClone(original);
   let dirty = false;
   let busy = false;
   let stopped = false;
   let generation = 0;
   const urls = new Set<string>();
-  const response = z.discriminatedUnion("ok", [
-    z.object({ ok: z.literal(true), value: z.unknown() }),
-    z.object({ ok: z.literal(false), error: z.string() }),
-  ]);
-  async function call(name: string, input: unknown): Promise<unknown> {
-    const called = await connection.callTool(name, {
-      value: z.json().parse(input),
+  const cleanups: Array<() => void> = [];
+  const listen = (
+    target: EventTarget,
+    type: string,
+    handler: EventListener,
+  ) => {
+    target.addEventListener(type, handler);
+    cleanups.push(() => {
+      target.removeEventListener(type, handler);
     });
-    const result = response.parse(called.structuredContent);
-    if (!result.ok) throw new Error(result.error);
-    return result.value;
-  }
+  };
+
   const message = (text: string, error = false) => {
     status.textContent = text;
     status.dataset.error = String(error);
   };
+
+  const updateMeta = (meta: OpenSessionMeta) => {
+    container.querySelector("#revision")!.textContent =
+      `Shared revision ${meta.revision}${meta.dirty ? " (unsaved)" : ""}`;
+    container.querySelector("#bundle-cid")!.textContent = meta.confirmedCid;
+  };
+
   const releaseMedia = () => {
     generation++;
     for (const url of urls) URL.revokeObjectURL(url);
     urls.clear();
   };
-  async function preview(media: Media, container: HTMLElement, epoch: number) {
+
+  async function preview(media: Media, target: HTMLElement, epoch: number) {
     const chunks: Uint8Array<ArrayBuffer>[] = [];
     let offset = 0;
     let total: number;
@@ -68,7 +86,7 @@ export async function mountBug(
           data: z.string(),
           size: z.number().int().positive().max(MEDIA_LIMIT),
         })
-        .parse(await call("read_media", { path: media.path, offset }));
+        .parse(await runtime.query("read_media", { path: media.path, offset }));
       if (obsolete()) return;
       const bytes = new Uint8Array(decodeBase64(next.data));
       total = next.size;
@@ -76,8 +94,9 @@ export async function mountBug(
         !bytes.length ||
         bytes.length > CHUNK_SIZE ||
         offset + bytes.length > total
-      )
+      ) {
         throw new Error("Invalid media chunk response.");
+      }
       chunks.push(bytes);
       offset += bytes.length;
     } while (offset < total);
@@ -87,11 +106,11 @@ export async function mountBug(
     urls.add(url);
     const element = (() => {
       if (media.contentType.startsWith("image/")) {
-        const image = document.createElement("img");
+        const image = doc.createElement("img");
         image.alt = media.alt;
         return image;
       }
-      const video = document.createElement("video");
+      const video = doc.createElement("video");
       video.controls = true;
       video.preload = "metadata";
       video.setAttribute("aria-label", media.alt);
@@ -99,25 +118,23 @@ export async function mountBug(
     })();
     element.src = url;
     element.addEventListener("error", () => {
-      container.textContent =
+      target.textContent =
         "The browser cannot decode this media. Check the file format and codec.";
       URL.revokeObjectURL(url);
       urls.delete(url);
     });
-    container.replaceChildren(element);
+    target.replaceChildren(element);
   }
+
   const markDirty = () => {
     dirty = true;
     message(
       "Local changes. Apply to share this session; save to create a Bundle.",
     );
   };
-  function renderSection(
-    section: Section,
-    index: number,
-    container: HTMLElement,
-  ) {
-    const text = document.createElement("textarea");
+
+  function renderSection(section: Section, index: number, target: HTMLElement) {
+    const text = doc.createElement("textarea");
     text.rows = 4;
     text.maxLength = 4000;
     text.required = true;
@@ -133,12 +150,12 @@ export async function mountBug(
     text.addEventListener("input", () => {
       section.text = text.value;
     });
-    container.append(text);
+    target.append(text);
     for (const media of section.media) {
-      const figure = document.createElement("figure");
-      const display = document.createElement("div");
+      const figure = doc.createElement("figure");
+      const display = doc.createElement("div");
       display.className = "media";
-      const load = document.createElement("button");
+      const load = doc.createElement("button");
       load.type = "button";
       load.className = "secondary";
       load.textContent = `Load ${media.contentType.startsWith("image/") ? "image" : "video"}: ${media.alt}`;
@@ -158,9 +175,9 @@ export async function mountBug(
         });
       });
       display.append(load);
-      const label = document.createElement("label");
+      const label = doc.createElement("label");
       label.textContent = "Accessible description";
-      const alt = document.createElement("input");
+      const alt = doc.createElement("input");
       alt.value = media.alt;
       alt.maxLength = 500;
       alt.required = true;
@@ -168,16 +185,16 @@ export async function mountBug(
         media.alt = alt.value;
       });
       label.append(alt);
-      const captionLabel = document.createElement("label");
+      const captionLabel = doc.createElement("label");
       captionLabel.textContent = "Caption";
-      const caption = document.createElement("input");
+      const caption = doc.createElement("input");
       caption.value = media.caption ?? "";
       caption.maxLength = 1000;
       caption.addEventListener("input", () => {
         media.caption = caption.value;
       });
       captionLabel.append(caption);
-      const remove = document.createElement("button");
+      const remove = doc.createElement("button");
       remove.type = "button";
       remove.className = "secondary";
       remove.textContent = "Remove attachment";
@@ -187,12 +204,12 @@ export async function mountBug(
         render();
       });
       figure.append(display, label, captionLabel, remove);
-      container.append(figure);
+      target.append(figure);
     }
-    const label = document.createElement("label");
+    const label = doc.createElement("label");
     label.className = "attach";
     label.textContent = "Attach image or video";
-    const input = document.createElement("input");
+    const input = doc.createElement("input");
     input.type = "file";
     input.accept = contentTypes.join(",");
     input.addEventListener("change", () => {
@@ -200,8 +217,9 @@ export async function mountBug(
       if (file) void execute(() => upload(file, index));
     });
     label.append(input);
-    container.append(label);
+    target.append(label);
   }
+
   function render() {
     releaseMedia();
     query("title").value = draft.title;
@@ -210,14 +228,15 @@ export async function mountBug(
     query("priority").value = draft.priority ?? "";
     query("severity").value = draft.severity ?? "";
     query("environment").value = draft.environment ?? "";
-    document.querySelector("h1")!.textContent = draft.title;
-    const steps = document.querySelector("#steps")!;
+    container.querySelector("h1")!.textContent = draft.title;
+    doc.title = `${draft.title} | Bug desk`;
+    const steps = container.querySelector("#steps")!;
     steps.replaceChildren();
     draft.reproSteps.forEach((section, index) => {
-      const item = document.createElement("li");
+      const item = doc.createElement("li");
       renderSection(section, index, item);
       if (draft.reproSteps.length > 1) {
-        const remove = document.createElement("button");
+        const remove = doc.createElement("button");
         remove.type = "button";
         remove.className = "secondary";
         remove.textContent = "Remove step";
@@ -234,13 +253,14 @@ export async function mountBug(
       ["expected", draft.expected, draft.reproSteps.length],
       ["actual", draft.actual, draft.reproSteps.length + 1],
     ] as const) {
-      const container = document.querySelector(`#${id}`)!;
-      container.replaceChildren();
-      renderSection(section, index, container as HTMLElement);
+      const target = container.querySelector<HTMLElement>(`#${id}`)!;
+      target.replaceChildren();
+      renderSection(section, index, target);
     }
-    document.querySelector<HTMLButtonElement>("#add-step")!.disabled =
+    container.querySelector<HTMLButtonElement>("#add-step")!.disabled =
       draft.reproSteps.length >= 24;
   }
+
   function collect(): Bug {
     const name = query("product").value;
     const version = query("product-version").value;
@@ -261,62 +281,42 @@ export async function mountBug(
       ) as unknown,
     );
   }
-  async function read() {
-    const result = z
-      .object({ bug: bugSchema, revision: z.number() })
-      .parse(await call("read_bug", null));
-    original = parseBug(result.bug);
+
+  function syncFromRuntime() {
+    original = parseBug(runtime.current.model.bug);
     draft = structuredClone(original);
     dirty = false;
-    document.querySelector("#revision")!.textContent =
-      `Shared revision ${result.revision}`;
+    updateMeta(runtime.current.meta);
     render();
   }
-  async function apply() {
+
+  async function applyChanges() {
     if (!dirty) return;
     if (!form.checkValidity())
       throw new Error("Complete the required fields before applying.");
     const next = collect();
-    await call("update_bug", { previous: original, bug: next });
-    await read();
+    await runtime.apply("update_bug", { previous: original, bug: next });
+    syncFromRuntime();
   }
+
   async function upload(file: File, section: number) {
     if (!contentTypes.some((type) => type === file.type))
       throw new Error("Choose PNG, JPEG, GIF, WebP, MP4 or WebM media.");
     if (!file.size || file.size > MEDIA_LIMIT)
       throw new Error("Choose a nonempty file no larger than 32 MiB.");
-    await apply();
-    const media = { contentType: file.type, alt: file.name.slice(0, 500) };
-    const { id } = z.object({ id: z.string() }).parse(
-      await call("upload_start", {
-        previous: original,
-        section,
-        media,
-        size: file.size,
-      }),
-    );
-    let finished = false;
-    try {
-      for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
-        message(
-          `Uploading ${file.name}: ${Math.round((offset / file.size) * 100)}%`,
-        );
-        const bytes = new Uint8Array(
-          await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer(),
-        );
-        const data = btoa(String.fromCharCode(...bytes));
-        await call("upload_chunk", { id, offset, data });
-      }
-      finished = true;
-      await call("upload_finish", id);
-    } finally {
-      if (!finished) await call("upload_cancel", id);
-    }
-    await read();
-    message(
-      "Attachment added to this session. Save a checkpoint to persist it.",
-    );
+    await applyChanges();
+    message(`Uploading ${file.name}...`);
+    const data = await encodeFileBase64(file);
+    await runtime.apply("attach_media", {
+      previous: original,
+      section,
+      media: { contentType: file.type, alt: file.name.slice(0, 500) },
+      data,
+    });
+    syncFromRuntime();
+    message("Attachment added to this session. Save to persist it.");
   }
+
   async function execute(operation: () => Promise<void>) {
     if (busy || stopped) return;
     busy = true;
@@ -333,19 +333,7 @@ export async function mountBug(
       fields.disabled = stopped;
     }
   }
-  form.addEventListener("input", markDirty);
-  for (const id of [
-    "title",
-    "product",
-    "product-version",
-    "priority",
-    "severity",
-    "environment",
-  ]) {
-    query(id).addEventListener("input", () => {
-      draft = collectLoose(draft);
-    });
-  }
+
   function collectLoose(value: Bug): Bug {
     return {
       ...value,
@@ -363,88 +351,154 @@ export async function mountBug(
       ),
     };
   }
-  form.addEventListener("submit", (event) => {
+
+  const unsubscribe = runtime.subscribe((state) => {
+    updateMeta(state.meta);
+    if (state.meta.status !== "open") {
+      stopped = true;
+      fields.disabled = true;
+      releaseMedia();
+      message("Session closed.");
+      return;
+    }
+    const changed =
+      JSON.stringify(state.model.bug) !== JSON.stringify(original);
+    if (dirty) {
+      if (changed) {
+        message(
+          "This Bug changed in another tab or by an Agent. Your local edits are preserved; reload before applying.",
+          true,
+        );
+      }
+      return;
+    }
+    if (changed) {
+      syncFromRuntime();
+    }
+  });
+
+  listen(form, "input", markDirty);
+  for (const id of [
+    "title",
+    "product",
+    "product-version",
+    "priority",
+    "severity",
+    "environment",
+  ]) {
+    listen(query(id), "input", () => {
+      draft = collectLoose(draft);
+    });
+  }
+
+  listen(form, "submit", (event) => {
     event.preventDefault();
     void execute(async () => {
-      await apply();
-      message("Changes applied. Save a checkpoint to persist a Bundle.");
+      await applyChanges();
+      message("Changes applied. Save to persist a Bundle.");
     });
   });
-  document.querySelector("#add-step")!.addEventListener("click", () => {
+
+  listen(container.querySelector("#add-step")!, "click", () => {
     if (draft.reproSteps.length >= 24) return;
     draft.reproSteps.push({ text: "", media: [] });
     markDirty();
     render();
-    document
+    container
       .querySelector<HTMLTextAreaElement>("#steps li:last-child textarea")!
       .focus();
   });
-  document.querySelector("#reload")!.addEventListener("click", () => {
-    void execute(async () => {
+
+  listen(container.querySelector("#reload")!, "click", () => {
+    void execute(() => {
       if (
         dirty &&
-        !window.confirm(
-          "Discard your local changes and reload the shared report?",
-        )
-      )
-        return;
-      await read();
+        !win.confirm("Discard your local changes and reload the shared report?")
+      ) {
+        return Promise.resolve();
+      }
+      syncFromRuntime();
       message("Loaded the shared report.");
+      return Promise.resolve();
     });
   });
-  for (const name of ["checkpoint", "finish", "cancel"] as const) {
-    document.querySelector(`#${name}`)!.addEventListener("click", () => {
-      void execute(async () => {
-        if (name === "cancel") {
-          if (
-            !window.confirm(
-              "Cancel without a final result? Retain checkpoints under a local Swarm path before cancelling if you need to keep them.",
-            )
-          )
-            return;
-        } else await apply();
-        const result = await call(name, null);
-        if (name !== "cancel") {
-          const saved = z.object({ bundleCid: z.string() }).parse(result);
-          query("saved").value = saved.bundleCid;
-          document.querySelector<HTMLElement>("#saved-label")!.hidden = false;
-        }
+
+  listen(container.querySelector("#save")!, "click", () => {
+    void execute(async () => {
+      await applyChanges();
+      const result = await runtime.save();
+      updateMeta(runtime.current.meta);
+      if (result.status === "conflict") {
         message(
-          name === "checkpoint"
-            ? "Checkpoint saved. Retain the CID under a local Swarm path before closing to keep it independently."
-            : name === "finish"
-              ? "Final Bundle saved. Session finished."
-              : "Session cancelled. No final Bundle submitted.",
+          `Save conflict on ${result.uri}: remote changed (remoteCid=${result.remoteCid ?? "null"}). Reload or resolve before retrying.`,
+          true,
         );
-        if (name !== "checkpoint") {
-          stopped = true;
-          connection.close();
-        }
-      });
+        return;
+      }
+      query("saved").value = result.bundleCid;
+      container.querySelector<HTMLElement>("#saved-label")!.hidden = false;
+      message(
+        result.status === "unchanged"
+          ? "No changes to save."
+          : result.uri
+            ? `Saved to ${result.uri}.`
+            : "Checkpoint saved. Retain the CID under a local Swarm path before closing to keep it independently.",
+      );
     });
-  }
-  const close = () => {
+  });
+
+  listen(container.querySelector("#close")!, "click", () => {
+    void execute(async () => {
+      if (
+        (dirty || runtime.current.meta.dirty) &&
+        !win.confirm(
+          "Close without saving your latest changes? Retain checkpoints under a local Swarm path before closing if you need to keep them.",
+        )
+      ) {
+        return;
+      }
+      await runtime.close();
+      stopped = true;
+      fields.disabled = true;
+      releaseMedia();
+      message("Session closed.");
+    });
+  });
+
+  syncFromRuntime();
+  fields.disabled = false;
+  message(
+    "Ready. Text and attachments stay together in one portable Bug Bundle.",
+  );
+
+  return () => {
     stopped = true;
+    for (const cleanup of cleanups) cleanup();
+    unsubscribe();
     releaseMedia();
-    connection.close();
   };
-  window.addEventListener("pagehide", close, { once: true });
-  try {
-    await read();
-    fields.disabled = false;
-    message(
-      "Ready. Text and attachments stay together in one portable Bug Bundle.",
-    );
-  } catch (error) {
-    close();
-    throw error;
-  }
-  return close;
+}
+
+export async function startBugEditor(
+  doc: Document = document,
+): Promise<{ dispose(): void }> {
+  const container = doc.getElementById("app");
+  if (!container) throw new Error("Missing Bug editor root element: #app");
+  return bootEditorView<BugModel, HTMLElement>({
+    appInfo: { name: "ipab-bug-editor", version: "1.0.0" },
+    container,
+    mount: mountBug,
+  });
 }
 
 if (typeof document !== "undefined") {
-  void mountBug(document, window).catch((error: unknown) => {
-    document.querySelector("#status")!.textContent =
-      error instanceof Error ? error.message : "Could not connect to Bug App.";
+  void startBugEditor(document).catch((error: unknown) => {
+    const status = document.querySelector("#status");
+    if (status) {
+      status.textContent =
+        error instanceof Error
+          ? error.message
+          : "Could not connect to Bug App.";
+    }
   });
 }

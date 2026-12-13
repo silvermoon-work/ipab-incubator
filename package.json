@@ -23,7 +23,7 @@
     "check-ci": "run-s check-prepare typecheck lint test-ci",
     "check-prepare": "run-p format-check build",
     "check-release": "run-s check-prepare typecheck lint test-coverage",
-    "clean": "rimraf --glob \"{dist,coverage,.turbo}\" \"bundles/*/{dist,coverage,.turbo}\"",
+    "clean": "rimraf --glob \"{dist,coverage,.turbo}\" \"{packages,bundles}/*/{dist,coverage,.turbo}\"",
     "format": "prettier --write .",
     "format-check": "prettier --check . --cache --cache-strategy content",
     "lint": "turbo run lint-workspace",

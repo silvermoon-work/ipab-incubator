@@ -1,12 +1,9 @@
-import { runMcpApp } from "@ipab/open-sdk/mcp-apps";
-import { draftApp } from "./app.js";
-import { draftMcpApp } from "./interfaces.js";
+import { runEditor } from "@ipab/open-sdk/editor";
+import { draftEditor } from "./app.js";
 
-void runMcpApp({ app: draftApp, mcpApp: draftMcpApp })
-  .then((app) => app.closed)
-  .catch((error: unknown) => {
-    console.error(
-      error instanceof Error ? error.message : "Weekly Draft Editor failed",
-    );
-    process.exitCode = 1;
-  });
+void runEditor({ editor: draftEditor }).catch((error: unknown) => {
+  console.error(
+    error instanceof Error ? error.message : "Weekly Draft Editor failed",
+  );
+  process.exitCode = 1;
+});

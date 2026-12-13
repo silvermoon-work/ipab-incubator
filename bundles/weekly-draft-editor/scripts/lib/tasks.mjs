@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, copyFileSync, cpSync } from "node:fs";
+import { mkdtempSync, rmSync, copyFileSync, cpSync, mkdirSync } from "node:fs";
 import { dirname, join, isAbsolute } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -31,9 +31,10 @@ export function test(args) {
 export async function prebuild() {
   const output = process.env.IPAB_BUILD_DIR;
   if (!output) throw new Error("Use prepareApp to provide IPAB_BUILD_DIR.");
-  for (const [entry, outfile, platform, format] of [
-    ["main.ts", "app.cjs", "node", "cjs"],
-    ["browser.ts", join("mcp", "draft.js"), "browser", "iife"],
+  mkdirSync(join(output, "mcp"), { recursive: true });
+  for (const [entry, outfile, platform, format, target] of [
+    ["main.ts", "app.cjs", "node", "cjs", "node22.20"],
+    ["browser.ts", join("mcp", "draft.js"), "browser", "iife", "es2022"],
   ])
     await build({
       entryPoints: [join(root, "src", entry)],
@@ -41,8 +42,9 @@ export async function prebuild() {
       platform,
       format,
       bundle: true,
-      target: "es2022",
+      target,
     });
+  copyFileSync(join(root, "index.html"), join(output, "mcp", "index.html"));
 }
 export async function buildApp() {
   const work = mkdtempSync(join(root, ".ipab-weekly-build-"));
@@ -57,11 +59,14 @@ export async function buildApp() {
       format: "esm",
       target: "node22.20",
     });
-    const { draftApp } = await import(pathToFileURL(definition).href);
-    const { supportedTypes } = await import("@ipab/open-sdk");
+    const { draftEditor, supportedTypes } = await import(
+      pathToFileURL(definition).href
+    );
     await prepareApp(root, {
       replace: true,
-      supportedTypes: (await supportedTypes(draftApp)).map((item) => item.type),
+      supportedTypes: (await supportedTypes(draftEditor)).map(
+        (item) => item.type,
+      ),
     });
     const content = join(work, "content");
     cpSync(join(root, "content"), content, { recursive: true });

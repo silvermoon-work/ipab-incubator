@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const runner = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@ipab/open-sdk/mcp-apps", async () => ({
-  ...(await vi.importActual("@ipab/open-sdk/mcp-apps")),
-  runMcpApp: runner.run,
+vi.mock("@ipab/open-sdk/editor", async () => ({
+  ...(await vi.importActual("@ipab/open-sdk/editor")),
+  runEditor: runner.run,
 }));
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -11,13 +11,17 @@ afterEach(() => {
   process.exitCode = 0;
 });
 describe("Bug App entry lifecycle", { tags: ["mock"] }, () => {
-  it("waits for the Open App and surfaces startup failure as a nonzero exit", async () => {
+  it("runs the Open Editor and surfaces startup failure as a nonzero exit", async () => {
     vi.stubGlobal("ipab", {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const failure of [undefined, new Error("Startup failed"), "failed"]) {
       vi.resetModules();
       if (failure === undefined)
-        runner.run.mockResolvedValue({ closed: Promise.resolve() });
+        runner.run.mockResolvedValue({
+          status: "closed",
+          bundleCid: "bafy-test",
+          revision: 0,
+        });
       else runner.run.mockRejectedValue(failure);
       await import("../src/main.js");
       await vi.waitFor(() => {

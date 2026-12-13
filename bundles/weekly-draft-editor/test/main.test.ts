@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runMcpApp } from "@ipab/open-sdk/mcp-apps";
-import type * as OpenSdk from "@ipab/open-sdk/mcp-apps";
+import { runEditor } from "@ipab/open-sdk/editor";
+import type * as OpenSdkEditor from "@ipab/open-sdk/editor";
 
-vi.mock("@ipab/open-sdk/mcp-apps", async (original) => ({
-  ...(await original<typeof OpenSdk>()),
-  runMcpApp: vi.fn(),
+vi.mock("@ipab/open-sdk/editor", async (original) => ({
+  ...(await original<typeof OpenSdkEditor>()),
+  runEditor: vi.fn(),
 }));
 afterEach(() => {
   process.exitCode = undefined;
@@ -13,14 +13,15 @@ afterEach(() => {
   vi.resetModules();
 });
 describe("Weekly startup errors", { tags: ["mock"] }, () => {
-  it("waits for the zero-port MCP app to close", async () => {
-    const closed = Promise.resolve({ status: "cancelled" as const });
-    vi.mocked(runMcpApp).mockResolvedValue({ closed } as Awaited<
-      ReturnType<typeof runMcpApp>
-    >);
+  it("runs the zero-port MCP editor until closed", async () => {
+    vi.mocked(runEditor).mockResolvedValue({
+      status: "closed",
+      bundleCid: "bafy-test",
+      revision: 0,
+    });
     await import("../src/main.js");
     await vi.waitFor(() => {
-      expect(runMcpApp).toHaveBeenCalled();
+      expect(runEditor).toHaveBeenCalled();
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -28,7 +29,7 @@ describe("Weekly startup errors", { tags: ["mock"] }, () => {
     "reports failures on stderr (%j)",
     async (failure) => {
       vi.stubGlobal("ipab", { appCid: "app" });
-      vi.mocked(runMcpApp).mockRejectedValue(failure);
+      vi.mocked(runEditor).mockRejectedValue(failure);
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       await import("../src/main.js");
       await vi.waitFor(() => {

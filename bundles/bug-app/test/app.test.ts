@@ -4,12 +4,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
+import { BUG_VIEW_URI } from "../src/app.js";
 import { bugSchema } from "../src/model.js";
-import { BUG_VIEW_URI } from "../src/web.js";
 
 describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
   it(
-    "hosts the editor through Daemon MCP and persists chunked evidence through real IPC",
+    "hosts the multi-file editor through Daemon MCP and persists evidence through real IPC",
     {
       timeout: 60_000,
     },
@@ -63,15 +63,18 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const session = z
           .object({ sessionId: z.string() })
           .parse(started.structuredContent);
+
+        // App-only built-in tools like close must not be callable via model-facing session_call
         const forbidden = await work.client.callTool({
           name: "session_call",
           arguments: {
             sessionId: session.sessionId,
-            tool: "update_bug",
-            arguments: { value: {} },
+            tool: "close",
+            arguments: {},
           },
         });
         expect(forbidden.isError).toBe(true);
+
         const browser = z
           .object({ webUrl: z.string().url() })
           .parse(
@@ -85,71 +88,79 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const host = await fetch(browser.webUrl);
         expect(host.status).toBe(200);
         expect(await host.text()).toContain("iframe");
+
         const view = await work.client.callTool({
           name: "session_ui_read_resource",
           arguments: { sessionId: session.sessionId, uri: BUG_VIEW_URI },
         });
         const resource = z
           .object({
-            contents: z.array(z.object({ text: z.string() })),
+            contents: z.array(
+              z.object({
+                text: z.string(),
+                mimeType: z.string(),
+                _meta: z
+                  .object({ ui: z.object({ assetEntry: z.string() }) })
+                  .optional(),
+              }),
+            ),
           })
           .parse(view.structuredContent);
-        const html = resource.contents[0]!.text;
-        expect(html).toContain("Example: a draft");
-        expect(html).toContain("tools/call");
-        expect(html).toContain("<style>");
-        expect(html).not.toContain('src="bug.js"');
-        expect(html).not.toContain('href="bug.css"');
-        const call = async (tool: string, value: unknown) => {
+        const entry = resource.contents[0]!;
+        expect(entry.mimeType).toBe("text/html;profile=mcp-app");
+        expect(entry._meta?.ui.assetEntry).toBe("resources/mcp/index.html");
+        expect(entry.text).toContain('href="bug.css"');
+        expect(entry.text).toContain('src="bug.js"');
+
+        const uiCall = async (
+          tool: string,
+          args: Record<string, unknown> = {},
+        ) => {
           const result = await work.client.callTool({
             name: "session_ui_call",
             arguments: {
               sessionId: session.sessionId,
               tool,
-              arguments: { value },
+              arguments: args,
             },
           });
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
-          return z
-            .object({ ok: z.literal(true), value: z.unknown() })
-            .parse(result.structuredContent).value;
+          return result.structuredContent;
         };
+
         const initial = z
           .object({ bug: bugSchema })
-          .parse(await call("read_bug", null)).bug;
-        const upload = z.object({ id: z.string() }).parse(
-          await call("upload_start", {
-            previous: initial,
-            section: initial.reproSteps.length + 1,
-            media: {
-              contentType: "image/png",
-              alt: "Screenshot of the actual result",
-            },
-            size: 3,
-          }),
-        );
-        await call("upload_chunk", { id: upload.id, offset: 0, data: "AQID" });
-        await call("upload_finish", upload.id);
+          .parse(await uiCall("read_bug")).bug;
+        await uiCall("attach_media", {
+          previous: initial,
+          section: initial.reproSteps.length + 1,
+          media: {
+            contentType: "image/png",
+            alt: "Screenshot of the actual result",
+          },
+          data: "AQID",
+        });
         const current = z
           .object({ bug: bugSchema })
-          .parse(await call("read_bug", null)).bug;
+          .parse(await uiCall("read_bug")).bug;
         const path = current.actual.media[0]!.path;
-        expect(await call("read_media", { path, offset: 0 })).toEqual({
+        expect(await uiCall("read_media", { path, offset: 0 })).toEqual({
           data: "AQID",
           size: 3,
         });
         const saved = z
-          .object({ bundleCid: z.string() })
-          .parse(await call("checkpoint", null));
-        const finished = z
-          .object({ bundleCid: z.string(), status: z.literal("finished") })
-          .parse(await call("finish", null));
-        expect(finished.bundleCid).toBe(saved.bundleCid);
+          .object({ status: z.literal("saved"), bundleCid: z.string() })
+          .parse(await uiCall("save"));
+        const closed = z
+          .object({ status: z.literal("closed"), bundleCid: z.string() })
+          .parse(await uiCall("close"));
+        expect(closed.bundleCid).toBe(saved.bundleCid);
+
         const directory = join(work.root, "saved");
         await work.command([
           "fs",
           "get",
-          finished.bundleCid,
+          closed.bundleCid,
           "--output",
           directory,
         ]);
@@ -165,26 +176,27 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
           await readFile(join(directory, "bug-type.json"), "utf8"),
         ).toContain("IPAB Bug v1");
 
-        const abandoned = await work.client.callTool({
+        // Second session closed without saving submits original input.cid
+        const secondExec = await work.client.callTool({
           name: "session_exec",
           arguments: { app: car("app"), argv: [input.cid], openBrowser: false },
         });
-        expect(abandoned.isError, JSON.stringify(abandoned)).not.toBe(true);
+        expect(secondExec.isError, JSON.stringify(secondExec)).not.toBe(true);
         const second = z
           .object({ sessionId: z.string() })
-          .parse(abandoned.structuredContent);
-        const cancelled = await work.client.callTool({
+          .parse(secondExec.structuredContent);
+        const secondClose = await work.client.callTool({
           name: "session_ui_call",
           arguments: {
             sessionId: second.sessionId,
-            tool: "cancel",
-            arguments: { value: null },
+            tool: "close",
+            arguments: {},
           },
         });
-        expect(cancelled.isError, JSON.stringify(cancelled)).not.toBe(true);
-        expect(cancelled.structuredContent).toMatchObject({
-          ok: true,
-          value: { status: "cancelled" },
+        expect(secondClose.isError, JSON.stringify(secondClose)).not.toBe(true);
+        expect(secondClose.structuredContent).toMatchObject({
+          status: "closed",
+          bundleCid: input.cid,
         });
         await vi.waitFor(
           async () => {
@@ -192,7 +204,7 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
               name: "session_inspect",
               arguments: { sessionId: second.sessionId },
             });
-            const inspected = z
+            const status = z
               .object({
                 session: z.object({
                   outputCid: z.string().nullable().optional(),
@@ -200,9 +212,9 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
                 }),
               })
               .parse(detail.structuredContent);
-            expect(inspected.session.status).not.toBe("active");
-            expect(inspected.session.status).not.toBe("detached");
-            expect(inspected.session.outputCid ?? null).toBeNull();
+            expect(status.session.status).not.toBe("active");
+            expect(status.session.status).not.toBe("detached");
+            expect(status.session.outputCid).toBe(input.cid);
           },
           { timeout: 10_000 },
         );

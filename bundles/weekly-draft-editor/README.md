@@ -65,7 +65,7 @@ are available through `session_call`, and browser calls through
   writes. Web uses these same actions.
 - `validate_submission`: errors, warnings, Unicode character counts.
 - `prepare_contribution`: working-copy fields and attachment list, no network.
-- `checkpoint`, `finish`, `cancel`: standard Open App lifecycle.
+- `save`, `close`, `session_state`: standard Open SDK `rc.4` Editor lifecycle.
 
 For actual supply: checkpoint, independently retain, read that **exact saved
 CID**, confirm destination/attribution, then use an outer Agent's Weekly MCP

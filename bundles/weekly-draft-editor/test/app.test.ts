@@ -4,11 +4,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
-import { DRAFT_VIEW_URI } from "../src/interfaces.js";
+import { DRAFT_VIEW_URI } from "../src/app.js";
 import { draftSchema } from "../src/model.js";
 
 describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
-  it("hosts an offline MCP Apps view in Daemon, shares edits and saves a reusable exact-type Bundle", async () => {
+  it("hosts a multi-file offline MCP Apps view in Daemon, shares edits and saves a reusable exact-type Bundle", async () => {
     const work = await mcpFixture(
       join(
         dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
@@ -75,15 +75,20 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
       const view = z
         .object({
           contents: z.array(
-            z.object({ text: z.string(), mimeType: z.string() }),
+            z.object({
+              text: z.string(),
+              mimeType: z.string(),
+              _meta: z
+                .object({ ui: z.object({ assetEntry: z.string() }) })
+                .optional(),
+            }),
           ),
         })
         .parse(resource.structuredContent).contents[0]!;
       expect(view.mimeType).toBe("text/html;profile=mcp-app");
+      expect(view._meta?.ui.assetEntry).toBe("resources/mcp/index.html");
       expect(view.text).toContain("Weekly Draft Studio");
-      expect(view.text).toContain("ui/initialize");
-      expect(view.text).not.toContain('src="');
-      expect(view.text).not.toContain("ipab:connect");
+      expect(view.text).toContain('<script src="draft.js" defer></script>');
       const read = z
         .object({ hash: z.string(), draft: draftSchema })
         .parse(await call("read_draft"));
@@ -111,26 +116,24 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
       });
       expect(stale.isError).toBe(true);
       expect(JSON.stringify(stale)).toContain("conflict");
-      const checkpoint = z
-        .object({ bundleCid: z.string(), revision: z.number() })
-        .parse(await call("checkpoint", {}, true));
-      expect(checkpoint.revision).toBe(1);
+      const saved = z
+        .object({
+          status: z.literal("saved"),
+          bundleCid: z.string(),
+          revision: z.number(),
+        })
+        .parse(await call("save", {}, true));
+      expect(saved.revision).toBe(1);
       await work.command([
         "--swarm",
         "local",
         "fs",
         "set",
         "snapshots/draft",
-        checkpoint.bundleCid,
+        saved.bundleCid,
       ]);
       const exported = join(work.root, "exported");
-      await work.command([
-        "fs",
-        "get",
-        checkpoint.bundleCid,
-        "--output",
-        exported,
-      ]);
+      await work.command(["fs", "get", saved.bundleCid, "--output", exported]);
       expect(
         JSON.parse(await readFile(join(exported, "draft.json"), "utf8")),
       ).toEqual(changed);
@@ -140,21 +143,22 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
       expect(
         z
           .object({ schemaCid: z.string() })
-          .parse(
-            await work.command(["bundle", "inspect", checkpoint.bundleCid]),
-          ).schemaCid,
+          .parse(await work.command(["bundle", "inspect", saved.bundleCid]))
+          .schemaCid,
       ).toBe(before.schemaCid);
       await call("validate_submission");
       await call("prepare_contribution");
       expect(
-        z.object({ status: z.string() }).parse(await call("finish", {}, true))
-          .status,
-      ).toBe("finished");
+        z
+          .object({ status: z.literal("closed"), bundleCid: z.string() })
+          .parse(await call("close", {}, true)),
+      ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
+
       const reopened = await work.client.callTool({
         name: "session_exec",
         arguments: {
           app: fileURLToPath(new URL("../dist/app.car", import.meta.url)),
-          argv: [checkpoint.bundleCid],
+          argv: [saved.bundleCid],
           openBrowser: false,
         },
       });
@@ -162,22 +166,23 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
       const reopenedId = z
         .object({ sessionId: z.string() })
         .parse(reopened.structuredContent).sessionId;
-      const saved = await work.client.callTool({
+      const loaded = await work.client.callTool({
         name: "session_ui_call",
         arguments: { sessionId: reopenedId, tool: "read_draft", arguments: {} },
       });
       expect(
-        z.object({ draft: draftSchema }).parse(saved.structuredContent).draft,
+        z.object({ draft: draftSchema }).parse(loaded.structuredContent).draft,
       ).toEqual(changed);
-      const cancelled = await work.client.callTool({
+      const closed = await work.client.callTool({
         name: "session_ui_call",
-        arguments: { sessionId: reopenedId, tool: "cancel", arguments: {} },
+        arguments: { sessionId: reopenedId, tool: "close", arguments: {} },
       });
-      expect(cancelled.isError, JSON.stringify(cancelled)).not.toBe(true);
+      expect(closed.isError, JSON.stringify(closed)).not.toBe(true);
       expect(
-        z.object({ status: z.string() }).parse(cancelled.structuredContent)
-          .status,
-      ).toBe("cancelled");
+        z
+          .object({ status: z.literal("closed"), bundleCid: z.string() })
+          .parse(closed.structuredContent),
+      ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
     } finally {
       await work.close();
     }

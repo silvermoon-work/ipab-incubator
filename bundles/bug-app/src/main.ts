@@ -1,10 +1,7 @@
-import { runMcpApp } from "@ipab/open-sdk/mcp-apps";
-import { bugApp } from "./app.js";
-import { bugMcpApp } from "./web.js";
+import { runEditor } from "@ipab/open-sdk/editor";
+import { bugEditor } from "./app.js";
 
-void runMcpApp({ app: bugApp, mcpApp: bugMcpApp })
-  .then((app) => app.closed)
-  .catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : "Bug App failed.");
-    process.exitCode = 1;
-  });
+void runEditor({ editor: bugEditor }).catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : "Bug App failed.");
+  process.exitCode = 1;
+});

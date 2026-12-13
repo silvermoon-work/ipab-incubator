@@ -1,15 +1,23 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { encodeSchema } from "@ipab/bundle/data";
-import { createOpenSession } from "@ipab/open-sdk";
-import type { OpenStorage } from "@ipab/open-sdk";
 import {
-  draftApp,
-  readDraft,
-  prepareContribution,
-  updateDraft,
+  createOpenSession,
+  type OpenStorage,
+  type OpenTargetHostSaveResult,
+} from "@ipab/open-sdk/editor";
+import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import {
+  DRAFT_VIEW_URI,
+  applyDraftUpdate,
+  draftEditor,
+  readDraftOutputSchema,
+  supportedTypes,
 } from "../src/app.js";
-import { draftFormat, checkAttachments } from "../src/format.js";
+import { checkAttachments, draftCodec } from "../src/format.js";
 import {
   contribution,
   draftSchema,
@@ -17,11 +25,6 @@ import {
   validateSubmission,
 } from "../src/model.js";
 import type { Draft } from "../src/model.js";
-import { renderEditor } from "../src/page.js";
-import { draftMcpApp, DRAFT_VIEW_URI } from "../src/interfaces.js";
-import { createMcpAppServer } from "@ipab/open-sdk/mcp-apps";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 const blank: Draft = {
   kind: "weekly-contribution",
@@ -36,8 +39,18 @@ const filled: Draft = {
 };
 const bytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value));
-async function fixture(value: Draft = blank) {
-  const typeCid = (await encodeSchema(draftFormat.type)).cid.toString();
+
+async function fixture(
+  value: Draft = blank,
+  options: {
+    target?: { uri: string; writable: boolean };
+    onSaveTarget?: (params: {
+      cid: string;
+      expectCid: string;
+    }) => Promise<OpenTargetHostSaveResult>;
+  } = {},
+) {
+  const typeCid = (await encodeSchema(draftCodec.type)).cid.toString();
   const original = (
     await encodeSchema({
       contentType: "application/json",
@@ -51,6 +64,7 @@ async function fixture(value: Draft = blank) {
     ],
   ]);
   let submitted: string | undefined;
+  let currentRemoteCid = original;
   const storage: OpenStorage = {
     open(cid) {
       const files = states.get(cid);
@@ -58,7 +72,7 @@ async function fixture(value: Draft = blank) {
       return Promise.resolve({
         cid,
         typeCid,
-        type: draftFormat.type,
+        type: draftCodec.type,
         manifest: {
           title: "Weekly Contribution Draft",
           description: "",
@@ -67,12 +81,12 @@ async function fixture(value: Draft = blank) {
         },
         files: Object.keys(files),
         readFile(path) {
-          const value = files[path];
-          if (!value) return Promise.reject(new Error("Missing file"));
+          const entry = files[path];
+          if (!entry) return Promise.reject(new Error("Missing file"));
           return Promise.resolve(
             new ReadableStream<Uint8Array>({
               start(controller) {
-                controller.enqueue(value);
+                controller.enqueue(entry);
                 controller.close();
               },
             }),
@@ -90,32 +104,75 @@ async function fixture(value: Draft = blank) {
       states.set(cid, { ...states.get(baseCid), ...files });
       return cid;
     },
-    checkpoint: () => Promise.resolve(),
     submit(cid) {
       submitted = cid;
       return Promise.resolve();
     },
+    ...(options.target
+      ? {
+          getOpenTarget: () =>
+            Promise.resolve({
+              ...options.target!,
+              baseCid: currentRemoteCid,
+            }),
+          saveOpenTarget: ({ cid, expectCid }) => {
+            if (options.onSaveTarget) {
+              return options.onSaveTarget({ cid, expectCid });
+            }
+            if (expectCid !== currentRemoteCid) {
+              return Promise.resolve({
+                status: "conflict",
+                uri: options.target!.uri,
+                baseCid: expectCid,
+                localCid: cid,
+                remoteCid: currentRemoteCid,
+              });
+            }
+            const previousCid = currentRemoteCid;
+            currentRemoteCid = cid;
+            return Promise.resolve({
+              status: "saved",
+              uri: options.target!.uri,
+              cid,
+              previousCid,
+            });
+          },
+        }
+      : {}),
   };
   const session = await createOpenSession({
-    app: draftApp,
+    editor: draftEditor,
     bundleCid: original,
     storage,
   });
-  return { session, storage, states, original, submitted: () => submitted };
+  return {
+    session,
+    storage,
+    states,
+    original,
+    submitted: () => submitted,
+    advanceRemote(cid: string) {
+      currentRemoteCid = cid;
+    },
+  };
 }
+
 describe("Weekly contribution draft", { tags: ["unit"] }, () => {
-  it("allows incomplete checkpoints but blocks incomplete handoff", async () => {
+  it("reports unchanged save on unmodified draft, blocks incomplete handoff, and submits inputCid on close", async () => {
     const work = await fixture();
-    expect(await work.session.checkpoint()).toMatchObject({
+    expect(await supportedTypes(draftEditor)).toHaveLength(1);
+    expect(await work.session.save()).toMatchObject({
+      status: "unchanged",
       bundleCid: work.original,
     });
     expect(validateSubmission(blank).errors).toHaveLength(2);
     await expect(
-      work.session.invoke("prepare_contribution", {}),
+      work.session.query("prepare_contribution", {}),
     ).rejects.toThrow("title");
-    await work.session.cancel();
-    expect(work.submitted()).toBeUndefined();
+    await work.session.close();
+    expect(work.submitted()).toBe(work.original);
   });
+
   it("preserves authors omission, explicit clearing and order in exported fields", () => {
     expect(contribution(filled).fields).not.toHaveProperty("authors");
     expect(contribution({ ...filled, authors: [] }).fields.authors).toEqual([]);
@@ -127,6 +184,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       draftSchema.parse({ ...filled, authors: Array<string>(21).fill("a") }),
     ).toThrow();
   });
+
   it("checks Unicode boundaries, safe links, unknown fields and attachment references", () => {
     expect(
       draftSchema.parse({ ...filled, title: "😀".repeat(2000) }).title,
@@ -161,50 +219,70 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       }),
     ).toThrow();
   });
-  it("rejects stale queued writes and roundtrips the final Bundle without losing companion files", async () => {
-    const work = await fixture();
-    const before = readDraft.output.parse(
-      await work.session.invoke("read_draft", {}),
+
+  it("rejects stale queued writes, preserves CAS conflict handling on save, and roundtrips companion files", async () => {
+    const work = await fixture(blank, {
+      target: { uri: "ipab://local/drafts/weekly", writable: true },
+    });
+    const before = readDraftOutputSchema.parse(
+      await work.session.query("read_draft", {}),
     );
-    await work.session.invoke("update_draft", {
+    await work.session.apply("update_draft", {
       expectedModelHash: before.hash,
       draft: filled,
     });
     await expect(
-      work.session.invoke("update_draft", {
+      work.session.apply("update_draft", {
         expectedModelHash: before.hash,
         draft: { ...filled, title: "Stale" },
       }),
     ).rejects.toThrow("conflict");
-    const snapshot = await work.session.checkpoint();
+
+    // Simulate remote CAS conflict first
+    work.advanceRemote("bafyremoteconflict");
+    const conflict = await work.session.save();
+    expect(conflict).toMatchObject({
+      status: "conflict",
+      uri: "ipab://local/drafts/weekly",
+      remoteCid: "bafyremoteconflict",
+    });
+
+    // Save with matching expectCid succeeds
+    const snapshot = await work.session.save({
+      expectCid: "bafyremoteconflict",
+    });
+    expect(snapshot.status).toBe("saved");
+    if (snapshot.status !== "saved") throw new Error("Expected saved");
     expect(snapshot.bundleCid).not.toBe(work.original);
     expect(work.states.get(snapshot.bundleCid)?.["companion.txt"]).toEqual(
       new Uint8Array([17, 18]),
     );
+
     const reopened = await createOpenSession({
-      app: draftApp,
+      editor: draftEditor,
       storage: work.storage,
       bundleCid: snapshot.bundleCid,
     });
     expect(reopened.model).toEqual(filled);
-    expect(await reopened.invoke("prepare_contribution", {})).toMatchObject({
+    expect(await reopened.query("prepare_contribution", {})).toMatchObject({
       fields: { title: filled.title },
     });
-    await reopened.cancel();
-    await work.session.finish();
+    await reopened.abort();
+    await work.session.close();
     expect(work.submitted()).toBe(snapshot.bundleCid);
   });
-  it("prevents changing attachment references and preserves the previous model on error", async () => {
-    await expect(
-      updateDraft.execute(filled, {
+
+  it("prevents changing attachment references without mutating the previous model", () => {
+    const snapshot = structuredClone(filled);
+    expect(() =>
+      applyDraftUpdate(filled, {
         expectedModelHash: hashDraft(filled),
         draft: { ...filled, attachments: [] },
       }),
-    ).rejects.toThrow("read-only");
-    expect(
-      prepareContribution.output.parse(contribution(filled)).fields,
-    ).toEqual(contribution(filled).fields);
+    ).toThrow("read-only");
+    expect(filled).toEqual(snapshot);
   });
+
   it("rejects missing and signature-mismatched attachment bytes", async () => {
     const work = await fixture();
     const bundle = await work.storage.open(work.original, {});
@@ -231,8 +309,9 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         ),
     };
     await expect(checkAttachments(forged, draft)).rejects.toThrow("signature");
-    await work.session.cancel();
+    await work.session.abort();
   });
+
   it.each([
     ["image/png", [137, 80, 78, 71, 13, 10, 26, 10]],
     ["image/jpeg", [255, 216, 255, 0]],
@@ -274,32 +353,45 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       await work.session.close();
     },
   );
+
   it("enforces encoded entry byte budgets and cancellation, independently of character limits", async () => {
     const work = await fixture();
     const bundle = await work.storage.open(work.original, {});
     await expect(
-      draftFormat.load(bundle, { signal: AbortSignal.abort() }),
+      draftCodec.load(bundle, { signal: AbortSignal.abort() }),
     ).rejects.toThrow();
     const large: Draft = { ...filled, body: "\u0000".repeat(200000) };
     expect(draftSchema.parse(large).body.length).toBe(200000);
-    await expect(draftFormat.save!(large, { bundle })).rejects.toThrow("1 MiB");
+    expect(() => draftCodec.save!(large, { bundle })).toThrow("1 MiB");
     expect(() =>
       draftSchema.parse({ ...filled, externalLink: "not a URL" }),
     ).toThrow("HTTP");
     await work.session.close();
   });
-  it("renders a non-publishing editor with escaped input metadata", () => {
-    const html = renderEditor("<script>", 'console.log("</script>")');
-    expect(html).toContain("&#60;script&#62;");
-    expect(html).toContain("Nothing here submits to Weekly");
-    expect(html).toContain('console.log("<\\/script>")');
-    expect(html).not.toContain('src="');
+
+  it("ships offline non-publishing index.html with relative script entry", async () => {
+    const html = await readFile(
+      new URL("../index.html", import.meta.url),
+      "utf8",
+    );
+    const normalized = html.replace(/\s+/g, " ");
+    expect(normalized).toContain("Weekly Draft Studio");
+    expect(normalized).toContain("Nothing here submits to Weekly");
+    expect(normalized).toContain('<script src="draft.js" defer></script>');
+    expect(html).not.toMatch(/https?:\/\/[^"\s]*\.js/i);
   });
-  it("uses the same MCP Apps actions for reading, editing, handoff and completion", async () => {
+
+  it("uses rc.4 createEditorMcpServer for reading, editing, handoff, save, and close", async () => {
     const work = await fixture(filled);
-    const server = createMcpAppServer(draftMcpApp, work.session, {
-      readAppAsset: () =>
-        Promise.resolve(new TextEncoder().encode("/* offline view */")),
+    const html = await readFile(
+      new URL("../index.html", import.meta.url),
+      "utf8",
+    );
+    const server = createEditorMcpServer(draftEditor, work.session, {
+      readAppAsset: (path) => {
+        expect(path).toBe("resources/mcp/index.html");
+        return Promise.resolve(new TextEncoder().encode(html));
+      },
     });
     const client = new Client({ name: "weekly-test", version: "1" });
     const [left, right] = InMemoryTransport.createLinkedPair();
@@ -307,22 +399,22 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       await server.connect(right);
       await client.connect(left);
       const tools = (await client.listTools()).tools;
-      expect(tools.map((tool) => tool.name)).toContain("prepare_contribution");
-      expect(
-        (
-          await client.readResource({
-            uri: `ipab://bundle/${work.original}/draft`,
-          })
-        ).contents[0],
-      ).toMatchObject({
-        text: JSON.stringify({ draft: filled, hash: hashDraft(filled) }),
-      });
+      expect(tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining([
+          "read_draft",
+          "validate_submission",
+          "prepare_contribution",
+          "update_draft",
+          "session_state",
+          "save",
+          "close",
+        ]),
+      );
       const view = await client.readResource({ uri: DRAFT_VIEW_URI });
       expect(view.contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
       expect(
         z.object({ text: z.string() }).parse(view.contents[0]).text,
       ).toContain("Weekly Draft Studio");
-      expect(JSON.stringify(view)).toContain("/* offline view */");
       await client.callTool({
         name: "update_draft",
         arguments: {
@@ -352,55 +444,15 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
           .isError,
       ).not.toBe(true);
       expect(
-        (await client.callTool({ name: "checkpoint", arguments: {} })).isError,
+        (await client.callTool({ name: "save", arguments: {} })).isError,
       ).not.toBe(true);
       expect(
-        (await client.callTool({ name: "finish", arguments: {} })).isError,
+        (await client.callTool({ name: "close", arguments: {} })).isError,
       ).not.toBe(true);
       expect(work.submitted()).toBeDefined();
     } finally {
       await client.close();
       await server.close();
-      await work.session.close();
-    }
-    const cancelled = await fixture();
-    const cancellationServer = createMcpAppServer(
-      draftMcpApp,
-      cancelled.session,
-    );
-    const cancellationClient = new Client({ name: "cancel", version: "1" });
-    const [a, b] = InMemoryTransport.createLinkedPair();
-    try {
-      await cancellationServer.connect(b);
-      await cancellationClient.connect(a);
-      expect(
-        (await cancellationClient.callTool({ name: "cancel", arguments: {} }))
-          .isError,
-      ).not.toBe(true);
-    } finally {
-      await cancellationClient.close();
-      await cancellationServer.close();
-      await cancelled.session.close();
-    }
-  });
-  it("requires offline view assets and forwards request cancellation", async () => {
-    const work = await fixture();
-    try {
-      const view = draftMcpApp.views[0]!;
-      await expect(view.renderHtml(work.session, {})).rejects.toThrow(
-        "asset reader",
-      );
-      const signal = AbortSignal.abort(new Error("View cancelled"));
-      await expect(
-        view.renderHtml(work.session, {
-          signal,
-          readAppAsset: (_path, options) => {
-            options?.signal?.throwIfAborted();
-            return Promise.resolve(new Uint8Array());
-          },
-        }),
-      ).rejects.toThrow("View cancelled");
-    } finally {
       await work.session.close();
     }
   });

@@ -126,11 +126,10 @@ identifies the documentation Bundle, **not** the Bug type itself. Occupied Names
 require inspecting the current target and explicit `--expect OLD_TARGET_CID`; do
 not blindly overwrite existing content.
 
-The App exposes an MCP Apps editor over the zero-port `ipab.mcp` channel, with
-no application HTTP listener, stdout descriptor or generic filesystem/CID proxy.
-The same offline, self-contained view works in an MCP host and in the Daemon's
-browser host. `show_bug` exposes a read-only report summary to Agents; editing,
-chunked media transfer and lifecycle tools are app-only. Closing the view only
-releases browser resources; Finish and Cancel remain explicit Open operations.
-It uses the standard Open SDK final-Bundle protocol. Trusted Node execution is
-not a sandbox.
+The App exposes an MCP Apps editor (`@ipab/open-sdk@0.1.0-rc.4`) over the
+zero-port `ipab.mcp` channel, with no application HTTP listener, stdout
+descriptor or generic filesystem/CID proxy. Its offline `resources/mcp` view
+assets are hosted by the Daemon, and its `read_bug`, `read_media`, `update_bug`,
+`attach_media`, `save`, and `close` tools follow the standard Open SDK Editor
+protocol. Closing the view only releases browser resources; `save` and `close`
+remain explicit Open operations. Trusted Node execution is not a sandbox.

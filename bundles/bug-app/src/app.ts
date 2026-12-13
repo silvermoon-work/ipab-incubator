@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import {
-  defineAction,
   defineEditor,
-  defineFormat,
-  defineOpenApp,
   readOpenFile,
-} from "@ipab/open-sdk";
+  type BundleCodec,
+} from "@ipab/open-sdk/editor";
 import { z } from "zod";
 import type from "../schemas/bug.json" with { type: "json" };
 import {
+  CHUNK_SIZE,
   ENTRY_LIMIT,
   MEDIA_LIMIT,
   assertCurrent,
@@ -20,12 +19,33 @@ import {
   referencedMedia,
   sections,
   updateSchema,
+  type BugModel,
 } from "./model.js";
 
-export { supportedTypes } from "@ipab/open-sdk";
-export const bugFormat = defineFormat({
+export { supportedTypes } from "@ipab/open-sdk/editor";
+
+export const BUG_VIEW_URI = "ui://ipab-bug/editor" as const;
+
+const empty = z.object({}).strict();
+
+export const readMediaSchema = z
+  .object({
+    path: mediaSchema.shape.path,
+    offset: z.number().int().nonnegative(),
+  })
+  .strict();
+
+export const attachSchema = z
+  .object({
+    previous: bugSchema,
+    section: z.number().int().min(0).max(25),
+    media: mediaSchema.omit({ path: true }),
+    data: z.string().max(Math.ceil(MEDIA_LIMIT / 3) * 4),
+  })
+  .strict();
+
+export const bugCodec: BundleCodec<BugModel> = {
   type,
-  model: bugModel,
   async load(bundle, { signal }) {
     const options = signal ? { signal } : {};
     const bytes = await readOpenFile(
@@ -73,66 +93,111 @@ export const bugFormat = defineFormat({
     }
     return files;
   },
-});
-export const updateBug = defineAction({
-  kind: "write",
-  model: bugModel,
-  input: updateSchema,
-  output: bugSchema,
-  run({ model, input }) {
-    assertCurrent(model.bug, input.previous);
-    const next = parseBug(input.bug);
-    for (const media of referencedMedia(next)) {
-      const previous = referencedMedia(model.bug).find(
-        (ref) => ref.path === media.path,
+};
+
+export function readMediaChunk(
+  model: Readonly<BugModel>,
+  input: z.infer<typeof readMediaSchema>,
+): { data: string; size: number } {
+  const { path, offset } = input;
+  const encoded = model.media[path];
+  if (
+    !encoded ||
+    !referencedMedia(model.bug).some((ref) => ref.path === path)
+  ) {
+    throw new Error("This media file is not referenced by the Bug.");
+  }
+  const data = Buffer.from(encoded, "base64");
+  if (offset >= data.length || offset % CHUNK_SIZE !== 0) {
+    throw new Error("Invalid media chunk offset.");
+  }
+  return {
+    data: Buffer.from(data.subarray(offset, offset + CHUNK_SIZE)).toString(
+      "base64",
+    ),
+    size: data.length,
+  };
+}
+
+export function applyUpdateBug(
+  prev: Readonly<BugModel>,
+  input: z.infer<typeof updateSchema>,
+): BugModel {
+  assertCurrent(prev.bug, input.previous);
+  const next = parseBug(input.bug);
+  const prevRefs = referencedMedia(prev.bug);
+  for (const media of referencedMedia(next)) {
+    const previous = prevRefs.find((ref) => ref.path === media.path);
+    if (!previous || previous.contentType !== media.contentType) {
+      throw new Error(
+        "Add media using the attachment upload, not a file path.",
       );
-      if (!previous || previous.contentType !== media.contentType)
-        throw new Error(
-          "Add media using the attachment upload, not a file path.",
-        );
     }
-    model.media = Object.fromEntries(
-      referencedMedia(next).map(({ path }) => [path, model.media[path]!]),
-    );
-    model.bug = next;
-    return next;
-  },
-});
-export const attachSchema = z
-  .object({
-    previous: bugSchema,
-    section: z.number().int().min(0).max(25),
-    media: mediaSchema.omit({ path: true }),
-    data: z.string().max(Math.ceil(MEDIA_LIMIT / 3) * 4),
-  })
-  .strict();
-export const attachMedia = defineAction({
-  kind: "write",
+  }
+  const nextMedia = Object.fromEntries(
+    referencedMedia(next).map(({ path }) => [path, prev.media[path]!]),
+  );
+  return bugModel.parse({ bug: next, media: nextMedia });
+}
+
+export function applyAttachMedia(
+  prev: Readonly<BugModel>,
+  input: z.infer<typeof attachSchema>,
+): BugModel {
+  assertCurrent(prev.bug, input.previous);
+  const clonedBug = structuredClone(prev.bug);
+  const section = sections(clonedBug)[input.section];
+  if (!section) throw new Error("The selected Bug section no longer exists.");
+  base64ByteLength(input.data);
+  const bytes = Buffer.from(input.data, "base64");
+  if (!bytes.length) throw new Error("Choose a nonempty media file.");
+  const extension = input.media.contentType.split("/")[1]!;
+  const path = `media/${createHash("sha256").update(bytes).digest("hex")}.${extension}`;
+  section.media.push({ ...input.media, path });
+  const nextBug = parseBug(clonedBug);
+  const nextMedia = { ...prev.media, [path]: input.data };
+  return bugModel.parse({ bug: nextBug, media: nextMedia });
+}
+
+export const bugEditor = defineEditor({
+  name: "ipab-bug",
+  version: "1.0.0",
   model: bugModel,
-  input: attachSchema,
-  output: bugSchema,
-  run({ model, input }) {
-    assertCurrent(model.bug, input.previous);
-    const section = sections(model.bug)[input.section];
-    if (!section) throw new Error("The selected Bug section no longer exists.");
-    base64ByteLength(input.data);
-    const bytes = Buffer.from(input.data, "base64");
-    if (!bytes.length) throw new Error("Choose a nonempty media file.");
-    const extension = input.media.contentType.split("/")[1]!;
-    const path = `media/${createHash("sha256").update(bytes).digest("hex")}.${extension}`;
-    section.media.push({ ...input.media, path });
-    model.media[path] = input.data;
-    model.bug = parseBug(model.bug);
-    return model.bug;
+  codecs: [bugCodec],
+  queries: {
+    read_bug: {
+      description: "Read the Bug report metadata and sections without bytes.",
+      input: empty,
+      viewUri: BUG_VIEW_URI,
+      execute: (model) => ({ bug: model.bug }),
+    },
+    read_media: {
+      description:
+        "Read a bounded 24 KiB base64 chunk of a referenced media file.",
+      input: readMediaSchema,
+      execute: (model, input) => readMediaChunk(model, input),
+    },
   },
-});
-export const bugApp = defineOpenApp({
-  editors: [
-    defineEditor({
-      id: "bug",
-      model: bugModel,
-      formats: [bugFormat],
-      actions: { update_bug: updateBug, attach_media: attachMedia },
-    }),
+  operators: {
+    update_bug: {
+      description:
+        "Replace Bug report fields using optimistic concurrency on previous Bug.",
+      input: updateSchema,
+      apply: (prev, input) => applyUpdateBug(prev, input),
+    },
+    attach_media: {
+      description:
+        "Attach a base64-encoded image or video (up to 32 MiB total) to a Bug section with SHA-256 deduplication.",
+      input: attachSchema,
+      apply: (prev, input) => applyAttachMedia(prev, input),
+    },
+  },
+  views: [
+    {
+      name: "bug-editor",
+      resourceUri: BUG_VIEW_URI,
+      description: "Bug desk report editor with local image and video evidence",
+      entry: "resources/mcp/index.html",
+    },
   ],
 });
