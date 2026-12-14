@@ -86,9 +86,7 @@ function createMockViewerRuntime(
     subscribe: () => () => {},
     subscribeHostContext: () => () => {},
     scheduleModelContext: vi.fn(() => Promise.resolve()),
-    query: vi.fn(() =>
-      Promise.resolve({}),
-    ) as ViewerViewRuntime<UmlDocument>["query"],
+    query: vi.fn(() => Promise.resolve({ content: [] })),
     close: vi.fn(() => Promise.resolve()),
   };
 }

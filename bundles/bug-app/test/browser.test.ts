@@ -26,11 +26,12 @@ afterEach(() => {
 async function setup() {
   const fixture = await sessionFixture();
   const { session } = fixture;
-  const querySpy = vi.fn((name: string, input?: unknown) =>
+  const querySpy = vi.fn((name: string, input?: Record<string, unknown>) =>
     session.query(name, input ?? {}),
   );
-  const applySpy = vi.fn((operator: string, input: unknown) =>
-    session.apply(operator, input),
+  const applySpy = vi.fn(
+    async (operator: string, input: Record<string, unknown>) =>
+      (await session.apply(operator, input)).result,
   );
   const saveSpy = vi.fn<EditorViewRuntime<BugModel>["save"]>((options) =>
     session.save(options),
@@ -55,7 +56,7 @@ async function setup() {
     },
     subscribeHostContext: () => () => {},
     scheduleModelContext: () => Promise.resolve(),
-    query: querySpy as EditorViewRuntime<BugModel>["query"],
+    query: querySpy,
     apply: applySpy,
     save: saveSpy,
     close: closeSpy,
@@ -405,7 +406,10 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
       await vi.waitFor(() => {
         expect(ui.text()).toContain("Media read interrupted");
       });
-      ui.querySpy.mockResolvedValueOnce({ data: "", size: 1 });
+      ui.querySpy.mockResolvedValueOnce({
+        content: [],
+        structuredContent: { data: "", size: 1 },
+      });
       ui.document
         .querySelector<HTMLButtonElement>("#actual .media button")!
         .click();

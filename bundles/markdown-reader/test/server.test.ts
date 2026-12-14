@@ -52,7 +52,7 @@ describe("Reader MCP startup", { tags: ["mock"] }, () => {
   it("preserves SSR and escaped state with an app-only bounded navigation tool", async () => {
     await runReaderApp(context, ["pin", "--no-open"]);
     const options = vi.mocked(startMcpApp).mock.calls[0]![0];
-    const html = await options.mcpApp.views[0]!.renderHtml({});
+    const html = await options.mcpApp.views[0]!.renderHtml!({});
     expect(html).toContain("<h1");
     expect(html).toContain("\\u003cunsafe>");
     expect(html).toContain("\\u2028\\u2029");

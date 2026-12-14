@@ -3,6 +3,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bootEditorView,
+  type CallToolResult,
   type EditorViewRuntime,
   type OpenSaveResult,
   type OpenSessionViewState,
@@ -42,31 +43,40 @@ function createRuntime(initialDraft?: Draft) {
     for (const listener of listeners) listener(state);
   };
 
+  const jsonResult = <T extends Record<string, unknown>>(data: T) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(data) }],
+    structuredContent: data,
+  });
+
   const query = vi.fn((name: string) => {
     if (name === "read_draft") {
-      return Promise.resolve({ draft: state.model, hash });
+      return Promise.resolve(jsonResult({ draft: state.model, hash }));
     }
     if (name === "validate_submission") {
-      return Promise.resolve({
-        errors: state.model.title.trim() ? [] : ["Add an article title."],
-        warnings: ["Plain-text local preview."],
-        lengths: {
-          title: state.model.title.length,
-          body: state.model.body.length,
-        },
-      });
+      return Promise.resolve(
+        jsonResult({
+          errors: state.model.title.trim() ? [] : ["Add an article title."],
+          warnings: ["Plain-text local preview."],
+          lengths: {
+            title: state.model.title.length,
+            body: state.model.body.length,
+          },
+        }),
+      );
     }
     if (name === "prepare_contribution") {
-      return Promise.resolve({
-        fields: { title: state.model.title, body: state.model.body },
-        attachments: state.model.attachments ?? [],
-        warnings: [],
-      });
+      return Promise.resolve(
+        jsonResult({
+          fields: { title: state.model.title, body: state.model.body },
+          attachments: state.model.attachments ?? [],
+          warnings: [],
+        }),
+      );
     }
     return Promise.reject(new Error(`Unknown query: ${name}`));
   });
 
-  const apply = vi.fn((operator: string, input: unknown) => {
+  const apply = vi.fn<EditorViewRuntime<Draft>["apply"]>((operator, input) => {
     if (operator !== "update_draft") {
       return Promise.reject(new Error(`Unknown operator: ${operator}`));
     }
@@ -88,7 +98,7 @@ function createRuntime(initialDraft?: Draft) {
       },
     };
     notify();
-    return Promise.resolve(state);
+    return Promise.resolve({ content: [] });
   });
 
   const save = vi.fn<EditorViewRuntime<Draft>["save"]>(() => {
@@ -134,7 +144,7 @@ function createRuntime(initialDraft?: Draft) {
     },
     subscribeHostContext: () => () => {},
     scheduleModelContext: () => Promise.resolve(),
-    query: query as EditorViewRuntime<Draft>["query"],
+    query,
     apply,
     save,
     close,
@@ -383,20 +393,17 @@ describe("Weekly browser editor", { tags: ["mock"] }, () => {
     try {
       await flush();
       await ui.dispatch("draft", "input");
-      let resolveApply!: (value: OpenSessionViewState<Draft>) => void;
+      let resolveApply!: (value: CallToolResult) => void;
       ui.apply.mockImplementationOnce(
         () =>
-          new Promise((done) => {
+          new Promise<CallToolResult>((done) => {
             resolveApply = done;
           }),
       );
       await ui.dispatch("draft", "submit");
       ui.byId<HTMLInputElement>("title").value = "Newer";
       await ui.dispatch("draft", "input");
-      resolveApply({
-        model: { ...ui.runtime.current.model, title: "Applied" },
-        meta: { ...ui.runtime.current.meta, revision: 1, dirty: true },
-      });
+      resolveApply({ content: [] });
       await flush();
       expect(ui.byId<HTMLInputElement>("title").value).toBe("Newer");
       expect(ui.byId("status").textContent).toContain("newer local edits");

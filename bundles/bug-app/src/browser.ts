@@ -1,5 +1,6 @@
 import {
   bootEditorView,
+  type CallToolResult,
   type EditorViewRuntime,
   type OpenSessionMeta,
 } from "@ipab/open-sdk/editor/view";
@@ -14,6 +15,21 @@ import {
 } from "./model.js";
 import type { Bug, BugModel, Media, Section } from "./model.js";
 import "./style.css";
+
+function extractToolData(result: CallToolResult): unknown {
+  if (result.isError) {
+    const textBlock = result.content.find((block) => block.type === "text");
+    throw new Error(textBlock ? textBlock.text : "Operation failed.");
+  }
+  if (result.structuredContent !== undefined) {
+    return result.structuredContent;
+  }
+  const textBlock = result.content.find((block) => block.type === "text");
+  if (textBlock) {
+    return JSON.parse(textBlock.text) as unknown;
+  }
+  return undefined;
+}
 
 async function encodeFileBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -86,7 +102,11 @@ export function mountBug(
           data: z.string(),
           size: z.number().int().positive().max(MEDIA_LIMIT),
         })
-        .parse(await runtime.query("read_media", { path: media.path, offset }));
+        .parse(
+          extractToolData(
+            await runtime.query("read_media", { path: media.path, offset }),
+          ),
+        );
       if (obsolete()) return;
       const bytes = new Uint8Array(decodeBase64(next.data));
       total = next.size;
@@ -295,7 +315,9 @@ export function mountBug(
     if (!form.checkValidity())
       throw new Error("Complete the required fields before applying.");
     const next = collect();
-    await runtime.apply("update_bug", { previous: original, bug: next });
+    extractToolData(
+      await runtime.apply("update_bug", { previous: original, bug: next }),
+    );
     syncFromRuntime();
   }
 
@@ -307,12 +329,14 @@ export function mountBug(
     await applyChanges();
     message(`Uploading ${file.name}...`);
     const data = await encodeFileBase64(file);
-    await runtime.apply("attach_media", {
-      previous: original,
-      section,
-      media: { contentType: file.type, alt: file.name.slice(0, 500) },
-      data,
-    });
+    extractToolData(
+      await runtime.apply("attach_media", {
+        previous: original,
+        section,
+        media: { contentType: file.type, alt: file.name.slice(0, 500) },
+        data,
+      }),
+    );
     syncFromRuntime();
     message("Attachment added to this session. Save to persist it.");
   }

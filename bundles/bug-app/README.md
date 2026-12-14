@@ -126,7 +126,7 @@ identifies the documentation Bundle, **not** the Bug type itself. Occupied Names
 require inspecting the current target and explicit `--expect OLD_TARGET_CID`; do
 not blindly overwrite existing content.
 
-The App exposes an MCP Apps editor (`@ipab/open-sdk@0.1.0-rc.4`) over the
+The App exposes an MCP Apps editor (`@ipab/open-sdk@0.1.0-rc.5`) over the
 zero-port `ipab.mcp` channel, with no application HTTP listener, stdout
 descriptor or generic filesystem/CID proxy. Its offline `resources/mcp` view
 assets are hosted by the Daemon, and its `read_bug`, `read_media`, `update_bug`,

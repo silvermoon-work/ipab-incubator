@@ -87,10 +87,8 @@ function createMockEditorRuntime(
     subscribe: () => () => {},
     subscribeHostContext: () => () => {},
     scheduleModelContext: vi.fn(() => Promise.resolve()),
-    query: vi.fn(() =>
-      Promise.resolve({}),
-    ) as EditorViewRuntime<UmlDocument>["query"],
-    apply: vi.fn(() => Promise.resolve(state)),
+    query: vi.fn(() => Promise.resolve({ content: [] })),
+    apply: vi.fn(() => Promise.resolve({ content: [] })),
     save: vi.fn(() =>
       Promise.resolve({
         status: "unchanged" as const,

@@ -109,8 +109,18 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
     if (!editorRuntime) return;
     setStatusBanner(null);
     try {
-      const next = await editorRuntime.apply(operator, input);
-      setViewState(next);
+      const args =
+        input !== null && typeof input === "object"
+          ? (input as Record<string, unknown>)
+          : {};
+      const result = await editorRuntime.apply(operator, args);
+      if (result.isError) {
+        const textBlock = result.content.find((block) => block.type === "text");
+        throw new Error(
+          textBlock ? textBlock.text : `Operator ${operator} failed.`,
+        );
+      }
+      setViewState(editorRuntime.current);
     } catch (err) {
       setStatusBanner({
         kind: "error",
@@ -827,11 +837,19 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
           {...(effectiveMode === "editor" && editorRuntime
             ? {
                 onImport: async (input) => {
-                  const next = await editorRuntime.apply(
+                  const result = await editorRuntime.apply(
                     "import_mermaid",
                     input,
                   );
-                  setViewState(next);
+                  if (result.isError) {
+                    const textBlock = result.content.find(
+                      (block) => block.type === "text",
+                    );
+                    throw new Error(
+                      textBlock ? textBlock.text : "Mermaid import failed.",
+                    );
+                  }
+                  setViewState(editorRuntime.current);
                 },
               }
             : {})}

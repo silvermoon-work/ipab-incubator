@@ -1,4 +1,4 @@
-import { defineEditor } from "@ipab/open-sdk/editor";
+import { defineEditor, type CallToolResult } from "@ipab/open-sdk/editor";
 import { z } from "zod";
 import { draftCodec } from "./format.js";
 import {
@@ -10,6 +10,16 @@ import {
 import type { Draft } from "./model.js";
 
 export { supportedTypes } from "@ipab/open-sdk/editor";
+
+function jsonToolResult<T extends Record<string, unknown>>(
+  data: T,
+): CallToolResult {
+  const text = JSON.stringify(data);
+  return {
+    content: [{ type: "text", text }],
+    structuredContent: JSON.parse(text) as Record<string, unknown>,
+  };
+}
 
 export const DRAFT_VIEW_URI = "ui://ipab-weekly-draft/editor" as const;
 
@@ -52,18 +62,19 @@ export const draftEditor = defineEditor({
       description: "Read the shared draft and its content hash.",
       input: empty,
       viewUri: DRAFT_VIEW_URI,
-      execute: (model) => ({ draft: model, hash: hashDraft(model) }),
+      execute: (model) =>
+        jsonToolResult({ draft: model, hash: hashDraft(model) }),
     },
     validate_submission: {
       description: "Validate the shared draft for submission readiness.",
       input: empty,
-      execute: (model) => validateSubmission(model),
+      execute: (model) => jsonToolResult(validateSubmission(model)),
     },
     prepare_contribution: {
       description:
         "Prepare WORKING draft fields only. For delivery, save and reopen that exact saved CID first. Does not upload or publish.",
       input: empty,
-      execute: (model) => contribution(model),
+      execute: (model) => jsonToolResult(contribution(model)),
     },
   },
   operators: {
@@ -71,7 +82,7 @@ export const draftEditor = defineEditor({
       description:
         "Replace fields using the hash from read_draft. Attachments are read-only; stale hashes fail.",
       input: updateDraftInputSchema,
-      apply: (prev, input) => applyDraftUpdate(prev, input),
+      apply: (prev, input) => ({ model: applyDraftUpdate(prev, input) }),
     },
   },
   views: [

@@ -135,7 +135,7 @@ function createMockViewerRuntime(doc: UmlDocument) {
     },
   );
   const close = vi.fn(() => Promise.resolve());
-  const query = vi.fn(() => Promise.resolve({}));
+  const query = vi.fn(() => Promise.resolve({ content: [] }));
 
   const runtime: ViewerViewRuntime<UmlDocument> = {
     get current() {
@@ -157,7 +157,7 @@ function createMockViewerRuntime(doc: UmlDocument) {
       };
     },
     scheduleModelContext,
-    query: query as ViewerViewRuntime<UmlDocument>["query"],
+    query,
     close,
   };
 
@@ -214,142 +214,144 @@ function createMockEditorRuntime(
     },
   );
   const close = vi.fn(() => Promise.resolve());
-  const query = vi.fn(() => Promise.resolve({}));
+  const query = vi.fn(() => Promise.resolve({ content: [] }));
 
-  const apply = vi.fn(async (operator: string, input: unknown) => {
-    const inp = input as Record<string, unknown>;
-    let nextModel = state.model;
-    switch (operator) {
-      case "auto_layout_state_view":
-        nextModel = await autoLayoutStateView(
-          nextModel,
-          inp as Parameters<typeof autoLayoutStateView>[1],
-        );
-        break;
-      case "update_state_layout":
-        nextModel = updateStateLayout(
-          nextModel,
-          inp as Parameters<typeof updateStateLayout>[1],
-        );
-        break;
-      case "upsert_state":
-        nextModel = upsertState(
-          nextModel,
-          inp as Parameters<typeof upsertState>[1],
-        );
-        break;
-      case "delete_state":
-        nextModel = deleteState(
-          nextModel,
-          inp as Parameters<typeof deleteState>[1],
-        );
-        break;
-      case "upsert_transition":
-        nextModel = upsertTransition(
-          nextModel,
-          inp as Parameters<typeof upsertTransition>[1],
-        );
-        break;
-      case "delete_transition":
-        nextModel = deleteTransition(
-          nextModel,
-          inp as Parameters<typeof deleteTransition>[1],
-        );
-        break;
-      case "reorder_participants":
-        nextModel = reorderParticipants(
-          nextModel,
-          inp as Parameters<typeof reorderParticipants>[1],
-        );
-        break;
-      case "upsert_participant":
-        nextModel = upsertParticipant(
-          nextModel,
-          inp as Parameters<typeof upsertParticipant>[1],
-        );
-        break;
-      case "delete_participant":
-        nextModel = deleteParticipant(
-          nextModel,
-          inp as Parameters<typeof deleteParticipant>[1],
-        );
-        break;
-      case "reorder_messages":
-        nextModel = reorderMessages(
-          nextModel,
-          inp as Parameters<typeof reorderMessages>[1],
-        );
-        break;
-      case "upsert_message":
-        nextModel = upsertMessage(
-          nextModel,
-          inp as Parameters<typeof upsertMessage>[1],
-        );
-        break;
-      case "delete_message":
-        nextModel = deleteMessage(
-          nextModel,
-          inp as Parameters<typeof deleteMessage>[1],
-        );
-        break;
-      case "upsert_fragment":
-        nextModel = upsertFragment(
-          nextModel,
-          inp as Parameters<typeof upsertFragment>[1],
-        );
-        break;
-      case "delete_fragment":
-        nextModel = deleteFragment(
-          nextModel,
-          inp as Parameters<typeof deleteFragment>[1],
-        );
-        break;
-      case "upsert_state_invariant":
-        nextModel = upsertStateInvariant(
-          nextModel,
-          inp as Parameters<typeof upsertStateInvariant>[1],
-        );
-        break;
-      case "delete_state_invariant":
-        nextModel = deleteStateInvariant(
-          nextModel,
-          inp as Parameters<typeof deleteStateInvariant>[1],
-        );
-        break;
-      case "upsert_note":
-        nextModel = upsertNote(
-          nextModel,
-          inp as Parameters<typeof upsertNote>[1],
-        );
-        break;
-      case "delete_note":
-        nextModel = deleteNote(
-          nextModel,
-          inp as Parameters<typeof deleteNote>[1],
-        );
-        break;
-      case "import_mermaid": {
-        const res = await importMermaidIntoDocument(
-          nextModel,
-          inp as Parameters<typeof importMermaidIntoDocument>[1],
-        );
-        nextModel = res.document;
-        break;
+  const apply = vi.fn(
+    async (operator: string, input: Record<string, unknown>) => {
+      const inp = input;
+      let nextModel = state.model;
+      switch (operator) {
+        case "auto_layout_state_view":
+          nextModel = await autoLayoutStateView(
+            nextModel,
+            inp as Parameters<typeof autoLayoutStateView>[1],
+          );
+          break;
+        case "update_state_layout":
+          nextModel = updateStateLayout(
+            nextModel,
+            inp as Parameters<typeof updateStateLayout>[1],
+          );
+          break;
+        case "upsert_state":
+          nextModel = upsertState(
+            nextModel,
+            inp as Parameters<typeof upsertState>[1],
+          );
+          break;
+        case "delete_state":
+          nextModel = deleteState(
+            nextModel,
+            inp as Parameters<typeof deleteState>[1],
+          );
+          break;
+        case "upsert_transition":
+          nextModel = upsertTransition(
+            nextModel,
+            inp as Parameters<typeof upsertTransition>[1],
+          );
+          break;
+        case "delete_transition":
+          nextModel = deleteTransition(
+            nextModel,
+            inp as Parameters<typeof deleteTransition>[1],
+          );
+          break;
+        case "reorder_participants":
+          nextModel = reorderParticipants(
+            nextModel,
+            inp as Parameters<typeof reorderParticipants>[1],
+          );
+          break;
+        case "upsert_participant":
+          nextModel = upsertParticipant(
+            nextModel,
+            inp as Parameters<typeof upsertParticipant>[1],
+          );
+          break;
+        case "delete_participant":
+          nextModel = deleteParticipant(
+            nextModel,
+            inp as Parameters<typeof deleteParticipant>[1],
+          );
+          break;
+        case "reorder_messages":
+          nextModel = reorderMessages(
+            nextModel,
+            inp as Parameters<typeof reorderMessages>[1],
+          );
+          break;
+        case "upsert_message":
+          nextModel = upsertMessage(
+            nextModel,
+            inp as Parameters<typeof upsertMessage>[1],
+          );
+          break;
+        case "delete_message":
+          nextModel = deleteMessage(
+            nextModel,
+            inp as Parameters<typeof deleteMessage>[1],
+          );
+          break;
+        case "upsert_fragment":
+          nextModel = upsertFragment(
+            nextModel,
+            inp as Parameters<typeof upsertFragment>[1],
+          );
+          break;
+        case "delete_fragment":
+          nextModel = deleteFragment(
+            nextModel,
+            inp as Parameters<typeof deleteFragment>[1],
+          );
+          break;
+        case "upsert_state_invariant":
+          nextModel = upsertStateInvariant(
+            nextModel,
+            inp as Parameters<typeof upsertStateInvariant>[1],
+          );
+          break;
+        case "delete_state_invariant":
+          nextModel = deleteStateInvariant(
+            nextModel,
+            inp as Parameters<typeof deleteStateInvariant>[1],
+          );
+          break;
+        case "upsert_note":
+          nextModel = upsertNote(
+            nextModel,
+            inp as Parameters<typeof upsertNote>[1],
+          );
+          break;
+        case "delete_note":
+          nextModel = deleteNote(
+            nextModel,
+            inp as Parameters<typeof deleteNote>[1],
+          );
+          break;
+        case "import_mermaid": {
+          const res = await importMermaidIntoDocument(
+            nextModel,
+            inp as Parameters<typeof importMermaidIntoDocument>[1],
+          );
+          nextModel = res.document;
+          break;
+        }
+        default:
+          throw new Error(`Unknown operator ${operator}`);
       }
-      default:
-        throw new Error(`Unknown operator ${operator}`);
-    }
-    state = {
-      model: nextModel,
-      meta: {
-        ...state.meta,
-        revision: state.meta.revision + 1,
-        dirty: true,
-      },
-    };
-    for (const l of stateListeners) l(state);
-    return state;
-  });
+      state = {
+        model: nextModel,
+        meta: {
+          ...state.meta,
+          revision: state.meta.revision + 1,
+          dirty: true,
+        },
+      };
+      for (const l of stateListeners) l(state);
+      return { content: [] };
+    },
+  );
 
   const save = vi.fn(() => Promise.resolve(nextSaveResult));
 
@@ -373,7 +375,7 @@ function createMockEditorRuntime(
       };
     },
     scheduleModelContext,
-    query: query as EditorViewRuntime<UmlDocument>["query"],
+    query,
     close,
     apply,
     save,
