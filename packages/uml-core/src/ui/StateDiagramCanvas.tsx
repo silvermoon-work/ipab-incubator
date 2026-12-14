@@ -48,6 +48,7 @@ import { useUmlI18n } from "./i18n.js";
 import {
   AlignLeftIcon,
   AlignTopIcon,
+  AutoLayoutIcon,
   DistributeHIcon,
   PlusIcon,
 } from "./icons.js";
@@ -196,6 +197,7 @@ export interface StateDiagramCanvasProps {
   onSelect: (selection: UmlSelection | null) => void;
   onUpdateNodesLayout?: (nodes: Record<string, StateNodeLayout>) => void;
   onCreateTransition?: (sourceStateId: string, targetStateId: string) => void;
+  onAutoLayout?: () => void;
   onAlignNodes?: (stateIds: string[], mode: StateAlignMode) => void;
   onAddState?: () => void;
 }
@@ -211,6 +213,7 @@ export function StateDiagramCanvas(
     onSelect,
     onUpdateNodesLayout,
     onCreateTransition,
+    onAutoLayout,
     onAlignNodes,
     onAddState,
   } = props;
@@ -391,6 +394,22 @@ export function StateDiagramCanvas(
               >
                 <PlusIcon size={14} />
                 <span>{t("state.addState")}</span>
+              </button>
+            )}
+            {onAddState &&
+              (onAutoLayout ||
+                (onAlignNodes && topLevelStateIds.length >= 2)) && (
+                <span className="uml-toolbar-divider" aria-hidden="true" />
+              )}
+            {onAutoLayout && (
+              <button
+                type="button"
+                className="uml-btn uml-btn--icon uml-btn--sm"
+                aria-label={t("action.autoLayout")}
+                title={t("action.autoLayout")}
+                onClick={onAutoLayout}
+              >
+                <AutoLayoutIcon size={14} />
               </button>
             )}
             {onAlignNodes && topLevelStateIds.length >= 2 && (

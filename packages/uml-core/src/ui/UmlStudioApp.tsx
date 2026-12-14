@@ -26,7 +26,6 @@ import {
   type UmlLocale,
 } from "./i18n.js";
 import {
-  AutoLayoutIcon,
   CloseIcon,
   ExportSvgIcon,
   GlobeIcon,
@@ -344,7 +343,7 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
         data-locale={locale}
       >
         <header className="uml-toolbar">
-          <div className="uml-toolbar-group">
+          <div className="uml-toolbar-group" data-toolbar-section="identity">
             <button
               type="button"
               className={`uml-btn uml-btn--icon${
@@ -362,6 +361,8 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
             >
               <PanelLeftIcon />
             </button>
+
+            <span className="uml-toolbar-divider" aria-hidden="true" />
 
             <div className="uml-brand">
               <span>{t("brand.title")}</span>
@@ -417,33 +418,20 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
             ))}
           </nav>
 
-          <div className="uml-toolbar-group">
-            {effectiveMode === "editor" && activeView?.kind === "state" && (
+          <div className="uml-toolbar-group" data-toolbar-section="actions">
+            {effectiveMode === "editor" && (
               <button
                 type="button"
                 className="uml-btn uml-btn--icon"
-                aria-label={t("action.autoLayout")}
-                title={t("action.autoLayout")}
+                aria-label={t("action.importMermaid")}
+                title={t("action.importMermaid")}
                 onClick={() => {
-                  void applyOperator("auto_layout_state_view", {
-                    viewId: activeView.id,
-                    direction: activeView.layout.direction,
-                  });
+                  setMermaidDialogTab("import");
                 }}
               >
-                <AutoLayoutIcon />
+                <MermaidImportIcon />
               </button>
             )}
-            <button
-              type="button"
-              className="uml-btn uml-btn--icon"
-              aria-label={t("action.exportSvg")}
-              title={t("action.exportSvg")}
-              disabled={!resolvedViewId}
-              onClick={handleExportSvg}
-            >
-              <ExportSvgIcon />
-            </button>
             <button
               type="button"
               className="uml-btn uml-btn--icon"
@@ -456,32 +444,19 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
             >
               <MermaidExportIcon />
             </button>
-            {effectiveMode === "editor" && (
-              <>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon"
-                  aria-label={t("action.importMermaid")}
-                  title={t("action.importMermaid")}
-                  onClick={() => {
-                    setMermaidDialogTab("import");
-                  }}
-                >
-                  <MermaidImportIcon />
-                </button>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--primary"
-                  disabled={saving}
-                  onClick={() => {
-                    void handleSave();
-                  }}
-                >
-                  <SaveIcon size={14} />
-                  <span>{saving ? t("action.saving") : t("action.save")}</span>
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              className="uml-btn uml-btn--icon"
+              aria-label={t("action.exportSvg")}
+              title={t("action.exportSvg")}
+              disabled={!resolvedViewId}
+              onClick={handleExportSvg}
+            >
+              <ExportSvgIcon />
+            </button>
+
+            <span className="uml-toolbar-divider" aria-hidden="true" />
+
             <button
               type="button"
               className="uml-btn uml-btn--locale"
@@ -494,6 +469,39 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
               <GlobeIcon size={14} />
               <span>{t("action.localeBadge")}</span>
             </button>
+            <button
+              type="button"
+              className={`uml-btn uml-btn--icon${
+                !rightCollapsed ? " uml-btn--active" : ""
+              }`}
+              aria-expanded={!rightCollapsed}
+              aria-controls="uml-inspector-pane"
+              aria-label={
+                rightCollapsed ? t("pane.showRight") : t("pane.hideRight")
+              }
+              title={rightCollapsed ? t("pane.showRight") : t("pane.hideRight")}
+              onClick={() => {
+                setRightCollapsed((v) => !v);
+              }}
+            >
+              <PanelRightIcon />
+            </button>
+
+            <span className="uml-toolbar-divider" aria-hidden="true" />
+
+            {effectiveMode === "editor" && (
+              <button
+                type="button"
+                className="uml-btn uml-btn--primary"
+                disabled={saving}
+                onClick={() => {
+                  void handleSave();
+                }}
+              >
+                <SaveIcon size={14} />
+                <span>{saving ? t("action.saving") : t("action.save")}</span>
+              </button>
+            )}
             <button
               type="button"
               className="uml-btn uml-btn--icon"
@@ -516,23 +524,6 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
               }}
             >
               <CloseIcon />
-            </button>
-            <button
-              type="button"
-              className={`uml-btn uml-btn--icon${
-                !rightCollapsed ? " uml-btn--active" : ""
-              }`}
-              aria-expanded={!rightCollapsed}
-              aria-controls="uml-inspector-pane"
-              aria-label={
-                rightCollapsed ? t("pane.showRight") : t("pane.hideRight")
-              }
-              title={rightCollapsed ? t("pane.showRight") : t("pane.hideRight")}
-              onClick={() => {
-                setRightCollapsed((v) => !v);
-              }}
-            >
-              <PanelRightIcon />
             </button>
           </div>
         </header>
@@ -619,6 +610,21 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
             data-collapsed={leftCollapsed ? "true" : "false"}
             aria-hidden={leftCollapsed || undefined}
           >
+            <div className="uml-sidebar-header">
+              <strong>{t("nav.explorer")}</strong>
+              <button
+                type="button"
+                className="uml-btn uml-btn--icon uml-btn--sm"
+                aria-label={t("pane.hideLeft")}
+                title={t("pane.hideLeft")}
+                onClick={() => {
+                  setLeftCollapsed(true);
+                }}
+              >
+                <PanelLeftIcon size={14} />
+              </button>
+            </div>
+
             <details open className="uml-collapsible">
               <summary className="uml-collapsible-summary">
                 {t("nav.viewsCount", { count: doc.views.length })}
@@ -979,6 +985,12 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
                           dst,
                         );
                       },
+                      onAutoLayout: () => {
+                        void applyOperator("auto_layout_state_view", {
+                          viewId: activeView.id,
+                          direction: activeView.layout.direction,
+                        });
+                      },
                       onAlignNodes: (
                         stateIds: string[],
                         alignMode: StateAlignMode,
@@ -1029,6 +1041,9 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
           <InspectorPanel
             id="uml-inspector-pane"
             collapsed={rightCollapsed}
+            onCollapse={() => {
+              setRightCollapsed(true);
+            }}
             mode={effectiveMode}
             document={doc}
             activeViewId={resolvedViewId}

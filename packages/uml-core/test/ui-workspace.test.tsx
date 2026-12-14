@@ -1748,6 +1748,77 @@ describe(
       expect(body.getAttribute("data-right-collapsed")).toBe("false");
       expect(sidebar.getAttribute("aria-hidden")).toBeNull();
       expect(inspector.getAttribute("aria-hidden")).toBeNull();
+
+      // In-pane Explorer / Inspector header collapse buttons also work immediately
+      const sidebarHeader = sidebar.querySelector(".uml-sidebar-header")!;
+      expect(sidebarHeader.textContent).toContain("Explorer");
+      const sidebarCollapseBtn = sidebarHeader.querySelector<HTMLButtonElement>(
+        'button[aria-label="Hide outline"]',
+      )!;
+      act(() => {
+        sidebarCollapseBtn.click();
+      });
+      expect(body.getAttribute("data-left-collapsed")).toBe("true");
+      expect(sidebar.getAttribute("data-collapsed")).toBe("true");
+
+      const inspectorCollapseBtn = inspector.querySelector<HTMLButtonElement>(
+        '.uml-inspector-header button[aria-label="Hide inspector"]',
+      )!;
+      act(() => {
+        inspectorCollapseBtn.click();
+      });
+      expect(body.getAttribute("data-right-collapsed")).toBe("true");
+      expect(inspector.getAttribute("data-collapsed")).toBe("true");
+    });
+
+    it("organizes toolbar actions by logical groups with dividers and places Auto-layout in State subbar", () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      // Auto-layout lives inside StateDiagramCanvas subbar, not in top toolbar
+      const topToolbar = container.querySelector<HTMLElement>(".uml-toolbar")!;
+      expect(
+        topToolbar.querySelector('button[aria-label="Auto-layout"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector(
+          '.uml-canvas-subbar button[aria-label="Auto-layout"]',
+        ),
+      ).not.toBeNull();
+
+      // Right toolbar section follows: Interop | UI Controls | Session Actions
+      const actionsGroup = topToolbar.querySelector<HTMLElement>(
+        '[data-toolbar-section="actions"]',
+      )!;
+      const children = [...actionsGroup.children].map((el) =>
+        el.classList.contains("uml-toolbar-divider")
+          ? "|"
+          : el.getAttribute("aria-label") || el.textContent.trim(),
+      );
+      expect(children).toEqual([
+        "Import Mermaid",
+        "Export Mermaid",
+        "Export SVG",
+        "|",
+        "Switch to 中文",
+        "Hide inspector",
+        "|",
+        "Save",
+        "Close",
+      ]);
+
+      // Left toolbar section has PanelLeft toggle followed by divider
+      const identityGroup = topToolbar.querySelector<HTMLElement>(
+        '[data-toolbar-section="identity"]',
+      )!;
+      expect(identityGroup.children[0]?.getAttribute("aria-controls")).toBe(
+        "uml-sidebar-pane",
+      );
+      expect(
+        identityGroup.children[1]?.classList.contains("uml-toolbar-divider"),
+      ).toBe(true);
     });
 
     it("resolves locale from hostContext/navigator and switches consistently between en and zh-CN", () => {

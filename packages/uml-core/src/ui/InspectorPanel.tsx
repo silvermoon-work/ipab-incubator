@@ -12,11 +12,12 @@ import {
   type UmlStateKind,
 } from "../schema.js";
 import { useUmlI18n } from "./i18n.js";
-import { CheckIcon, JumpLinkIcon, TrashIcon } from "./icons.js";
+import { CheckIcon, JumpLinkIcon, PanelRightIcon, TrashIcon } from "./icons.js";
 
 export interface InspectorPanelProps {
   id?: string;
   collapsed?: boolean;
+  onCollapse?: () => void;
   mode: "viewer" | "editor";
   document: UmlDocument;
   activeViewId: string;
@@ -30,6 +31,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
   const {
     id,
     collapsed = false,
+    onCollapse,
     mode,
     document,
     activeViewId,
@@ -357,11 +359,24 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
     >
       <div className="uml-inspector-header">
         <strong>{t("inspector.title")}</strong>
-        {selection && (
-          <span className="uml-badge uml-badge--mono">
-            {selection.elementKind}
-          </span>
-        )}
+        <div className="uml-pane-header-actions">
+          {selection && (
+            <span className="uml-badge uml-badge--mono">
+              {selection.elementKind}
+            </span>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              className="uml-btn uml-btn--icon uml-btn--sm"
+              aria-label={t("pane.hideRight")}
+              title={t("pane.hideRight")}
+              onClick={onCollapse}
+            >
+              <PanelRightIcon size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {!selection ? (

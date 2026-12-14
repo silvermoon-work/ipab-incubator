@@ -131,6 +131,7 @@ describe(
       const onSelect = vi.fn();
       const onUpdateNodesLayout = vi.fn();
       const onCreateTransition = vi.fn();
+      const onAutoLayout = vi.fn();
       const onAlignNodes = vi.fn();
       const onAddState = vi.fn();
 
@@ -148,6 +149,7 @@ describe(
             onSelect={onSelect}
             onUpdateNodesLayout={onUpdateNodesLayout}
             onCreateTransition={onCreateTransition}
+            onAutoLayout={onAutoLayout}
             onAlignNodes={onAlignNodes}
             onAddState={onAddState}
           />,
@@ -313,7 +315,7 @@ describe(
       });
       expect(capturedFlowProps.onNodesChange).toBeUndefined();
 
-      // Re-render editor mode to test alignment buttons
+      // Re-render editor mode to test auto-layout and alignment buttons
       act(() => {
         root!.render(
           <StateDiagramCanvas
@@ -324,13 +326,17 @@ describe(
             onSelect={onSelect}
             onUpdateNodesLayout={onUpdateNodesLayout}
             onCreateTransition={onCreateTransition}
+            onAutoLayout={onAutoLayout}
             onAlignNodes={onAlignNodes}
             onAddState={onAddState}
           />,
         );
       });
 
-      // Click Align Top and Distribute H icon buttons
+      // Click Auto-layout, Align Top, and Distribute H icon buttons
+      const autoLayoutBtn = container.querySelector<HTMLButtonElement>(
+        '.uml-canvas-subbar button[aria-label="Auto-layout"]',
+      )!;
       const alignTop = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Align top"]',
       )!;
@@ -338,9 +344,11 @@ describe(
         'button[aria-label="Distribute horizontally"]',
       )!;
       act(() => {
+        autoLayoutBtn.click();
         alignTop.click();
         distH.click();
       });
+      expect(onAutoLayout).toHaveBeenCalledOnce();
       expect(onAlignNodes).toHaveBeenCalledWith(expect.any(Array), "top");
       expect(onAlignNodes).toHaveBeenCalledWith(
         expect.any(Array),
