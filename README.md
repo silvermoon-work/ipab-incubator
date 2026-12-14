@@ -16,6 +16,8 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
 - [UML Editor](bundles/uml-editor/README.md) (`@ipab/uml-editor`)
+- [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)
+- [Open Note](bundles/open-note/README.md) (`@ipab/open-note`)
 
 ## Design Proposals
 
