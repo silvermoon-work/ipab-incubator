@@ -1,4 +1,4 @@
-import { defineEditor, type CallToolResult } from "@ipab/open-sdk/editor";
+import { defineEditor } from "@ipab/open-sdk/editor";
 import { z } from "zod";
 import { draftCodec } from "./format.js";
 import {
@@ -10,16 +10,6 @@ import {
 import type { Draft } from "./model.js";
 
 export { supportedTypes } from "@ipab/open-sdk/editor";
-
-function jsonToolResult<T extends Record<string, unknown>>(
-  data: T,
-): CallToolResult {
-  const text = JSON.stringify(data);
-  return {
-    content: [{ type: "text", text }],
-    structuredContent: JSON.parse(text) as Record<string, unknown>,
-  };
-}
 
 export const DRAFT_VIEW_URI = "ui://ipab-weekly-draft/editor" as const;
 

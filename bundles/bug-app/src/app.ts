@@ -3,7 +3,6 @@ import {
   defineEditor,
   readOpenFile,
   type BundleCodec,
-  type CallToolResult,
 } from "@ipab/open-sdk/editor";
 import { z } from "zod";
 import type from "../schemas/bug.json" with { type: "json" };
@@ -158,16 +157,6 @@ export function applyAttachMedia(
   const nextBug = parseBug(clonedBug);
   const nextMedia = { ...prev.media, [path]: input.data };
   return bugModel.parse({ bug: nextBug, media: nextMedia });
-}
-
-function jsonToolResult<T extends Record<string, unknown>>(
-  data: T,
-): CallToolResult {
-  const text = JSON.stringify(data);
-  return {
-    content: [{ type: "text", text }],
-    structuredContent: JSON.parse(text) as Record<string, unknown>,
-  };
 }
 
 export const bugEditor = defineEditor({
