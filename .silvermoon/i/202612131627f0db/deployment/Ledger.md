@@ -2,36 +2,33 @@
 
 ## 部署内容（部署了哪些东西）
 
-- **代码快照**：commit `449f3ed`（实现提交
-  `b172bbd`、`a4fdabf`、`5d199b4`、`98c96b8`、`1661175`）
+- **代码快照**：commit
+  `47f6107`（包含初版实现与验收反馈 UI 布局优化：移除画布上方
+  bubble 列表、左侧栏可折叠 `Outline` 树、100% 满屏视口高度）
 - **目标环境**：本机 `local`
   Swarm（`https://example.invalid/v1/0000000000000000/0000000000000000`），IPAB
-  CLI & Daemon `@ipab/cli@0.1.0-rc.22`（端口 `51560`，PID
-  `56244`；此前旧 Daemon 启动于 `rc.22` 修复之前导致 `resources/mcp/`
-  静态路由 404，已完成优雅重启至 `0.1.0-rc.22`）。
+  CLI & Daemon `@ipab/cli@0.1.0-rc.22`。
 - **精确 Bundle Type Schema CID（`uml-studio.json`）**：
   - `bafyreichn6orkodoxroxi5hirk66af4y3hpbbrt3jrpe4nuky7kijmbfbm`
-- **已注入 `local` Swarm 的 App Bundles 与多图示例内容 Bundles**：
+- **已注入 `local` Swarm 的最新 App Bundles 与多图示例内容 Bundles**：
 
 | Swarm 路径                                | 类型                   | Artifact CID                                                                                        | Content CID                                                            | 说明                                                                                                                                                                                                            |
 | ----------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ipab://local/apps/uml-viewer`            | App Bundle（Viewer）   | `bafybeiat66e3uoqkzaudjajkhoqpxjbxs5i52a4b75ergql7vilh4jzzj4`                                       | `bafybeiawxnqtenluwltm6curkgk3np6ox46cjlrt3eaqv5exyydloaaweu`          | 严格只读 UML Viewer（`@ipab/open-sdk/viewer`，多文件 `resources/mcp/` 资产 CID：`bafybeiadcnswko5zwtz5c3wksouamsrn3wrzwomp33bonol7p2ra665ura`）                                                                 |
-| `ipab://local/apps/uml-editor`            | App Bundle（Editor）   | `bafybeihdqexexqdl7fe3sd4ndaljrrcwg7azsdlkakwlvuaqaemmqg7pw4`                                       | `bafybeihvzhismnobwzcj4cvvj567giy3u6ngliknk726xyktrmp5vyb6fi`          | 可写 UML Editor（`@ipab/open-sdk/editor`，多文件 `resources/mcp/` 资产 CID：`bafybeichbv5fzi7lo3nrprf2zuc4nzsibmrkcaezxag7ynmoiik4gwntii`）                                                                     |
+| `ipab://local/apps/uml-viewer`            | App Bundle（Viewer）   | `bafybeibqabqgqospj5wh6je45enxf4zrkkfl2i7ydtazugnguu4x4ctp6q`                                       | `bafybeige4je4byf6txrfluycktwqf3iuziobuyoj6wiefjyhnory4gpz7e`          | 严格只读 UML Viewer（`@ipab/open-sdk/viewer`，多文件 `resources/mcp/` 资产 CID：`bafybeifj37cplmwtmcrwdtgxwaykj2n3x3q55ivzeob2u57trynvunkbyq`）                                                                 |
+| `ipab://local/apps/uml-editor`            | App Bundle（Editor）   | `bafybeian4bi3rlahob7hnbysqezowc6eudurkhttyr446lhoc4golswndm`                                       | `bafybeiexxm3vpyzpv3geadu37qtvjlqv7sckeus2s5tjucuocentsogb7e`          | 可写 UML Editor（`@ipab/open-sdk/editor`，多文件 `resources/mcp/` 资产 CID：`bafybeicy56m43uvbqogf4e5rxb3p62ur65cfdmml73palj2qm5bcwdyiiu`）                                                                     |
 | `ipab://local/diagrams/order-checkout`    | Content Bundle（多图） | `bafybeihk4huvwtzxzrwvbezhks5yp6vjgodymv2gcxaf7wmeyjeucaquiu`                                       | `bafybeiads3hsl6uadg4ghmqsk2ezxq2ouvedkn5okhmqcdsyxn3hchu34m`          | **订单结账系统（Order Checkout System）**：同一 Logic Backbone 下包含「Order Lifecycle」状态图（含复合状态/分支/自环）与「Checkout & Payment Flow」时序图（含激活条/`alt`/`opt` 片段/状态不变式/跨图链接）      |
 | `ipab://local/diagrams/ipab-open-session` | Content Bundle（多图） | 初始 `bafybeicd2yk7s7kf4yxxndvkux2tvtrh6knuukzob32eo3ytvazw5nayge`，已通过实时 `save` 原子 CAS 更新 | `bafybeigp3radrzoz6zxkvswtsmt5xrv7kcym3ahoosvzj67kunclfzqwsq`（rev 1） | **IPAB Open Session Collaboration**：在实时 `uml-editor` 会话中经 MCP `auto_layout_state_view`（`elkjs`）自动排版并原子 CAS `save` 写回的双图模型（Open Session 生命周期状态图 + Human & Agent 协同编辑时序图） |
 
 - **Schema → App 默认绑定（`local` Swarm）**：
   - Schema `bafyreichn6orkodoxroxi5hirk66af4y3hpbbrt3jrpe4nuky7kijmbfbm` →
-    `bafybeihvzhismnobwzcj4cvvj567giy3u6ngliknk726xyktrmp5vyb6fi`（`uml-editor`，默认
+    `bafybeiexxm3vpyzpv3geadu37qtvjlqv7sckeus2s5tjucuocentsogb7e`（最新
+    `uml-editor`，默认
     `ipab open` 启动编辑器；加
-    `--app bafybeiawxnqtenluwltm6curkgk3np6ox46cjlrt3eaqv5exyydloaaweu`
-    启动只读查看器）。
-- **已预拉起的活跃会话（端口 `51560`）**：
-  - `s28`：`uml-viewer` 打开 `ipab://local/diagrams/order-checkout`
-  - `s29`：`uml-editor` 打开 `ipab://local/diagrams/order-checkout`
-  - `s30`：`uml-editor` 打开
-    `ipab://local/diagrams/ipab-open-session`（加载最新 CAS 保存版本
-    `bafybeigp3radrzoz6zxkvswtsmt5xrv7kcym3ahoosvzj67kunclfzqwsq`）
+    `--app bafybeige4je4byf6txrfluycktwqf3iuziobuyoj6wiefjyhnory4gpz7e`
+    启动最新只读 `uml-viewer`）。
+- **已通过 MCP App 拉起的最新活跃会话**：
+  - `s36`：`uml-editor` 打开 `ipab://local/diagrams/order-checkout`
+  - `s37`：`uml-viewer` 打开 `ipab://local/diagrams/order-checkout`
 
 ## Agent 自测记录（验了哪些东西）
 

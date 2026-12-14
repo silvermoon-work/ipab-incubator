@@ -52,6 +52,12 @@
      Transition / Message 时丢弃 `description` 的问题；
    - 修复 0 视图文档下点击「Import Mermaid」无响应与 `MermaidDialog`
      报错的问题。
+5. **验收反馈 UI 布局优化**（commit `47f6107`）：
+   - 移除状态图画布上方拥挤的 bubble 元素条，将当前视图元素大纲（States/Transitions
+     与 Participants/Messages/Fragments/Invariants）收进左侧栏可折叠 `Outline`
+     树（`Views` 与 `Outline` 默认展开，`Entities`/`Events` 可折叠）；
+   - 修复 `html`/`body`/`#app` 与 `.uml-studio`
+     视口高度链，使画布 100% 占满视口高度、消除下方留空。
 
 ## 测试用例变更记录
 
@@ -79,19 +85,19 @@
   - `bundles/bug-app/test/web.test.ts`（对应已移除的旧 `rc.3`
     `src/web.ts`，等效能力已覆盖于 `app.test.ts` / `browser.test.ts`）— commit
     `b172bbd`
-- **提交 commit**：`b172bbd`、`a4fdabf`、`5d199b4`、`98c96b8`
+- **提交 commit**：`b172bbd`、`a4fdabf`、`5d199b4`、`98c96b8`、`47f6107`
 
 ## 验证记录（验了哪些东西）
 
-在包含全部实现与修复 commit（`98c96b8`）的快照上实际执行全仓门禁，均退出码 `0`
-通过（覆盖 `TC-001`–`TC-018`）：
+在包含全部实现与 UI 布局优化 commit（`47f6107`）的快照上实际执行全仓门禁，均退出码
+`0` 通过（覆盖 `TC-001`–`TC-018`）：
 
 - `pnpm check`（`format-check`、`build` 8/8、`typecheck`
   9/9、`eslint --max-warnings=0`、`test-ci`）：**PASS**（0 errors, 0 warnings）
 - `pnpm test-coverage`（含全部 `unit`、`mock` 与真实 CAR / IPAB `release-e2e`
   集成测试，15/15 Turbo tasks）：**PASS**，全部 8 个工作区包四项覆盖率均 ≥ 90%：
-  - `@ipab/uml-core`（38 tests）：Stmts `98.29%` | Branches `90.33%` | Funcs
-    `98.30%` | Lines `99.17%`
+  - `@ipab/uml-core`（39 tests）：Stmts `98.30%` | Branches `90.50%` | Funcs
+    `98.34%` | Lines `99.18%`
   - `@ipab/uml-viewer`（11 tests）：Stmts `100%` | Branches `95.65%` | Funcs
     `100%` | Lines `100%`
   - `@ipab/uml-editor`（12 tests）：Stmts `100%` | Branches `97.95%` | Funcs
