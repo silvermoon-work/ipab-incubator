@@ -723,7 +723,18 @@ describe(
       );
       const directPayload =
         directMsgCtx.structuredContent as unknown as SelectionModelContextPayload;
+      expect(directMsgCtx.content?.[0]?.text).toMatch(
+        /^Message: Payment Approved \(msg-payment-approved\)/,
+      );
       expect(directPayload.selection?.elementId).toBe("msg-payment-approved");
+      const emptySelCtx = buildSelectionModelContext(
+        doc,
+        "view-order-state",
+        null,
+      );
+      expect(emptySelCtx.content?.[0]?.text).toMatch(
+        /^View: Order Lifecycle \(state\)/,
+      );
       expect(
         directPayload.crossViewLinks.some(
           (l) =>

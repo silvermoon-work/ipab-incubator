@@ -278,6 +278,16 @@ export function findCrossViewLinks(
   return links;
 }
 
+const SELECTION_KIND_LABELS: Readonly<Record<UmlElementKind, string>> = {
+  state: "State",
+  transition: "Transition",
+  participant: "Participant",
+  message: "Message",
+  fragment: "Fragment",
+  stateInvariant: "Invariant",
+  note: "Note",
+};
+
 /**
  * Builds the standardized MCP Apps `scheduleModelContext` payload mapping the
  * current UI view and selection to the shared Logic Backbone and cross-view links.
@@ -504,8 +514,8 @@ export function buildSelectionModelContext(
           .join("; ")}.`
       : "";
   const text = resolvedSelection
-    ? `UML "${doc.title}" | View "${activeView.title}" (${activeView.kind}) | Selected ${resolvedSelection.elementKind} "${resolvedSelection.label}" (${resolvedSelection.elementId}).${linkLine}`
-    : `UML "${doc.title}" | View "${activeView.title}" (${activeView.kind}) | No element selected.`;
+    ? `${SELECTION_KIND_LABELS[resolvedSelection.elementKind]}: ${resolvedSelection.label} (${resolvedSelection.elementId}) | View "${activeView.title}" (${activeView.kind}) | UML "${doc.title}".${linkLine}`
+    : `View: ${activeView.title} (${activeView.kind}) | UML "${doc.title}" | No element selected.`;
 
   return {
     content: [{ type: "text", text }],
