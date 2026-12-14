@@ -313,7 +313,7 @@ describe(
           bundleCid: fx.inputCid,
         });
 
-        // Exercise all 8 read-only queries on editor
+        // Exercise all 9 read-only queries on editor
         for (const [name, args] of [
           ["get_document_summary", {}],
           ["get_backbone", {}],
@@ -336,6 +336,17 @@ describe(
             },
           ],
           ["export_mermaid", { viewId: "view-order-state" }],
+          ["render_view_snapshot", { viewId: "view-order-state" }],
+          [
+            "render_view_snapshot",
+            {
+              viewId: "view-checkout-seq",
+              elementIds: ["msg-authorize-payment"],
+              padding: 16,
+              scale: 1,
+              maxWidth: 800,
+            },
+          ],
         ] as const) {
           const res = await fx.client.callTool({
             name,

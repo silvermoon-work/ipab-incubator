@@ -83,10 +83,10 @@ const SHARED_SVG_DEFS = `<defs>
 </defs>`;
 
 const SHARED_SVG_STYLE = `<style>
-  .uml-canvas { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .uml-canvas { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, "DejaVu Sans", sans-serif; }
   .uml-title { font-size: 13px; font-weight: 600; fill: #0f172a; }
   .uml-sub { font-size: 11px; fill: #475569; }
-  .uml-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; fill: #334155; }
+  .uml-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace; font-size: 11px; fill: #334155; }
   .uml-label-bg { fill: #ffffff; stroke: #cbd5e1; stroke-width: 1; rx: 4; }
   .uml-state-box { fill: #ffffff; stroke: #334155; stroke-width: 1.5; }
   .uml-composite-box { fill: #f8fafc; stroke: #64748b; stroke-width: 1.5; stroke-dasharray: 6 3; }

@@ -33,6 +33,9 @@ catalogs:
     '@modelcontextprotocol/sdk':
       specifier: 1.32.2
       version: 1.32.2
+    '@resvg/resvg-wasm':
+      specifier: 2.6.2
+      version: 2.6.2
     '@types/jsdom':
       specifier: 21.1.7
       version: 21.1.7
@@ -51,6 +54,9 @@ catalogs:
     '@xyflow/react':
       specifier: 13.1.0
       version: 13.1.0
+    dejavu-fonts-ttf:
+      specifier: 2.37.3
+      version: 2.37.3
     elkjs:
       specifier: 0.12.2
       version: 0.12.2
@@ -516,9 +522,15 @@ importers:
       '@ipab/open-sdk':
         specifier: 'catalog:'
         version: 0.1.0-rc.5(supports-color@10.2.2)
+      '@resvg/resvg-wasm':
+        specifier: 'catalog:'
+        version: 2.6.2
       '@xyflow/react':
         specifier: 'catalog:'
         version: 13.1.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      dejavu-fonts-ttf:
+        specifier: 'catalog:'
+        version: 2.37.3
       elkjs:
         specifier: 'catalog:'
         version: 0.12.2
@@ -1076,6 +1088,10 @@ packages:
   '@peculiar/utils@4.1.1':
     resolution: {integrity: sha512-Iw+pcp/fKEmKFhM3GCBXWBnfI/KvgZiAnquogvkQf+ExvrVSaj6H0Exa3nU0LgyNRpgnOFyFFpm4T2jAcvbJ0Q==}
     engines: {node: ^20.19.0 || >=22.12.0}
+
+  '@resvg/resvg-wasm@2.6.2':
+    resolution: {integrity: sha512-FqALmHI8D4o6lk/LRWDnhw95z5eO+eAa6ORjVg09YRR7BkcM6oPHU9uyC0gtQG5vpFLvgpeU4+zEAz2H8APHNw==}
+    engines: {node: '>= 10'}
 
   '@rolldown/binding-android-arm-eabi@1.2.19':
     resolution: {integrity: sha512-e+Ebe0WT+9tbXmNKPIiC8YrWAHYwug3m6i4p3rZGGulfZri1jtI4HslT+OZnFf/OIHowWF71DTlHwXBP2SiA7A==}
@@ -1677,6 +1693,9 @@ packages:
 
   deep-is@0.1.4:
     resolution: {integrity: sha512-oIPzksmTg4/MriiaYGO+okXDT7ztn/w3Eptv/+gSIdMdKsJo0u4CfYNFJPy+4SKMuCqGw2wxnA+URMg3t8a/bQ==}
+
+  dejavu-fonts-ttf@2.37.3:
+    resolution: {integrity: sha512-f1hd7jJbeQa1VWcw+K2KrTXS50zTMaHpVC4XIKJpNcDeYR5ajMtj/iLlQDYNvLOKamUB3ARVVCf79lNwNVztSQ==}
 
   delay@7.0.0:
     resolution: {integrity: sha512-C3vaGs818qzZjCvVJ98GQUMVyWeg7dr5w2Nwwb2t5K8G98jOyyVO2ti2bKYk5yoYElqH3F2yA53ykuEnwD6MCg==}
@@ -4085,6 +4104,8 @@ snapshots:
 
   '@peculiar/utils@4.1.1': {}
 
+  '@resvg/resvg-wasm@2.6.2': {}
+
   '@rolldown/binding-android-arm-eabi@1.2.19':
     optional: true
 
@@ -4682,6 +4703,8 @@ snapshots:
       character-entities: 2.0.2
 
   deep-is@0.1.4: {}
+
+  dejavu-fonts-ttf@2.37.3: {}
 
   delay@7.0.0:
     dependencies:

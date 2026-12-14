@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { prepareApp } from "@ipab/cli/devtools";
 import { build as buildEsbuild } from "esbuild";
 import { build as buildVite } from "vite";
@@ -17,6 +18,35 @@ const elkNoIndirectRequirePlugin = {
           '"function"==typeof require&&require',
           "false",
         ),
+        loader: "js",
+      };
+    });
+  },
+};
+
+const embedResvgAssetsPlugin = {
+  name: "embed-resvg-assets",
+  setup(build) {
+    build.onLoad({ filter: /png-assets\.[jt]s$/ }, async (args) => {
+      const coreRequire = createRequire(args.path);
+      const compress = async (specifier) =>
+        brotliCompressSync(await readFile(coreRequire.resolve(specifier)), {
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 9 },
+        }).toString("base64");
+      const [wasmB64, regularB64, boldB64, monoB64] = await Promise.all([
+        compress("@resvg/resvg-wasm/index_bg.wasm"),
+        compress("dejavu-fonts-ttf/ttf/DejaVuSans.ttf"),
+        compress("dejavu-fonts-ttf/ttf/DejaVuSans-Bold.ttf"),
+        compress("dejavu-fonts-ttf/ttf/DejaVuSansMono.ttf"),
+      ]);
+      return {
+        contents: [
+          'import { brotliDecompressSync } from "node:zlib";',
+          `const wasmB64 = ${JSON.stringify(wasmB64)};`,
+          `const fontB64s = ${JSON.stringify([regularB64, boldB64, monoB64])};`,
+          'export async function loadResvgWasmBytes() { return brotliDecompressSync(Buffer.from(wasmB64, "base64")); }',
+          'export async function loadResvgFontBuffers() { return fontB64s.map((b64) => brotliDecompressSync(Buffer.from(b64, "base64"))); }',
+        ].join("\n"),
         loader: "js",
       };
     });
@@ -63,7 +93,7 @@ export async function prebuild() {
     target: "node22.20",
     bundle: true,
     minify: true,
-    plugins: [elkNoIndirectRequirePlugin],
+    plugins: [elkNoIndirectRequirePlugin, embedResvgAssetsPlugin],
   });
 
   await buildVite({

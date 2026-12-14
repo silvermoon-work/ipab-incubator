@@ -27,6 +27,9 @@ All queries are registered with `readOnlyHint: true`:
 - `validate_document`
 - `export_svg`
 - `export_mermaid`
+- `render_view_snapshot` (renders a full view or cropped `elementIds` subgraph
+  to an inline `image/png` snapshot with geometry metadata for visual
+  inspection)
 
 Built-in Viewer tools: `session_state` (returns `ViewerSessionMeta`) and `close`
 (submits the original immutable input Bundle CID).

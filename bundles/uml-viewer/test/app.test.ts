@@ -148,6 +148,35 @@ describe("UML Viewer CAR & Daemon E2E", { tags: ["release-e2e"] }, () => {
       });
       expect(mermaid.isError, JSON.stringify(mermaid)).not.toBe(true);
 
+      // Verify standalone bundled app.cjs renders real offline PNG without node_modules
+      const snapshot = await work.client.callTool({
+        name: "session_call",
+        arguments: {
+          sessionId,
+          tool: "render_view_snapshot",
+          arguments: { viewId: "view-order-state", scale: 1 },
+        },
+      });
+      expect(snapshot.isError, JSON.stringify(snapshot)).not.toBe(true);
+      expect(snapshot.structuredContent).toMatchObject({
+        viewId: "view-order-state",
+        viewKind: "state",
+      });
+      const snapshotContent = snapshot.content as Array<{
+        type: string;
+        mimeType?: string;
+        data?: string;
+      }>;
+      const snapshotImg = snapshotContent.find((c) => c.type === "image");
+      expect(snapshotImg?.mimeType).toBe("image/png");
+      expect(
+        Buffer.from(snapshotImg?.data ?? "", "base64")
+          .subarray(0, 8)
+          .equals(
+            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+          ),
+      ).toBe(true);
+
       // Confirm write tools do not exist on viewer
       const saveAttempt = await work.client.callTool({
         name: "session_ui_call",

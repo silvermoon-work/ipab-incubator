@@ -27,6 +27,9 @@ content Bundle.
 - `validate_document`
 - `export_svg`
 - `export_mermaid`
+- `render_view_snapshot` (renders a full view or cropped `elementIds` subgraph
+  to an inline `image/png` snapshot with geometry metadata for visual
+  inspection)
 
 ## Registered Write Operators (Writable Sessions Only)
 

@@ -13,6 +13,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./render": {
+      "types": "./dist/export/png.d.ts",
+      "import": "./dist/export/png.js"
+    },
     "./ui": {
       "types": "./dist/ui/index.d.ts",
       "import": "./dist/ui/index.js"
@@ -29,7 +33,9 @@
   },
   "dependencies": {
     "@ipab/open-sdk": "catalog:",
+    "@resvg/resvg-wasm": "catalog:",
     "@xyflow/react": "catalog:",
+    "dejavu-fonts-ttf": "catalog:",
     "elkjs": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

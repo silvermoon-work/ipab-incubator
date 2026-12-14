@@ -68,6 +68,7 @@ import {
   type UmlTransition,
   type UmlView,
 } from "@ipab/uml-core";
+import { renderViewSnapshot } from "@ipab/uml-core/render";
 import { z } from "zod";
 import { umlEditorCodec } from "./codec.js";
 
@@ -101,6 +102,16 @@ const exportSvgInputSchema = z
     viewId: nonEmptyId,
     elementIds: z.array(nonEmptyId).optional(),
     padding: z.number().finite().min(0).max(200).optional(),
+  })
+  .strict();
+
+const renderViewSnapshotInputSchema = z
+  .object({
+    viewId: nonEmptyId,
+    elementIds: z.array(nonEmptyId).optional(),
+    padding: z.number().finite().min(0).max(200).optional(),
+    scale: z.number().finite().min(0.25).max(3).optional(),
+    maxWidth: z.number().int().min(200).max(2400).optional(),
   })
   .strict();
 
@@ -271,6 +282,21 @@ export const umlEditor = defineEditor({
       input: getViewInputSchema,
       execute: (model, input) =>
         structuredResult(exportMermaid(model, input.viewId)),
+    },
+    render_view_snapshot: {
+      description:
+        "Render a full UML view or cropped elementIds subgraph to an inline PNG image (image/png) with geometry metadata so you can visually inspect layout, overlaps, spacing, and visual clarity.",
+      input: renderViewSnapshotInputSchema,
+      execute: (model, input) =>
+        renderViewSnapshot(model, {
+          viewId: input.viewId,
+          ...(input.elementIds !== undefined
+            ? { elementIds: input.elementIds }
+            : {}),
+          ...(input.padding !== undefined ? { padding: input.padding } : {}),
+          ...(input.scale !== undefined ? { scale: input.scale } : {}),
+          ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
+        }),
     },
   },
   operators: {

@@ -218,6 +218,7 @@ describe(
           "get_view",
           "inspect_element",
           "inspect_view_layout",
+          "render_view_snapshot",
           "validate_document",
         ];
 
@@ -382,6 +383,47 @@ describe(
         expect(mermaidRes.isError).not.toBe(true);
         expect(mermaidRes.structuredContent).toMatchObject({
           diagramType: "sequenceDiagram",
+        });
+
+        const snapshotFull = await fx.client.callTool({
+          name: "render_view_snapshot",
+          arguments: { viewId: "view-order-state" },
+        });
+        expect(snapshotFull.isError).not.toBe(true);
+        expect(snapshotFull.structuredContent).toMatchObject({
+          viewId: "view-order-state",
+          viewKind: "state",
+          downscaled: false,
+        });
+        const fullContent = snapshotFull.content as Array<{
+          type: string;
+          mimeType?: string;
+          data?: string;
+        }>;
+        const fullImage = fullContent.find((c) => c.type === "image");
+        expect(fullImage?.mimeType).toBe("image/png");
+        expect(
+          Buffer.from(fullImage?.data ?? "", "base64")
+            .subarray(0, 8)
+            .equals(
+              Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+            ),
+        ).toBe(true);
+
+        const snapshotCrop = await fx.client.callTool({
+          name: "render_view_snapshot",
+          arguments: {
+            viewId: "view-checkout-seq",
+            elementIds: ["msg-authorize-payment"],
+            padding: 16,
+            scale: 1,
+            maxWidth: 800,
+          },
+        });
+        expect(snapshotCrop.isError).not.toBe(true);
+        expect(snapshotCrop.structuredContent).toMatchObject({
+          viewId: "view-checkout-seq",
+          viewKind: "sequence",
         });
 
         // close submits original immutable input bundleCid
