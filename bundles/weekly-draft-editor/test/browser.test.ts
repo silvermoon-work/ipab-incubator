@@ -401,7 +401,7 @@ describe("Weekly browser editor", { tags: ["mock"] }, () => {
       let resolveApply!: (value: CallToolResult) => void;
       ui.apply.mockImplementationOnce(
         () =>
-          new Promise((done) => {
+          new Promise<CallToolResult>((done) => {
             resolveApply = done;
           }),
       );
