@@ -330,12 +330,12 @@ describe(
         );
       });
 
-      // Click Align Top and Distribute H buttons
-      const alignTop = [...container.querySelectorAll("button")].find((b) =>
-        b.textContent.includes("Align Top"),
+      // Click Align Top and Distribute H icon buttons
+      const alignTop = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Align top"]',
       )!;
-      const distH = [...container.querySelectorAll("button")].find((b) =>
-        b.textContent.includes("Distribute H"),
+      const distH = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Distribute horizontally"]',
       )!;
       act(() => {
         alignTop.click();

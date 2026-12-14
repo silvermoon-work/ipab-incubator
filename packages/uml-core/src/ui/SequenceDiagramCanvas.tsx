@@ -6,6 +6,16 @@ import {
 } from "../context/selection-context.js";
 import { computeSequenceGeometry } from "../layout/sequence-geom.js";
 import type { SequenceView, UmlDocument } from "../schema.js";
+import { useUmlI18n } from "./i18n.js";
+import {
+  ArrowDownIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ArrowUpIcon,
+  PlusIcon,
+  ZoomInIcon,
+  ZoomOutIcon,
+} from "./icons.js";
 
 export interface SequenceDiagramCanvasProps {
   mode: "viewer" | "editor";
@@ -33,6 +43,7 @@ export function SequenceDiagramCanvas(
     onReorderMessages,
     onAddMessage,
   } = props;
+  const { t } = useUmlI18n();
 
   const [zoom, setZoom] = useState<number>(1);
   const geom = useMemo(
@@ -84,9 +95,17 @@ export function SequenceDiagramCanvas(
       <div className="uml-canvas-subbar">
         <div className="uml-toolbar-group">
           <strong>{view.title}</strong>
-          <span className="uml-badge uml-badge--mono">
-            {geom.participants.length} participants · {geom.messages.length}{" "}
-            messages
+          <span
+            className="uml-badge uml-badge--mono"
+            title={t("seq.statsTitle", {
+              participants: geom.participants.length,
+              messages: geom.messages.length,
+            })}
+          >
+            {t("seq.statsShort", {
+              participants: geom.participants.length,
+              messages: geom.messages.length,
+            })}
           </span>
         </div>
 
@@ -95,9 +114,12 @@ export function SequenceDiagramCanvas(
             <button
               type="button"
               className="uml-btn uml-btn--sm"
+              title={t("seq.addMessageTitle")}
+              aria-label={t("seq.addMessageTitle")}
               onClick={onAddMessage}
             >
-              + Add Message
+              <PlusIcon size={14} />
+              <span>{t("seq.addMessage")}</span>
             </button>
           )}
           {mode === "editor" &&
@@ -106,7 +128,9 @@ export function SequenceDiagramCanvas(
               <>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("seq.moveLeft")}
+                  title={t("seq.moveLeft")}
                   disabled={selectedParticipantIdx === 0}
                   onClick={() => {
                     const next = moveItem(
@@ -117,11 +141,13 @@ export function SequenceDiagramCanvas(
                     if (next) onReorderParticipants(next);
                   }}
                 >
-                  ← Move Participant Left
+                  <ArrowLeftIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("seq.moveRight")}
+                  title={t("seq.moveRight")}
                   disabled={
                     selectedParticipantIdx === orderedParticipantIds.length - 1
                   }
@@ -134,7 +160,7 @@ export function SequenceDiagramCanvas(
                     if (next) onReorderParticipants(next);
                   }}
                 >
-                  Move Participant Right →
+                  <ArrowRightIcon size={14} />
                 </button>
               </>
             )}
@@ -144,7 +170,9 @@ export function SequenceDiagramCanvas(
               <>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("seq.moveUp")}
+                  title={t("seq.moveUp")}
                   disabled={selectedMessageIdx === 0}
                   onClick={() => {
                     const next = moveItem(
@@ -155,11 +183,13 @@ export function SequenceDiagramCanvas(
                     if (next) onReorderMessages(next);
                   }}
                 >
-                  ↑ Move Message Up
+                  <ArrowUpIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("seq.moveDown")}
+                  title={t("seq.moveDown")}
                   disabled={selectedMessageIdx === orderedMessageIds.length - 1}
                   onClick={() => {
                     const next = moveItem(
@@ -170,33 +200,43 @@ export function SequenceDiagramCanvas(
                     if (next) onReorderMessages(next);
                   }}
                 >
-                  ↓ Move Message Down
+                  <ArrowDownIcon size={14} />
                 </button>
               </>
             )}
 
           <button
             type="button"
-            className="uml-btn uml-btn--sm"
-            aria-label="Zoom out"
+            className="uml-btn uml-btn--icon uml-btn--sm"
+            aria-label={t("seq.zoomOut")}
+            title={t("seq.zoomOut")}
             onClick={() => {
               setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10));
             }}
           >
-            −
+            <ZoomOutIcon size={14} />
           </button>
-          <span className="uml-badge uml-badge--mono">
-            {Math.round(zoom * 100)}%
-          </span>
           <button
             type="button"
-            className="uml-btn uml-btn--sm"
-            aria-label="Zoom in"
+            className="uml-badge uml-badge--mono uml-badge--btn"
+            aria-label={t("seq.zoomReset")}
+            title={t("seq.zoomReset")}
+            onClick={() => {
+              setZoom(1);
+            }}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            className="uml-btn uml-btn--icon uml-btn--sm"
+            aria-label={t("seq.zoomIn")}
+            title={t("seq.zoomIn")}
             onClick={() => {
               setZoom((z) => Math.min(2, Math.round((z + 0.1) * 10) / 10));
             }}
           >
-            +
+            <ZoomInIcon size={14} />
           </button>
         </div>
       </div>
@@ -209,7 +249,7 @@ export function SequenceDiagramCanvas(
           height={Math.round(geom.height * zoom)}
           viewBox={`0 0 ${geom.width} ${geom.height}`}
           role="img"
-          aria-label={`Sequence diagram: ${view.title}`}
+          aria-label={t("seq.ariaLabel", { title: view.title })}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               onSelect(null);

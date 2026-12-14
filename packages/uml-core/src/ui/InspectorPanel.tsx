@@ -11,8 +11,12 @@ import {
   type UmlMessageKind,
   type UmlStateKind,
 } from "../schema.js";
+import { useUmlI18n } from "./i18n.js";
+import { CheckIcon, JumpLinkIcon, TrashIcon } from "./icons.js";
 
 export interface InspectorPanelProps {
+  id?: string;
+  collapsed?: boolean;
   mode: "viewer" | "editor";
   document: UmlDocument;
   activeViewId: string;
@@ -24,6 +28,8 @@ export interface InspectorPanelProps {
 
 export function InspectorPanel(props: InspectorPanelProps): ReactElement {
   const {
+    id,
+    collapsed = false,
     mode,
     document,
     activeViewId,
@@ -32,6 +38,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
     onApply,
     onClearSelection,
   } = props;
+  const { t } = useUmlI18n();
 
   const activeView = document.views.find((v) => v.id === activeViewId);
   const crossLinks =
@@ -341,9 +348,15 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
   );
 
   return (
-    <aside className="uml-inspector" aria-label="Element Inspector">
+    <aside
+      id={id}
+      className="uml-inspector"
+      aria-label={t("inspector.title")}
+      data-collapsed={collapsed ? "true" : "false"}
+      aria-hidden={collapsed || undefined}
+    >
       <div className="uml-inspector-header">
-        <strong>Inspector</strong>
+        <strong>{t("inspector.title")}</strong>
         {selection && (
           <span className="uml-badge uml-badge--mono">
             {selection.elementKind}
@@ -353,21 +366,15 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
       {!selection ? (
         <div>
-          <p style={{ margin: "0 0 8px", color: "var(--uml-text-muted)" }}>
-            Select any state, transition, participant, message, fragment, or
-            invariant on the canvas to inspect its Logic Backbone semantics and
-            cross-view links.
-          </p>
+          <p className="uml-empty-hint">{t("inspector.empty")}</p>
           {activeView && (
-            <div className="uml-badge uml-badge--mono">
-              Active View: {activeView.title}
-            </div>
+            <div className="uml-badge uml-badge--mono">{activeView.title}</div>
           )}
         </div>
       ) : (
         <>
           <div>
-            <div className="uml-section-title">Identity</div>
+            <div className="uml-section-title">{t("inspector.id")}</div>
             <div className="uml-badge uml-badge--mono">
               {selection.elementId}
             </div>
@@ -375,7 +382,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
           {mode === "viewer" ? (
             <div>
-              <div className="uml-section-title">Semantics</div>
+              <div className="uml-section-title">{t("inspector.details")}</div>
               {selectedState && (
                 <div>
                   <div>
@@ -418,7 +425,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     {selectedParticipant.alias || selectedParticipant.entityId}
                   </strong>
                   <div className="uml-tree-meta">
-                    entity: {selectedParticipant.entityId}
+                    {t("inspector.entityMeta", {
+                      id: selectedParticipant.entityId,
+                    })}
                   </div>
                 </div>
               )}
@@ -447,13 +456,20 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
               {selectedNote && <div>{selectedNote.text}</div>}
             </div>
           ) : (
-            <form onSubmit={handleSaveForm} aria-label="Edit Selected Element">
-              <div className="uml-section-title">Edit Properties</div>
+            <form
+              onSubmit={handleSaveForm}
+              aria-label={t("inspector.editFormAria")}
+            >
+              <div className="uml-section-title">
+                {t("inspector.properties")}
+              </div>
 
               {selectedState && (
                 <>
                   <div className="uml-field">
-                    <label htmlFor="insp-state-name">Name</label>
+                    <label htmlFor="insp-state-name">
+                      {t("inspector.name")}
+                    </label>
                     <input
                       id="insp-state-name"
                       className="uml-input"
@@ -464,7 +480,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-state-kind">Kind</label>
+                    <label htmlFor="insp-state-kind">
+                      {t("inspector.kind")}
+                    </label>
                     <select
                       id="insp-state-kind"
                       className="uml-select"
@@ -481,7 +499,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     </select>
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-state-entry">Entry Action</label>
+                    <label htmlFor="insp-state-entry">
+                      {t("inspector.entry")}
+                    </label>
                     <input
                       id="insp-state-entry"
                       className="uml-input"
@@ -492,7 +512,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-state-do">Do Activity</label>
+                    <label htmlFor="insp-state-do">{t("inspector.do")}</label>
                     <input
                       id="insp-state-do"
                       className="uml-input"
@@ -503,7 +523,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-state-exit">Exit Action</label>
+                    <label htmlFor="insp-state-exit">
+                      {t("inspector.exit")}
+                    </label>
                     <input
                       id="insp-state-exit"
                       className="uml-input"
@@ -519,7 +541,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
               {selectedTransition && (
                 <>
                   <div className="uml-field">
-                    <label htmlFor="insp-tr-trigger">Trigger</label>
+                    <label htmlFor="insp-tr-trigger">
+                      {t("inspector.trigger")}
+                    </label>
                     <input
                       id="insp-tr-trigger"
                       className="uml-input"
@@ -530,7 +554,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-tr-guard">Guard</label>
+                    <label htmlFor="insp-tr-guard">
+                      {t("inspector.guard")}
+                    </label>
                     <input
                       id="insp-tr-guard"
                       className="uml-input"
@@ -541,7 +567,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-tr-action">Action</label>
+                    <label htmlFor="insp-tr-action">
+                      {t("inspector.action")}
+                    </label>
                     <input
                       id="insp-tr-action"
                       className="uml-input"
@@ -556,7 +584,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
               {selectedParticipant && (
                 <div className="uml-field">
-                  <label htmlFor="insp-part-alias">Alias</label>
+                  <label htmlFor="insp-part-alias">
+                    {t("inspector.alias")}
+                  </label>
                   <input
                     id="insp-part-alias"
                     className="uml-input"
@@ -571,7 +601,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
               {selectedMessage && (
                 <>
                   <div className="uml-field">
-                    <label htmlFor="insp-msg-label">Label</label>
+                    <label htmlFor="insp-msg-label">
+                      {t("inspector.label")}
+                    </label>
                     <input
                       id="insp-msg-label"
                       className="uml-input"
@@ -582,7 +614,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-msg-kind">Kind</label>
+                    <label htmlFor="insp-msg-kind">{t("inspector.kind")}</label>
                     <select
                       id="insp-msg-kind"
                       className="uml-select"
@@ -600,7 +632,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     </select>
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-msg-link">Triggers Transition</label>
+                    <label htmlFor="insp-msg-link">
+                      {t("inspector.transition")}
+                    </label>
                     <select
                       id="insp-msg-link"
                       className="uml-select"
@@ -609,7 +643,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                         setLinkValue(e.target.value);
                       }}
                     >
-                      <option value="">None</option>
+                      <option value="">{t("inspector.none")}</option>
                       {allTransitionOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
@@ -623,7 +657,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
               {selectedFragment && (
                 <>
                   <div className="uml-field">
-                    <label htmlFor="insp-frag-label">Label</label>
+                    <label htmlFor="insp-frag-label">
+                      {t("inspector.label")}
+                    </label>
                     <input
                       id="insp-frag-label"
                       className="uml-input"
@@ -634,7 +670,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-frag-kind">Kind</label>
+                    <label htmlFor="insp-frag-kind">
+                      {t("inspector.kind")}
+                    </label>
                     <select
                       id="insp-frag-kind"
                       className="uml-select"
@@ -655,7 +693,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
               {selectedInvariant && (
                 <>
                   <div className="uml-field">
-                    <label htmlFor="insp-inv-label">Label</label>
+                    <label htmlFor="insp-inv-label">
+                      {t("inspector.label")}
+                    </label>
                     <input
                       id="insp-inv-label"
                       className="uml-input"
@@ -666,7 +706,9 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                     />
                   </div>
                   <div className="uml-field">
-                    <label htmlFor="insp-inv-ref">State Reference</label>
+                    <label htmlFor="insp-inv-ref">
+                      {t("inspector.stateRef")}
+                    </label>
                     <select
                       id="insp-inv-ref"
                       className="uml-select"
@@ -675,7 +717,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                         setLinkValue(e.target.value);
                       }}
                     >
-                      <option value="">None</option>
+                      <option value="">{t("inspector.none")}</option>
                       {allStateOptions.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
@@ -688,7 +730,7 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
               {selectedNote && (
                 <div className="uml-field">
-                  <label htmlFor="insp-note-text">Note Text</label>
+                  <label htmlFor="insp-note-text">{t("inspector.text")}</label>
                   <input
                     id="insp-note-text"
                     className="uml-input"
@@ -706,7 +748,8 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                   className="uml-btn uml-btn--primary uml-btn--sm"
                   disabled={busy}
                 >
-                  Apply Changes
+                  <CheckIcon size={13} />
+                  <span>{t("action.apply")}</span>
                 </button>
                 <button
                   type="button"
@@ -714,7 +757,8 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
                   disabled={busy}
                   onClick={handleDelete}
                 >
-                  Delete
+                  <TrashIcon size={13} />
+                  <span>{t("action.delete")}</span>
                 </button>
               </div>
             </form>
@@ -722,37 +766,47 @@ export function InspectorPanel(props: InspectorPanelProps): ReactElement {
 
           <div>
             <div className="uml-section-title">
-              Cross-View Links ({crossLinks.length})
+              {t("inspector.linksCount", { count: crossLinks.length })}
             </div>
             {crossLinks.length === 0 ? (
-              <div style={{ color: "var(--uml-text-subtle)", fontSize: 12 }}>
-                No cross-view links for this element.
-              </div>
+              <div className="uml-empty-subtle">{t("inspector.noLinks")}</div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {crossLinks.map((link, idx) => (
-                  <div
-                    key={`${link.targetViewId}-${link.targetElementId}-${idx}`}
-                    className="uml-link-card"
-                  >
-                    <span className="uml-badge uml-badge--accent">
-                      {link.relation}
-                    </span>
-                    <div className="uml-link-card-summary">{link.summary}</div>
-                    <button
-                      type="button"
-                      className="uml-btn uml-btn--sm"
-                      onClick={() => {
-                        onJumpCrossView(link);
-                      }}
+                {crossLinks.map((link, idx) => {
+                  const jumpLabel =
+                    link.targetViewKind === "state"
+                      ? t("inspector.jumpState")
+                      : t("inspector.jumpSequence");
+                  const jumpTitle =
+                    link.targetViewKind === "state"
+                      ? t("inspector.jumpStateTitle")
+                      : t("inspector.jumpSequenceTitle");
+                  return (
+                    <div
+                      key={`${link.targetViewId}-${link.targetElementId}-${idx}`}
+                      className="uml-link-card"
                     >
-                      Jump to{" "}
-                      {link.targetViewKind === "state"
-                        ? "State View"
-                        : "Sequence View"}
-                    </button>
-                  </div>
-                ))}
+                      <span className="uml-badge uml-badge--accent">
+                        {link.relation}
+                      </span>
+                      <div className="uml-link-card-summary">
+                        {link.summary}
+                      </div>
+                      <button
+                        type="button"
+                        className="uml-btn uml-btn--sm"
+                        title={jumpTitle}
+                        aria-label={jumpTitle}
+                        onClick={() => {
+                          onJumpCrossView(link);
+                        }}
+                      >
+                        <JumpLinkIcon size={13} />
+                        <span>{jumpLabel}</span>
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

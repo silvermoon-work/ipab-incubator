@@ -44,6 +44,13 @@ import {
   type UmlDocument,
   type UmlState,
 } from "../schema.js";
+import { useUmlI18n } from "./i18n.js";
+import {
+  AlignLeftIcon,
+  AlignTopIcon,
+  DistributeHIcon,
+  PlusIcon,
+} from "./icons.js";
 
 interface StateNodeData extends Record<string, unknown> {
   state: UmlState;
@@ -65,6 +72,7 @@ type UmlFlowEdge = Edge<TransitionEdgeData>;
 
 function UmlStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
   const { state, crossLinkCount, selected, width, height } = props.data;
+  const { t } = useUmlI18n();
   return (
     <div
       className={`uml-state-node${selected ? " uml-state-node--selected" : ""}`}
@@ -87,7 +95,7 @@ function UmlStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
       {crossLinkCount > 0 && (
         <span
           className="uml-state-cross-link uml-badge uml-badge--accent"
-          title={`${crossLinkCount} cross-view link(s)`}
+          title={t("state.crossLinksTitle", { count: crossLinkCount })}
         >
           ⇄ {crossLinkCount}
         </span>
@@ -206,6 +214,7 @@ export function StateDiagramCanvas(
     onAlignNodes,
     onAddState,
   } = props;
+  const { t } = useUmlI18n();
 
   const stateMachine = document.backbone.stateMachines.find(
     (m) => m.id === view.stateMachineId,
@@ -333,7 +342,7 @@ export function StateDiagramCanvas(
   if (!stateMachine) {
     return (
       <div className="uml-canvas-stage" role="alert">
-        State machine &quot;{view.stateMachineId}&quot; not found.
+        {t("state.notFound", { id: view.stateMachineId })}
       </div>
     );
   }
@@ -349,14 +358,25 @@ export function StateDiagramCanvas(
     }
   };
 
+  const stateCount = stateMachine.states.length;
+  const transitionCount = stateMachine.transitions.length;
+
   return (
     <div className="uml-canvas-stage" data-canvas-kind="state" data-mode={mode}>
       <div className="uml-canvas-subbar">
         <div className="uml-toolbar-group">
           <strong>{stateMachine.name}</strong>
-          <span className="uml-badge uml-badge--mono">
-            {stateMachine.states.length} states ·{" "}
-            {stateMachine.transitions.length} transitions
+          <span
+            className="uml-badge uml-badge--mono"
+            title={t("state.statsTitle", {
+              states: stateCount,
+              transitions: transitionCount,
+            })}
+          >
+            {t("state.statsShort", {
+              states: stateCount,
+              transitions: transitionCount,
+            })}
           </span>
         </div>
         {mode === "editor" && (
@@ -365,39 +385,48 @@ export function StateDiagramCanvas(
               <button
                 type="button"
                 className="uml-btn uml-btn--sm"
+                title={t("state.addStateTitle")}
+                aria-label={t("state.addStateTitle")}
                 onClick={onAddState}
               >
-                + Add State
+                <PlusIcon size={14} />
+                <span>{t("state.addState")}</span>
               </button>
             )}
             {onAlignNodes && topLevelStateIds.length >= 2 && (
               <>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("state.alignLeft")}
+                  title={t("state.alignLeft")}
                   onClick={() => {
                     onAlignNodes(topLevelStateIds, "left");
                   }}
                 >
-                  Align Left
+                  <AlignLeftIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("state.alignTop")}
+                  title={t("state.alignTop")}
                   onClick={() => {
                     onAlignNodes(topLevelStateIds, "top");
                   }}
                 >
-                  Align Top
+                  <AlignTopIcon size={14} />
                 </button>
                 <button
                   type="button"
-                  className="uml-btn uml-btn--sm"
+                  className="uml-btn uml-btn--icon uml-btn--sm"
+                  aria-label={t("state.distributeH")}
+                  title={t("state.distributeH")}
                   onClick={() => {
                     onAlignNodes(topLevelStateIds, "distributeH");
                   }}
                 >
-                  Distribute H
+                  <DistributeHIcon size={14} />
                 </button>
               </>
             )}

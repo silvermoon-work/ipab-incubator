@@ -1,6 +1,8 @@
 import { useState, type ReactElement } from "react";
 import { exportMermaid } from "../interop/mermaid.js";
 import type { UmlDocument } from "../schema.js";
+import { useUmlI18n } from "./i18n.js";
+import { CheckIcon, CloseIcon, CopyIcon, MermaidImportIcon } from "./icons.js";
 
 export interface MermaidDialogProps {
   mode: "viewer" | "editor";
@@ -13,6 +15,7 @@ export interface MermaidDialogProps {
 
 export function MermaidDialog(props: MermaidDialogProps): ReactElement {
   const { mode, document, activeViewId, onClose, onImport } = props;
+  const { t } = useUmlI18n();
   const hasActiveView = activeViewId.trim().length > 0;
   const [tab, setTab] = useState<"export" | "import">(
     mode === "editor"
@@ -50,7 +53,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
       onClose();
     } catch (err) {
       setImportError(
-        err instanceof Error ? err.message : "Mermaid import failed.",
+        err instanceof Error ? err.message : t("status.importFailed"),
       );
     } finally {
       setSubmitting(false);
@@ -62,17 +65,19 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
       className="uml-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Mermaid Interoperability"
+      aria-label={t("mermaid.title")}
     >
       <div className="uml-modal">
         <div className="uml-modal-header">
-          <strong>Mermaid Interoperability</strong>
+          <strong>{t("mermaid.title")}</strong>
           <button
             type="button"
-            className="uml-btn uml-btn--sm"
+            className="uml-btn uml-btn--icon uml-btn--sm"
+            aria-label={t("action.close")}
+            title={t("action.close")}
             onClick={onClose}
           >
-            Close
+            <CloseIcon size={14} />
           </button>
         </div>
 
@@ -87,7 +92,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
               setTab("export");
             }}
           >
-            Export Mermaid
+            {t("mermaid.tabExport")}
           </button>
           {mode === "editor" && (
             <button
@@ -99,7 +104,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
                 setTab("import");
               }}
             >
-              Import Mermaid
+              {t("mermaid.tabImport")}
             </button>
           )}
         </div>
@@ -109,7 +114,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
             <textarea
               className="uml-textarea"
               readOnly
-              aria-label="Exported Mermaid source"
+              aria-label={t("mermaid.sourceAria")}
               value={exportedMermaid}
               rows={12}
             />
@@ -125,14 +130,17 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
                 disabled={!hasActiveView}
                 onClick={handleCopy}
               >
-                {copied ? "Copied" : "Copy Mermaid"}
+                {copied ? <CheckIcon size={14} /> : <CopyIcon size={14} />}
+                <span>{copied ? t("action.copied") : t("action.copy")}</span>
               </button>
             </div>
           </>
         ) : (
           <>
             <div className="uml-field">
-              <label htmlFor="uml-mermaid-title">View Title (optional)</label>
+              <label htmlFor="uml-mermaid-title">
+                {t("mermaid.titleLabel")}
+              </label>
               <input
                 id="uml-mermaid-title"
                 className="uml-input"
@@ -140,12 +148,12 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
                 onChange={(e) => {
                   setImportTitle(e.target.value);
                 }}
-                placeholder="Imported Diagram"
+                placeholder={t("mermaid.titlePlaceholder")}
               />
             </div>
             <div className="uml-field">
               <label htmlFor="uml-mermaid-source">
-                Mermaid Source (stateDiagram-v2 or sequenceDiagram)
+                {t("mermaid.sourceLabel")}
               </label>
               <textarea
                 id="uml-mermaid-source"
@@ -170,7 +178,7 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
                 onClick={onClose}
                 disabled={submitting}
               >
-                Cancel
+                {t("action.cancel")}
               </button>
               <button
                 type="button"
@@ -180,7 +188,10 @@ export function MermaidDialog(props: MermaidDialogProps): ReactElement {
                 }}
                 disabled={submitting || importSource.trim().length === 0}
               >
-                {submitting ? "Importing..." : "Import Diagram"}
+                <MermaidImportIcon size={14} />
+                <span>
+                  {submitting ? t("action.importing") : t("action.import")}
+                </span>
               </button>
             </div>
           </>

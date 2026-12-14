@@ -109,14 +109,14 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     });
 
     expect(container.textContent).toContain("Order Checkout System");
-    expect(container.textContent).toContain("Viewer");
+    expect(container.textContent).toContain("View");
     expect(container.querySelector('[data-mode="viewer"]')).not.toBeNull();
     // No Save or Import Mermaid buttons in viewer mode
-    const buttons = [...container.querySelectorAll("button")].map(
-      (b) => b.textContent,
-    );
-    expect(buttons).not.toContain("Save");
-    expect(buttons).not.toContain("Import Mermaid");
+    const buttons = [...container.querySelectorAll("button")];
+    expect(buttons.some((b) => b.textContent.includes("Save"))).toBe(false);
+    expect(
+      container.querySelector('button[aria-label="Import Mermaid"]'),
+    ).toBeNull();
 
     act(() => {
       unmount();

@@ -119,13 +119,13 @@ describe("UML Editor browser entry", { tags: ["mock"] }, () => {
     });
 
     expect(container.textContent).toContain("Order Checkout System");
-    expect(container.textContent).toContain("Editor");
+    expect(container.textContent).toContain("r0");
     expect(container.querySelector('[data-mode="editor"]')).not.toBeNull();
-    const buttons = [...container.querySelectorAll("button")].map(
-      (b) => b.textContent,
-    );
-    expect(buttons).toContain("Save");
-    expect(buttons).toContain("Import Mermaid");
+    const buttons = [...container.querySelectorAll("button")];
+    expect(buttons.some((b) => b.textContent.includes("Save"))).toBe(true);
+    expect(
+      container.querySelector('button[aria-label="Import Mermaid"]'),
+    ).not.toBeNull();
 
     act(() => {
       unmount();

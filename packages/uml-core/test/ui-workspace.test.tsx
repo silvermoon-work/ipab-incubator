@@ -36,7 +36,11 @@ import {
   type SelectionModelContextPayload,
   type UmlDocument,
 } from "../src/index.js";
-import { UmlStudioApp } from "../src/ui/index.js";
+import {
+  createTranslator,
+  resolveLocale,
+  UmlStudioApp,
+} from "../src/ui/index.js";
 
 // Enable React 19 act environment in jsdom
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -426,11 +430,13 @@ afterEach(() => {
 });
 
 function clickButtonByText(container: HTMLElement, text: string): void {
-  const btn = [...container.querySelectorAll("button")].find((b) =>
-    b.textContent.includes(text),
-  );
+  const buttons = [...container.querySelectorAll("button")];
+  const btn =
+    buttons.find((b) => b.getAttribute("aria-label") === text) ??
+    buttons.find((b) => b.textContent.trim() === text) ??
+    buttons.find((b) => b.textContent.includes(text));
   if (!btn) {
-    throw new Error(`Button containing "${text}" not found.`);
+    throw new Error(`Button matching "${text}" not found.`);
   }
   act(() => {
     btn.click();
@@ -447,12 +453,17 @@ describe(
         <UmlStudioApp mode="viewer" runtime={mock.runtime} />,
       );
 
-      const buttonsText = [...container.querySelectorAll("button")].map(
-        (b) => b.textContent,
-      );
-      expect(buttonsText.some((t) => t.includes("Auto-Layout"))).toBe(false);
-      expect(buttonsText.some((t) => t.includes("Import Mermaid"))).toBe(false);
-      expect(buttonsText.some((t) => t === "Save")).toBe(false);
+      expect(
+        container.querySelector('button[aria-label="Auto-layout"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('button[aria-label="Import Mermaid"]'),
+      ).toBeNull();
+      expect(
+        [...container.querySelectorAll("button")].some((b) =>
+          b.textContent.includes("Save"),
+        ),
+      ).toBe(false);
       expect(container.querySelector("form")).toBeNull();
 
       // Select a state with cross-view link ("confirmed") and jump to Sequence View
@@ -463,7 +474,7 @@ describe(
         confirmedBtn.click();
       });
       expect(container.textContent).toContain("observedByInvariant");
-      clickButtonByText(container, "Jump to Sequence View");
+      clickButtonByText(container, "Open sequence view");
       expect(
         container.querySelector('[data-canvas-kind="sequence"]'),
       ).not.toBeNull();
@@ -497,7 +508,7 @@ describe(
 
       // Auto-Layout
       await flushAct(() => {
-        clickButtonByText(container, "Auto-Layout");
+        clickButtonByText(container, "Auto-layout");
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "auto_layout_state_view",
@@ -506,7 +517,7 @@ describe(
 
       // Alignment
       await flushAct(() => {
-        clickButtonByText(container, "Align Left");
+        clickButtonByText(container, "Align left");
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "update_state_layout",
@@ -515,7 +526,7 @@ describe(
 
       // Add State
       await flushAct(() => {
-        clickButtonByText(container, "+ Add State");
+        clickButtonByText(container, "Add state");
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "upsert_state",
@@ -544,20 +555,23 @@ describe(
 
       // Export SVG & Mermaid Dialog (Export + Import)
       clickButtonByText(container, "Export SVG");
-      expect(container.textContent).toContain("Exported SVG");
+      expect(container.textContent).toContain("SVG exported");
 
       clickButtonByText(container, "Export Mermaid");
       const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
       expect(dialog).not.toBeNull();
-      clickButtonByText(dialog, "Copy Mermaid");
-      clickButtonByText(dialog, "Import Mermaid");
+      clickButtonByText(dialog, "Copy");
+      clickButtonByText(dialog, "Import");
 
       const sourceArea = dialog.querySelector<HTMLTextAreaElement>(
         "#uml-mermaid-source",
       )!;
       setControlValue(sourceArea, "stateDiagram-v2\n  [*] --> Live");
       await flushAct(() => {
-        clickButtonByText(container, "Import Diagram");
+        const importSubmit = dialog.querySelector<HTMLButtonElement>(
+          ".uml-modal-footer .uml-btn--primary",
+        )!;
+        importSubmit.click();
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "import_mermaid",
@@ -569,7 +583,7 @@ describe(
         clickButtonByText(container, "Save");
       });
       expect(mock.save).toHaveBeenCalledTimes(1);
-      expect(container.textContent).toContain("Saved checkpoint");
+      expect(container.textContent).toContain("Saved r2");
 
       mock.setSaveResult({
         status: "unchanged",
@@ -580,7 +594,7 @@ describe(
       await flushAct(() => {
         clickButtonByText(container, "Save");
       });
-      expect(container.textContent).toContain("No unsaved changes");
+      expect(container.textContent).toContain("No changes");
 
       mock.setSaveResult({
         status: "conflict",
@@ -593,7 +607,7 @@ describe(
       await flushAct(() => {
         clickButtonByText(container, "Save");
       });
-      expect(container.textContent).toContain("Save conflict");
+      expect(container.textContent).toContain("Conflict on");
     });
   },
 );
@@ -636,7 +650,7 @@ describe(
         invEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       expect(container.textContent).toContain("stateInvariantRef");
-      clickButtonByText(container, "Jump to State View");
+      clickButtonByText(container, "Open state view");
       expect(
         container.querySelector('[data-canvas-kind="state"]'),
       ).not.toBeNull();
@@ -658,7 +672,7 @@ describe(
         partEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       await flushAct(() => {
-        clickButtonByText(container, "Move Participant Right");
+        clickButtonByText(container, "Move right");
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "reorder_participants",
@@ -681,7 +695,7 @@ describe(
         msgEl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       await flushAct(() => {
-        clickButtonByText(container, "Move Message Down");
+        clickButtonByText(container, "Move down");
       });
       expect(mock.apply).toHaveBeenCalledWith(
         "reorder_messages",
@@ -700,9 +714,9 @@ describe(
         "msg-submit-order",
       );
 
-      // Add message & zoom controls
+      // Add message & zoom controls (including reset)
       await flushAct(() => {
-        clickButtonByText(container, "+ Add Message");
+        clickButtonByText(container, "Add message");
       });
       const zoomIn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Zoom in"]',
@@ -710,9 +724,21 @@ describe(
       const zoomOut = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Zoom out"]',
       )!;
+      const zoomReset = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reset zoom"]',
+      )!;
       act(() => {
         zoomIn.click();
+        zoomIn.click();
+      });
+      expect(container.textContent).toContain("120%");
+      act(() => {
+        zoomReset.click();
+      });
+      expect(container.textContent).toContain("100%");
+      act(() => {
         zoomOut.click();
+        zoomIn.click();
       });
       expect(container.textContent).toContain("100%");
     });
@@ -931,7 +957,7 @@ describe(
       // Open Mermaid modal in Viewer mode (no Import tab) and close it
       clickButtonByText(vContainer, "Export Mermaid");
       const vDialog = vContainer.querySelector<HTMLElement>('[role="dialog"]')!;
-      expect(vDialog.textContent).not.toContain("Import Mermaid");
+      expect(vDialog.querySelectorAll('[role="tab"]')).toHaveLength(1);
       clickButtonByText(vDialog, "Close");
 
       // Unmount viewer before mounting editor
@@ -1032,7 +1058,7 @@ describe(
           .dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       await flushAct(() => {
-        clickButtonByText(eContainer, "Move Participant Left");
+        clickButtonByText(eContainer, "Move left");
       });
       setInputValue(
         eContainer.querySelector("#insp-part-alias")!,
@@ -1053,7 +1079,7 @@ describe(
           .dispatchEvent(new MouseEvent("click", { bubbles: true }));
       });
       await flushAct(() => {
-        clickButtonByText(eContainer, "Move Message Up");
+        clickButtonByText(eContainer, "Move up");
       });
       setInputValue(
         eContainer.querySelector("#insp-msg-label")!,
@@ -1162,7 +1188,10 @@ describe(
         "graph TD\n A-->B",
       );
       await flushAct(() => {
-        clickButtonByText(eDialog, "Import Diagram");
+        const importSubmit = eDialog.querySelector<HTMLButtonElement>(
+          ".uml-modal-footer .uml-btn--primary",
+        )!;
+        importSubmit.click();
       });
       expect(eDialog.querySelector('[role="alert"]')?.textContent).toContain(
         "Line 1",
@@ -1173,7 +1202,7 @@ describe(
       // Operator failure triggers top error banner + Dismiss clears it
       edMock.apply.mockRejectedValueOnce(new Error("Operator failed"));
       await flushAct(() => {
-        clickButtonByText(eContainer, "+ Add Message");
+        clickButtonByText(eContainer, "Add message");
       });
       expect(eContainer.querySelector('[role="alert"]')?.textContent).toContain(
         "Operator failed",
@@ -1193,7 +1222,7 @@ describe(
       clickButtonByText(eContainer, "Import Mermaid");
       const eDialogTab =
         eContainer.querySelector<HTMLElement>('[role="dialog"]')!;
-      clickButtonByText(eDialogTab, "Export Mermaid");
+      clickButtonByText(eDialogTab, "Export");
       clickButtonByText(eDialogTab, "Close");
 
       // Unmount and verify empty-views document & readOnly editor mode render gracefully
@@ -1209,9 +1238,7 @@ describe(
       const emptyContainer = mountApp(
         <UmlStudioApp mode="viewer" runtime={emptyMock.runtime} />,
       );
-      expect(emptyContainer.textContent).toContain(
-        "No views in this UML document",
-      );
+      expect(emptyContainer.textContent).toContain("No views");
 
       // Read-only editor mode falls back to viewer read-only UI
       act(() => {
@@ -1232,7 +1259,7 @@ describe(
         roContainer.querySelector(".uml-studio")?.getAttribute("data-mode"),
       ).toBe("viewer");
 
-      // Sequence view with a single participant creates a self message on + Add Message
+      // Sequence view with a single participant creates a self message on Add message
       act(() => {
         mountedRoot!.unmount();
         mountedRoot = null;
@@ -1254,7 +1281,7 @@ describe(
       );
       clickButtonByText(spContainer, "Checkout & Payment Flow");
       await flushAct(() => {
-        clickButtonByText(spContainer, "+ Add Message");
+        clickButtonByText(spContainer, "Add message");
       });
       const selfCall = spMock.apply.mock.calls.at(-1)!;
       expect(selfCall[0]).toBe("upsert_message");
@@ -1275,12 +1302,12 @@ describe(
         <UmlStudioApp mode="editor" runtime={mock.runtime} />,
       );
       await flushAct(() => {
-        clickButtonByText(container, "+ Add State");
+        clickButtonByText(container, "Add state");
       });
       clickButtonByText(container, "Close");
       expect(mock.close).not.toHaveBeenCalled();
       expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
-      clickButtonByText(container, "Keep editing");
+      clickButtonByText(container, "Cancel");
       expect(container.querySelector('[role="alertdialog"]')).toBeNull();
       clickButtonByText(container, "Close");
       mock.setSaveResult({
@@ -1292,10 +1319,10 @@ describe(
         revision: 2,
       });
       await flushAct(() => {
-        clickButtonByText(container, "Save and close");
+        clickButtonByText(container, "Save & close");
       });
       expect(mock.close).not.toHaveBeenCalled();
-      expect(container.textContent).toContain("Save conflict");
+      expect(container.textContent).toContain("Conflict on");
       mock.setSaveResult({
         status: "saved",
         bundleCid: "saved",
@@ -1303,7 +1330,7 @@ describe(
         uri: null,
       });
       await flushAct(() => {
-        clickButtonByText(container, "Save and close");
+        clickButtonByText(container, "Save & close");
       });
       expect(mock.close).toHaveBeenCalledOnce();
     });
@@ -1314,12 +1341,12 @@ describe(
         <UmlStudioApp mode="editor" runtime={mock.runtime} />,
       );
       await flushAct(() => {
-        clickButtonByText(container, "+ Add State");
+        clickButtonByText(container, "Add state");
       });
       clickButtonByText(container, "Close");
       mock.close.mockRejectedValueOnce(new Error("Host close failed"));
       await flushAct(() => {
-        clickButtonByText(container, "Discard changes and close");
+        clickButtonByText(container, "Discard");
       });
       expect(container.textContent).toContain("Host close failed");
       expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
@@ -1360,7 +1387,7 @@ describe(
       );
 
       await flushAct(() => {
-        clickButtonByText(container, "+ Add State");
+        clickButtonByText(container, "Add state");
       });
       const updatedSm = mock.runtime.current.model.backbone.stateMachines[0]!;
       expect(updatedSm.states.map((s) => s.id)).toEqual([
@@ -1371,7 +1398,7 @@ describe(
 
       clickButtonByText(container, "Checkout & Payment Flow");
       await flushAct(() => {
-        clickButtonByText(container, "+ Add Message");
+        clickButtonByText(container, "Add message");
       });
       const updatedInt = mock.runtime.current.model.backbone.interactions[0]!;
       expect(updatedInt.messages.map((m) => m.id)).toEqual(["msg-2", "msg-3"]);
@@ -1495,11 +1522,11 @@ describe(
         <UmlStudioApp mode="editor" runtime={mock.runtime} />,
       );
 
-      const exportSvgBtn = [...container.querySelectorAll("button")].find(
-        (b) => b.textContent === "Export SVG",
+      const exportSvgBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Export SVG"]',
       )!;
-      const exportMermaidBtn = [...container.querySelectorAll("button")].find(
-        (b) => b.textContent === "Export Mermaid",
+      const exportMermaidBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Export Mermaid"]',
       )!;
       expect(exportSvgBtn.disabled).toBe(true);
       expect(exportMermaidBtn.disabled).toBe(true);
@@ -1510,7 +1537,7 @@ describe(
       expect(dialog).not.toBeNull();
 
       const dialogExportTab = [...dialog.querySelectorAll('[role="tab"]')].find(
-        (b) => b.textContent === "Export Mermaid",
+        (b) => b.textContent === "Export",
       ) as HTMLButtonElement;
       expect(dialogExportTab.disabled).toBe(true);
 
@@ -1519,7 +1546,10 @@ describe(
       )!;
       setControlValue(sourceArea, "stateDiagram-v2\n  [*] --> Booted");
       await act(async () => {
-        clickButtonByText(dialog, "Import Diagram");
+        const importSubmit = dialog.querySelector<HTMLButtonElement>(
+          ".uml-modal-footer .uml-btn--primary",
+        )!;
+        importSubmit.click();
         await Promise.all(
           mock.apply.mock.results.map((r) => Promise.resolve(r.value)),
         );
@@ -1555,7 +1585,7 @@ describe(
 
       // Left sidebar Outline lists States and Transitions and selects them
       const outline = container.querySelector<HTMLDetailsElement>(
-        '.uml-sidebar details[aria-label="Diagram Outline"]',
+        '.uml-sidebar details[aria-label="Outline"]',
       );
       expect(outline).not.toBeNull();
       expect(outline!.open).toBe(true);
@@ -1658,6 +1688,151 @@ describe(
       expect(invOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
         true,
       );
+    });
+  },
+);
+
+describe(
+  "UI ergonomics: collapsible side panes, i18n (en/zh-CN), concise copy, and glyph icon accessibility",
+  { tags: ["mock"] },
+  () => {
+    it("independently collapses and expands left sidebar and right inspector panes", () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      const body = container.querySelector<HTMLElement>(".uml-body")!;
+      const sidebar = container.querySelector<HTMLElement>(".uml-sidebar")!;
+      const inspector = container.querySelector<HTMLElement>(".uml-inspector")!;
+
+      const leftToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-controls="uml-sidebar-pane"]',
+      )!;
+      const rightToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-controls="uml-inspector-pane"]',
+      )!;
+
+      expect(leftToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(rightToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(body.getAttribute("data-left-collapsed")).toBe("false");
+      expect(body.getAttribute("data-right-collapsed")).toBe("false");
+
+      // Collapse left only
+      act(() => {
+        leftToggle.click();
+      });
+      expect(leftToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(leftToggle.getAttribute("aria-label")).toBe("Show outline");
+      expect(body.getAttribute("data-left-collapsed")).toBe("true");
+      expect(sidebar.getAttribute("data-collapsed")).toBe("true");
+      expect(sidebar.getAttribute("aria-hidden")).toBe("true");
+      expect(body.getAttribute("data-right-collapsed")).toBe("false");
+
+      // Collapse right as well
+      act(() => {
+        rightToggle.click();
+      });
+      expect(rightToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(rightToggle.getAttribute("aria-label")).toBe("Show inspector");
+      expect(body.getAttribute("data-right-collapsed")).toBe("true");
+      expect(inspector.getAttribute("data-collapsed")).toBe("true");
+      expect(inspector.getAttribute("aria-hidden")).toBe("true");
+
+      // Re-expand both
+      act(() => {
+        leftToggle.click();
+        rightToggle.click();
+      });
+      expect(body.getAttribute("data-left-collapsed")).toBe("false");
+      expect(body.getAttribute("data-right-collapsed")).toBe("false");
+      expect(sidebar.getAttribute("aria-hidden")).toBeNull();
+      expect(inspector.getAttribute("aria-hidden")).toBeNull();
+    });
+
+    it("resolves locale from hostContext/navigator and switches consistently between en and zh-CN", () => {
+      expect(resolveLocale("zh-CN", "en-US")).toBe("zh-CN");
+      expect(resolveLocale("zh-TW", "en-US")).toBe("zh-CN");
+      expect(resolveLocale("en-US", "zh-CN")).toBe("en");
+      expect(resolveLocale(undefined, "zh-Hans")).toBe("zh-CN");
+      expect(resolveLocale("", "fr-FR")).toBe("en");
+
+      const trEn = createTranslator("en");
+      expect(trEn("status.saved", { rev: 3, cid: "bafy123" })).toBe(
+        "Saved r3 (bafy123…)",
+      );
+      expect(trEn("status.saved", { rev: 3 })).toBe("Saved r3 ({cid}…)");
+
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      const studio = container.querySelector<HTMLElement>(".uml-studio")!;
+      expect(studio.getAttribute("data-locale")).toBe("en");
+      expect(container.querySelector(".uml-inspector")?.textContent).toContain(
+        "Inspector",
+      );
+
+      // Host context locale change updates UI when not manually overridden
+      act(() => {
+        mock.emitHostContext({ theme: "light", locale: "zh-CN" });
+      });
+      expect(studio.getAttribute("data-locale")).toBe("zh-CN");
+      expect(container.querySelector(".uml-inspector")?.textContent).toContain(
+        "属性",
+      );
+      expect(
+        container.querySelector('button[aria-label="自动排版"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="导出 SVG"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('button[aria-label="折叠大纲"]'),
+      ).not.toBeNull();
+
+      // Manual toggle switches back to English and overrides host locale
+      const localeBtn = container.querySelector<HTMLButtonElement>(
+        "button.uml-btn--locale",
+      )!;
+      expect(localeBtn.textContent).toBe("EN");
+      act(() => {
+        localeBtn.click();
+      });
+      expect(studio.getAttribute("data-locale")).toBe("en");
+      expect(localeBtn.textContent).toBe("中");
+      expect(
+        container.querySelector('button[aria-label="Auto-layout"]'),
+      ).not.toBeNull();
+
+      // Toggle again to zh-CN
+      act(() => {
+        localeBtn.click();
+      });
+      expect(studio.getAttribute("data-locale")).toBe("zh-CN");
+      expect(container.textContent).toContain("保存");
+    });
+
+    it("provides accessible aria-label, title, and decorative SVG glyph icons on all icon buttons", () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+
+      const iconButtons = container.querySelectorAll<HTMLButtonElement>(
+        "button.uml-btn--icon",
+      );
+      expect(iconButtons.length).toBeGreaterThanOrEqual(8);
+      for (const btn of iconButtons) {
+        expect(btn.getAttribute("aria-label")?.trim().length).toBeGreaterThan(
+          0,
+        );
+        expect(btn.getAttribute("title")?.trim().length).toBeGreaterThan(0);
+        const svg = btn.querySelector("svg.uml-icon");
+        expect(svg).not.toBeNull();
+        expect(svg?.getAttribute("aria-hidden")).toBe("true");
+      }
     });
   },
 );
