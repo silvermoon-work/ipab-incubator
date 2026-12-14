@@ -14,7 +14,11 @@ import {
 } from "../context/selection-context.js";
 import { exportSvg } from "../export/svg.js";
 import { alignStateNodes, type StateAlignMode } from "../operators.js";
-import type { StateNodeLayout, UmlDocument } from "../schema.js";
+import {
+  formatTransitionLabel,
+  type StateNodeLayout,
+  type UmlDocument,
+} from "../schema.js";
 import { InspectorPanel } from "./InspectorPanel.js";
 import { MermaidDialog } from "./MermaidDialog.js";
 import { SequenceDiagramCanvas } from "./SequenceDiagramCanvas.js";
@@ -263,6 +267,21 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
 
   const theme = hostContext.theme === "dark" ? "dark" : "light";
 
+  const activeStateMachine =
+    activeView?.kind === "state"
+      ? doc.backbone.stateMachines.find(
+          (m) => m.id === activeView.stateMachineId,
+        )
+      : undefined;
+  const activeInteraction =
+    activeView?.kind === "sequence"
+      ? doc.backbone.interactions.find(
+          (item) => item.id === activeView.interactionId,
+        )
+      : undefined;
+  const eventMap = new Map(doc.backbone.events.map((e) => [e.id, e]));
+  const entityMap = new Map(doc.backbone.entities.map((e) => [e.id, e]));
+
   return (
     <div className="uml-studio" data-theme={theme} data-mode={effectiveMode}>
       <header className="uml-toolbar">
@@ -399,8 +418,10 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
 
       <div className="uml-body">
         <aside className="uml-sidebar" aria-label="Logic Backbone Navigator">
-          <div>
-            <h2 className="uml-section-title">Views ({doc.views.length})</h2>
+          <details open className="uml-collapsible">
+            <summary className="uml-collapsible-summary">
+              Views ({doc.views.length})
+            </summary>
             <ul className="uml-tree-list">
               {doc.views.map((v) => (
                 <li key={v.id}>
@@ -409,44 +430,303 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
                     className={`uml-tree-item${
                       v.id === resolvedViewId ? " uml-tree-item--active" : ""
                     }`}
+                    title={v.title}
                     onClick={() => {
                       handleSwitchView(v.id);
                     }}
                   >
-                    <span>{v.title}</span>
+                    <span className="uml-tree-label">{v.title}</span>
                     <span className="uml-tree-meta">{v.kind}</span>
                   </button>
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
 
-          <div>
-            <h2 className="uml-section-title">
+          {activeView && (
+            <details
+              open
+              className="uml-collapsible"
+              aria-label="Diagram Outline"
+            >
+              <summary className="uml-collapsible-summary">Outline</summary>
+
+              {activeStateMachine && (
+                <>
+                  <div className="uml-outline-group">
+                    <div className="uml-outline-group-label">
+                      States ({activeStateMachine.states.length})
+                    </div>
+                    <ul className="uml-tree-list">
+                      {activeStateMachine.states.map((s) => {
+                        const label = s.name || s.id;
+                        const isSelected =
+                          selection?.elementKind === "state" &&
+                          selection.elementId === s.id;
+                        return (
+                          <li key={s.id}>
+                            <button
+                              type="button"
+                              className={`uml-tree-item${
+                                isSelected ? " uml-tree-item--active" : ""
+                              }`}
+                              data-uml-id={s.id}
+                              data-uml-kind="state"
+                              title={label}
+                              onClick={() => {
+                                setSelection({
+                                  elementKind: "state",
+                                  elementId: s.id,
+                                  label,
+                                });
+                              }}
+                            >
+                              <span className="uml-tree-label">{label}</span>
+                              <span className="uml-tree-meta">{s.kind}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+
+                  <div className="uml-outline-group">
+                    <div className="uml-outline-group-label">
+                      Transitions ({activeStateMachine.transitions.length})
+                    </div>
+                    <ul className="uml-tree-list">
+                      {activeStateMachine.transitions.map((tr) => {
+                        const label =
+                          formatTransitionLabel(
+                            tr,
+                            tr.eventId ? eventMap.get(tr.eventId) : undefined,
+                          ) || `${tr.sourceStateId}→${tr.targetStateId}`;
+                        const isSelected =
+                          selection?.elementKind === "transition" &&
+                          selection.elementId === tr.id;
+                        return (
+                          <li key={tr.id}>
+                            <button
+                              type="button"
+                              className={`uml-tree-item${
+                                isSelected ? " uml-tree-item--active" : ""
+                              }`}
+                              data-uml-id={tr.id}
+                              data-uml-kind="transition"
+                              title={label}
+                              onClick={() => {
+                                setSelection({
+                                  elementKind: "transition",
+                                  elementId: tr.id,
+                                  label,
+                                });
+                              }}
+                            >
+                              <span className="uml-tree-label">⟶ {label}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </>
+              )}
+
+              {activeInteraction && (
+                <>
+                  <div className="uml-outline-group">
+                    <div className="uml-outline-group-label">
+                      Participants ({activeInteraction.participants.length})
+                    </div>
+                    <ul className="uml-tree-list">
+                      {[...activeInteraction.participants]
+                        .sort((a, b) => a.order - b.order)
+                        .map((p) => {
+                          const label =
+                            p.alias ||
+                            entityMap.get(p.entityId)?.name ||
+                            p.entityId;
+                          const isSelected =
+                            selection?.elementKind === "participant" &&
+                            selection.elementId === p.id;
+                          return (
+                            <li key={p.id}>
+                              <button
+                                type="button"
+                                className={`uml-tree-item${
+                                  isSelected ? " uml-tree-item--active" : ""
+                                }`}
+                                data-uml-id={p.id}
+                                data-uml-kind="participant"
+                                title={label}
+                                onClick={() => {
+                                  setSelection({
+                                    elementKind: "participant",
+                                    elementId: p.id,
+                                    label,
+                                  });
+                                }}
+                              >
+                                <span className="uml-tree-label">{label}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  </div>
+
+                  <div className="uml-outline-group">
+                    <div className="uml-outline-group-label">
+                      Messages ({activeInteraction.messages.length})
+                    </div>
+                    <ul className="uml-tree-list">
+                      {[...activeInteraction.messages]
+                        .sort((a, b) => a.order - b.order)
+                        .map((m) => {
+                          const isSelected =
+                            selection?.elementKind === "message" &&
+                            selection.elementId === m.id;
+                          return (
+                            <li key={m.id}>
+                              <button
+                                type="button"
+                                className={`uml-tree-item${
+                                  isSelected ? " uml-tree-item--active" : ""
+                                }`}
+                                data-uml-id={m.id}
+                                data-uml-kind="message"
+                                title={m.label}
+                                onClick={() => {
+                                  setSelection({
+                                    elementKind: "message",
+                                    elementId: m.id,
+                                    label: m.label,
+                                  });
+                                }}
+                              >
+                                <span className="uml-tree-label">
+                                  {m.label}
+                                </span>
+                                <span className="uml-tree-meta">{m.kind}</span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  </div>
+
+                  {activeInteraction.fragments.length > 0 && (
+                    <div className="uml-outline-group">
+                      <div className="uml-outline-group-label">
+                        Fragments ({activeInteraction.fragments.length})
+                      </div>
+                      <ul className="uml-tree-list">
+                        {activeInteraction.fragments.map((frag) => {
+                          const label = `${frag.kind}: ${frag.label}`;
+                          const isSelected =
+                            selection?.elementKind === "fragment" &&
+                            selection.elementId === frag.id;
+                          return (
+                            <li key={frag.id}>
+                              <button
+                                type="button"
+                                className={`uml-tree-item${
+                                  isSelected ? " uml-tree-item--active" : ""
+                                }`}
+                                data-uml-id={frag.id}
+                                data-uml-kind="fragment"
+                                title={label}
+                                onClick={() => {
+                                  setSelection({
+                                    elementKind: "fragment",
+                                    elementId: frag.id,
+                                    label,
+                                  });
+                                }}
+                              >
+                                <span className="uml-tree-label">
+                                  {frag.label}
+                                </span>
+                                <span className="uml-tree-meta">
+                                  {frag.kind}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+
+                  {activeInteraction.stateInvariants.length > 0 && (
+                    <div className="uml-outline-group">
+                      <div className="uml-outline-group-label">
+                        Invariants ({activeInteraction.stateInvariants.length})
+                      </div>
+                      <ul className="uml-tree-list">
+                        {activeInteraction.stateInvariants.map((inv) => {
+                          const isSelected =
+                            selection?.elementKind === "stateInvariant" &&
+                            selection.elementId === inv.id;
+                          return (
+                            <li key={inv.id}>
+                              <button
+                                type="button"
+                                className={`uml-tree-item${
+                                  isSelected ? " uml-tree-item--active" : ""
+                                }`}
+                                data-uml-id={inv.id}
+                                data-uml-kind="stateInvariant"
+                                title={inv.label}
+                                onClick={() => {
+                                  setSelection({
+                                    elementKind: "stateInvariant",
+                                    elementId: inv.id,
+                                    label: inv.label,
+                                  });
+                                }}
+                              >
+                                <span className="uml-tree-label">
+                                  {inv.label}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </details>
+          )}
+
+          <details className="uml-collapsible">
+            <summary className="uml-collapsible-summary">
               Entities ({doc.backbone.entities.length})
-            </h2>
+            </summary>
             <ul className="uml-tree-list">
               {doc.backbone.entities.map((ent) => (
-                <li key={ent.id} className="uml-tree-item">
-                  <span>{ent.name}</span>
+                <li key={ent.id} className="uml-tree-item" title={ent.name}>
+                  <span className="uml-tree-label">{ent.name}</span>
                   <span className="uml-tree-meta">{ent.kind}</span>
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
 
-          <div>
-            <h2 className="uml-section-title">
+          <details className="uml-collapsible">
+            <summary className="uml-collapsible-summary">
               Events ({doc.backbone.events.length})
-            </h2>
+            </summary>
             <ul className="uml-tree-list">
               {doc.backbone.events.map((evt) => (
-                <li key={evt.id} className="uml-tree-item">
-                  <span>{evt.name}</span>
+                <li key={evt.id} className="uml-tree-item" title={evt.name}>
+                  <span className="uml-tree-label">{evt.name}</span>
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
         </aside>
 
         <main className="uml-canvas-stage">

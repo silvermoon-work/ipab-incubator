@@ -1454,5 +1454,128 @@ describe(
       expect(exportSvgBtn.disabled).toBe(false);
       expect(exportMermaidBtn.disabled).toBe(false);
     });
+
+    it("removes the top state bubble strip and renders interactive State and Sequence Outlines in the collapsible left sidebar", () => {
+      const mock = createMockViewerRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="viewer" runtime={mock.runtime} />,
+      );
+
+      // State canvas keeps only its single compact top bar (no bubble strip)
+      const stateCanvas = container.querySelector('[data-canvas-kind="state"]');
+      expect(stateCanvas).not.toBeNull();
+      expect(
+        container.querySelector('[aria-label="State Diagram Elements"]'),
+      ).toBeNull();
+      expect(stateCanvas!.querySelectorAll(".uml-canvas-subbar")).toHaveLength(
+        1,
+      );
+
+      // Left sidebar Outline lists States and Transitions and selects them
+      const outline = container.querySelector<HTMLDetailsElement>(
+        '.uml-sidebar details[aria-label="Diagram Outline"]',
+      );
+      expect(outline).not.toBeNull();
+      expect(outline!.open).toBe(true);
+
+      const stateOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="state"][data-uml-id="confirmed"]',
+      )!;
+      expect(stateOutlineBtn).not.toBeNull();
+      act(() => {
+        stateOutlineBtn.click();
+      });
+      expect(stateOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+      expect(container.querySelector(".uml-inspector")?.textContent).toContain(
+        "Confirmed",
+      );
+      const statePayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(statePayload.selection).toMatchObject({
+        elementKind: "state",
+        elementId: "confirmed",
+      });
+
+      const trOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="transition"][data-uml-id="tr-approved"]',
+      )!;
+      expect(trOutlineBtn).not.toBeNull();
+      act(() => {
+        trOutlineBtn.click();
+      });
+      expect(trOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+      const trPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(trPayload.selection).toMatchObject({
+        elementKind: "transition",
+        elementId: "tr-approved",
+      });
+
+      // Switch to Sequence View -> Outline updates to Participants, Messages, Fragments, and Invariants
+      clickButtonByText(container, "Checkout & Payment Flow");
+
+      const partOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="participant"][data-uml-id="p-order-service"]',
+      )!;
+      expect(partOutlineBtn).not.toBeNull();
+      act(() => {
+        partOutlineBtn.click();
+      });
+      expect(partOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+      const partPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(partPayload.selection).toMatchObject({
+        elementKind: "participant",
+        elementId: "p-order-service",
+      });
+
+      const msgOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="message"][data-uml-id="msg-payment-approved"]',
+      )!;
+      expect(msgOutlineBtn).not.toBeNull();
+      act(() => {
+        msgOutlineBtn.click();
+      });
+      expect(msgOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+      expect(container.querySelector(".uml-inspector")?.textContent).toContain(
+        "Payment Approved",
+      );
+      const msgPayload = mock.scheduleModelContext.mock.calls.at(-1)![0]!
+        .structuredContent as unknown as SelectionModelContextPayload;
+      expect(msgPayload.selection).toMatchObject({
+        elementKind: "message",
+        elementId: "msg-payment-approved",
+      });
+
+      const fragOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="fragment"][data-uml-id="frag-payment-outcome"]',
+      )!;
+      expect(fragOutlineBtn).not.toBeNull();
+      act(() => {
+        fragOutlineBtn.click();
+      });
+      expect(fragOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+
+      const invOutlineBtn = outline!.querySelector<HTMLButtonElement>(
+        'button[data-uml-kind="stateInvariant"][data-uml-id="inv-confirmed"]',
+      )!;
+      expect(invOutlineBtn).not.toBeNull();
+      act(() => {
+        invOutlineBtn.click();
+      });
+      expect(invOutlineBtn.classList.contains("uml-tree-item--active")).toBe(
+        true,
+      );
+    });
   },
 );

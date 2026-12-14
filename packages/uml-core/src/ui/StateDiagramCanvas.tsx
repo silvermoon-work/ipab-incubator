@@ -445,69 +445,6 @@ export function StateDiagramCanvas(
         )}
       </div>
 
-      {/* Accessible quick-selection strip for keyboard & screen readers */}
-      <div
-        className="uml-canvas-subbar"
-        aria-label="State Diagram Elements"
-        style={{ background: "var(--uml-bg)" }}
-      >
-        <div className="uml-toolbar-group">
-          {stateMachine.states.map((s) => (
-            <button
-              key={s.id}
-              type="button"
-              className={`uml-btn uml-btn--sm${
-                selection?.elementKind === "state" &&
-                selection.elementId === s.id
-                  ? " uml-btn--primary"
-                  : ""
-              }`}
-              data-uml-id={s.id}
-              data-uml-kind="state"
-              onClick={() => {
-                onSelect({
-                  elementKind: "state",
-                  elementId: s.id,
-                  label: s.name || s.id,
-                });
-              }}
-            >
-              {s.name || s.id}
-            </button>
-          ))}
-          {stateMachine.transitions.map((tr) => {
-            const label =
-              formatTransitionLabel(
-                tr,
-                tr.eventId ? eventMap.get(tr.eventId) : undefined,
-              ) || `${tr.sourceStateId}→${tr.targetStateId}`;
-            return (
-              <button
-                key={tr.id}
-                type="button"
-                className={`uml-btn uml-btn--sm${
-                  selection?.elementKind === "transition" &&
-                  selection.elementId === tr.id
-                    ? " uml-btn--primary"
-                    : ""
-                }`}
-                data-uml-id={tr.id}
-                data-uml-kind="transition"
-                onClick={() => {
-                  onSelect({
-                    elementKind: "transition",
-                    elementId: tr.id,
-                    label,
-                  });
-                }}
-              >
-                ⟶ {label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
       <div className="uml-flow-wrapper">
         <ReactFlow
           nodes={flowNodes}
