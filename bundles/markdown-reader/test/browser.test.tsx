@@ -42,6 +42,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.mocked(connectMcpAppView).mockResolvedValue({
     callTool: vi.fn(async (_name: string, args?: Record<string, unknown>) => ({
+      content: [],
       structuredContent: {
         value: await request(String(args?.method), args?.value),
       },

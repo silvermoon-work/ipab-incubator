@@ -1,4 +1,4 @@
-import { defineEditor } from "@ipab/open-sdk/editor";
+import { defineEditor, type CallToolResult } from "@ipab/open-sdk/editor";
 import {
   alignStateNodes,
   autoLayoutStateView,
@@ -184,6 +184,13 @@ const importMermaidInputSchema = z
   })
   .strict();
 
+function structuredResult(data: unknown): CallToolResult {
+  return {
+    content: [],
+    structuredContent: stripUndefinedDeep(data) as Record<string, unknown>,
+  };
+}
+
 export const umlEditor = defineEditor({
   name: "ipab-uml-editor",
   version: "1.0.0",
@@ -195,108 +202,121 @@ export const umlEditor = defineEditor({
         "Read high-level UML document metadata, Backbone counts, view list, and cross-view link count.",
       input: emptySchema,
       viewUri: UML_EDITOR_URI,
-      execute: (model) => getDocumentSummary(model),
+      execute: (model) => structuredResult(getDocumentSummary(model)),
     },
     get_backbone: {
       description:
         "Read the pure semantic Logic Backbone (all sections or filtered to entities, events, stateMachines, or interactions).",
       input: getBackboneInputSchema,
       execute: (model, input) =>
-        getBackbone(
-          model,
-          input.section !== undefined ? { section: input.section } : undefined,
+        structuredResult(
+          getBackbone(
+            model,
+            input.section !== undefined
+              ? { section: input.section }
+              : undefined,
+          ),
         ),
     },
     get_view: {
       description:
         "Read a diagram view configuration, its underlying semantic slice, and resolved cross-view links.",
       input: getViewInputSchema,
-      execute: (model, input) => getView(model, { viewId: input.viewId }),
+      execute: (model, input) =>
+        structuredResult(getView(model, { viewId: input.viewId })),
     },
     inspect_element: {
       description:
         "Inspect a single UML element's semantics, layout, neighbors, and bidirectional cross-view links.",
       input: inspectElementInputSchema,
       execute: (model, input) =>
-        inspectElement(model, {
-          elementId: input.elementId,
-          ...(input.viewId !== undefined ? { viewId: input.viewId } : {}),
-        }),
+        structuredResult(
+          inspectElement(model, {
+            elementId: input.elementId,
+            ...(input.viewId !== undefined ? { viewId: input.viewId } : {}),
+          }),
+        ),
     },
     inspect_view_layout: {
       description:
         "Inspect spatial layout quality for a State or Sequence view (overlaps, tight spacing, unpositioned nodes, bounding box).",
       input: getViewInputSchema,
       execute: (model, input) =>
-        inspectViewLayout(model, { viewId: input.viewId }),
+        structuredResult(inspectViewLayout(model, { viewId: input.viewId })),
     },
     validate_document: {
       description:
         "Run full deterministic referential integrity and structural validation across the UML document.",
       input: emptySchema,
-      execute: (model) => validateDocument(model),
+      execute: (model) => structuredResult(validateDocument(model)),
     },
     export_svg: {
       description:
         "Export a full view or cropped elementIds subgraph as a deterministic, self-contained SVG string.",
       input: exportSvgInputSchema,
       execute: (model, input) =>
-        exportSvg(model, {
-          viewId: input.viewId,
-          ...(input.elementIds !== undefined
-            ? { elementIds: input.elementIds }
-            : {}),
-          ...(input.padding !== undefined ? { padding: input.padding } : {}),
-        }),
+        structuredResult(
+          exportSvg(model, {
+            viewId: input.viewId,
+            ...(input.elementIds !== undefined
+              ? { elementIds: input.elementIds }
+              : {}),
+            ...(input.padding !== undefined ? { padding: input.padding } : {}),
+          }),
+        ),
     },
     export_mermaid: {
       description:
         "Export a State or Sequence view as Mermaid stateDiagram-v2 or sequenceDiagram syntax.",
       input: getViewInputSchema,
-      execute: (model, input) => exportMermaid(model, input.viewId),
+      execute: (model, input) =>
+        structuredResult(exportMermaid(model, input.viewId)),
     },
   },
   operators: {
     update_document_meta: {
       description: "Update the UML document title and/or description.",
       input: updateDocumentMetaInputSchema,
-      apply: (prev, input) =>
-        updateDocumentMeta(prev, {
+      apply: (prev, input) => ({
+        model: updateDocumentMeta(prev, {
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined
             ? { description: input.description }
             : {}),
         }),
+      }),
     },
     upsert_entity: {
       description: "Create or update a shared entity in the Logic Backbone.",
       input: umlEntitySchema,
-      apply: (prev, input) =>
-        upsertEntity(prev, stripUndefinedDeep(input) as UmlEntity),
+      apply: (prev, input) => ({
+        model: upsertEntity(prev, stripUndefinedDeep(input) as UmlEntity),
+      }),
     },
     delete_entity: {
       description:
         "Delete an unreferenced entity from the Logic Backbone (fails if referenced by a participant or state machine).",
       input: z.object({ entityId: nonEmptyId }).strict(),
-      apply: (prev, input) => deleteEntity(prev, input),
+      apply: (prev, input) => ({ model: deleteEntity(prev, input) }),
     },
     upsert_event: {
       description: "Create or update a shared event in the Logic Backbone.",
       input: umlEventSchema,
-      apply: (prev, input) =>
-        upsertEvent(prev, stripUndefinedDeep(input) as UmlEvent),
+      apply: (prev, input) => ({
+        model: upsertEvent(prev, stripUndefinedDeep(input) as UmlEvent),
+      }),
     },
     delete_event: {
       description:
         "Delete an event from the Logic Backbone and clear eventId references.",
       input: z.object({ eventId: nonEmptyId }).strict(),
-      apply: (prev, input) => deleteEvent(prev, input),
+      apply: (prev, input) => ({ model: deleteEvent(prev, input) }),
     },
     create_state_machine: {
       description: "Create a new empty state machine in the Logic Backbone.",
       input: createStateMachineInputSchema,
-      apply: (prev, input) =>
-        createStateMachine(prev, {
+      apply: (prev, input) => ({
+        model: createStateMachine(prev, {
           id: input.id,
           name: input.name,
           ...(input.ownerEntityId !== undefined
@@ -306,17 +326,19 @@ export const umlEditor = defineEditor({
             ? { description: input.description }
             : {}),
         }),
+      }),
     },
     upsert_state: {
       description: "Create or update a state inside a state machine.",
       input: z
         .object({ stateMachineId: nonEmptyId, state: umlStateSchema })
         .strict(),
-      apply: (prev, input) =>
-        upsertState(prev, {
+      apply: (prev, input) => ({
+        model: upsertState(prev, {
           stateMachineId: input.stateMachineId,
           state: stripUndefinedDeep(input.state) as UmlState,
         }),
+      }),
     },
     delete_state: {
       description:
@@ -324,7 +346,7 @@ export const umlEditor = defineEditor({
       input: z
         .object({ stateMachineId: nonEmptyId, stateId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteState(prev, input),
+      apply: (prev, input) => ({ model: deleteState(prev, input) }),
     },
     upsert_transition: {
       description: "Create or update a transition inside a state machine.",
@@ -334,11 +356,12 @@ export const umlEditor = defineEditor({
           transition: umlTransitionSchema,
         })
         .strict(),
-      apply: (prev, input) =>
-        upsertTransition(prev, {
+      apply: (prev, input) => ({
+        model: upsertTransition(prev, {
           stateMachineId: input.stateMachineId,
           transition: stripUndefinedDeep(input.transition) as UmlTransition,
         }),
+      }),
     },
     delete_transition: {
       description:
@@ -346,20 +369,21 @@ export const umlEditor = defineEditor({
       input: z
         .object({ stateMachineId: nonEmptyId, transitionId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteTransition(prev, input),
+      apply: (prev, input) => ({ model: deleteTransition(prev, input) }),
     },
     create_interaction: {
       description:
         "Create a new empty sequence interaction in the Logic Backbone.",
       input: createInteractionInputSchema,
-      apply: (prev, input) =>
-        createInteraction(prev, {
+      apply: (prev, input) => ({
+        model: createInteraction(prev, {
           id: input.id,
           name: input.name,
           ...(input.description !== undefined
             ? { description: input.description }
             : {}),
         }),
+      }),
     },
     upsert_participant: {
       description: "Create or update a participant in a sequence interaction.",
@@ -369,11 +393,12 @@ export const umlEditor = defineEditor({
           participant: umlParticipantSchema,
         })
         .strict(),
-      apply: (prev, input) =>
-        upsertParticipant(prev, {
+      apply: (prev, input) => ({
+        model: upsertParticipant(prev, {
           interactionId: input.interactionId,
           participant: stripUndefinedDeep(input.participant) as UmlParticipant,
         }),
+      }),
     },
     reorder_participants: {
       description:
@@ -384,7 +409,7 @@ export const umlEditor = defineEditor({
           participantIds: z.array(nonEmptyId),
         })
         .strict(),
-      apply: (prev, input) => reorderParticipants(prev, input),
+      apply: (prev, input) => ({ model: reorderParticipants(prev, input) }),
     },
     delete_participant: {
       description:
@@ -392,18 +417,19 @@ export const umlEditor = defineEditor({
       input: z
         .object({ interactionId: nonEmptyId, participantId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteParticipant(prev, input),
+      apply: (prev, input) => ({ model: deleteParticipant(prev, input) }),
     },
     upsert_message: {
       description: "Create or update a message in a sequence interaction.",
       input: z
         .object({ interactionId: nonEmptyId, message: umlMessageSchema })
         .strict(),
-      apply: (prev, input) =>
-        upsertMessage(prev, {
+      apply: (prev, input) => ({
+        model: upsertMessage(prev, {
           interactionId: input.interactionId,
           message: stripUndefinedDeep(input.message) as UmlMessage,
         }),
+      }),
     },
     reorder_messages: {
       description: "Reorder messages in a sequence interaction.",
@@ -413,7 +439,7 @@ export const umlEditor = defineEditor({
           messageIds: z.array(nonEmptyId),
         })
         .strict(),
-      apply: (prev, input) => reorderMessages(prev, input),
+      apply: (prev, input) => ({ model: reorderMessages(prev, input) }),
     },
     delete_message: {
       description:
@@ -421,7 +447,7 @@ export const umlEditor = defineEditor({
       input: z
         .object({ interactionId: nonEmptyId, messageId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteMessage(prev, input),
+      apply: (prev, input) => ({ model: deleteMessage(prev, input) }),
     },
     link_message_transition: {
       description:
@@ -433,7 +459,7 @@ export const umlEditor = defineEditor({
           triggersTransition: umlTransitionRefSchema.nullable(),
         })
         .strict(),
-      apply: (prev, input) => linkMessageTransition(prev, input),
+      apply: (prev, input) => ({ model: linkMessageTransition(prev, input) }),
     },
     upsert_fragment: {
       description:
@@ -441,11 +467,12 @@ export const umlEditor = defineEditor({
       input: z
         .object({ interactionId: nonEmptyId, fragment: umlFragmentSchema })
         .strict(),
-      apply: (prev, input) =>
-        upsertFragment(prev, {
+      apply: (prev, input) => ({
+        model: upsertFragment(prev, {
           interactionId: input.interactionId,
           fragment: stripUndefinedDeep(input.fragment) as UmlFragment,
         }),
+      }),
     },
     delete_fragment: {
       description:
@@ -453,7 +480,7 @@ export const umlEditor = defineEditor({
       input: z
         .object({ interactionId: nonEmptyId, fragmentId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteFragment(prev, input),
+      apply: (prev, input) => ({ model: deleteFragment(prev, input) }),
     },
     upsert_state_invariant: {
       description:
@@ -464,56 +491,59 @@ export const umlEditor = defineEditor({
           stateInvariant: umlStateInvariantSchema,
         })
         .strict(),
-      apply: (prev, input) =>
-        upsertStateInvariant(prev, {
+      apply: (prev, input) => ({
+        model: upsertStateInvariant(prev, {
           interactionId: input.interactionId,
           stateInvariant: stripUndefinedDeep(
             input.stateInvariant,
           ) as UmlStateInvariant,
         }),
+      }),
     },
     delete_state_invariant: {
       description: "Delete a state invariant from a sequence interaction.",
       input: z
         .object({ interactionId: nonEmptyId, stateInvariantId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteStateInvariant(prev, input),
+      apply: (prev, input) => ({ model: deleteStateInvariant(prev, input) }),
     },
     upsert_note: {
       description: "Create or update a note in a sequence interaction.",
       input: z
         .object({ interactionId: nonEmptyId, note: umlNoteSchema })
         .strict(),
-      apply: (prev, input) =>
-        upsertNote(prev, {
+      apply: (prev, input) => ({
+        model: upsertNote(prev, {
           interactionId: input.interactionId,
           note: stripUndefinedDeep(input.note) as UmlNote,
         }),
+      }),
     },
     delete_note: {
       description: "Delete a note from a sequence interaction.",
       input: z
         .object({ interactionId: nonEmptyId, noteId: nonEmptyId })
         .strict(),
-      apply: (prev, input) => deleteNote(prev, input),
+      apply: (prev, input) => ({ model: deleteNote(prev, input) }),
     },
     create_view: {
       description: "Add a new State or Sequence view to the UML document.",
       input: umlViewSchema,
-      apply: (prev, input) =>
-        createView(prev, stripUndefinedDeep(input) as UmlView),
+      apply: (prev, input) => ({
+        model: createView(prev, stripUndefinedDeep(input) as UmlView),
+      }),
     },
     delete_view: {
       description: "Remove a view from the UML document.",
       input: getViewInputSchema,
-      apply: (prev, input) => deleteView(prev, input),
+      apply: (prev, input) => ({ model: deleteView(prev, input) }),
     },
     update_state_layout: {
       description:
         "Persist state node coordinates, edge waypoints/label offsets, or layout direction on a State view.",
       input: updateStateLayoutInputSchema,
-      apply: (prev, input) =>
-        updateStateLayout(prev, {
+      apply: (prev, input) => ({
+        model: updateStateLayout(prev, {
           viewId: input.viewId,
           ...(input.direction !== undefined
             ? { direction: input.direction }
@@ -535,36 +565,39 @@ export const umlEditor = defineEditor({
               }
             : {}),
         }),
+      }),
     },
     align_state_nodes: {
       description:
         "Align or evenly distribute selected state nodes on a State view.",
       input: alignStateNodesInputSchema,
-      apply: (prev, input) => alignStateNodes(prev, input),
+      apply: (prev, input) => ({ model: alignStateNodes(prev, input) }),
     },
     auto_layout_state_view: {
       description:
         "Compute deterministic ELK layered layout for a State view and persist node/edge geometry.",
       input: autoLayoutStateViewInputSchema,
-      apply: (prev, input) =>
-        autoLayoutStateView(prev, {
+      apply: async (prev, input) => ({
+        model: await autoLayoutStateView(prev, {
           viewId: input.viewId,
           ...(input.direction !== undefined
             ? { direction: input.direction }
             : {}),
         }),
+      }),
     },
     update_sequence_layout: {
       description:
         "Update participant order, spacing, or collapsed fragments on a Sequence view.",
       input: updateSequenceLayoutInputSchema,
-      apply: (prev, input) =>
-        updateSequenceLayout(prev, {
+      apply: (prev, input) => ({
+        model: updateSequenceLayout(prev, {
           viewId: input.viewId,
           layout: stripUndefinedDeep(
             input.layout,
           ) as Partial<SequenceViewLayout>,
         }),
+      }),
     },
     import_mermaid: {
       description:
@@ -579,7 +612,7 @@ export const umlEditor = defineEditor({
             ? { mergeIntoBackbone: input.mergeIntoBackbone }
             : {}),
         });
-        return result.document;
+        return { model: result.document };
       },
     },
   },

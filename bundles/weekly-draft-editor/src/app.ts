@@ -52,18 +52,27 @@ export const draftEditor = defineEditor({
       description: "Read the shared draft and its content hash.",
       input: empty,
       viewUri: DRAFT_VIEW_URI,
-      execute: (model) => ({ draft: model, hash: hashDraft(model) }),
+      execute: (model) => ({
+        content: [],
+        structuredContent: { draft: model, hash: hashDraft(model) },
+      }),
     },
     validate_submission: {
       description: "Validate the shared draft for submission readiness.",
       input: empty,
-      execute: (model) => validateSubmission(model),
+      execute: (model) => ({
+        content: [],
+        structuredContent: validateSubmission(model),
+      }),
     },
     prepare_contribution: {
       description:
         "Prepare WORKING draft fields only. For delivery, save and reopen that exact saved CID first. Does not upload or publish.",
       input: empty,
-      execute: (model) => contribution(model),
+      execute: (model) => ({
+        content: [],
+        structuredContent: contribution(model),
+      }),
     },
   },
   operators: {
@@ -71,7 +80,7 @@ export const draftEditor = defineEditor({
       description:
         "Replace fields using the hash from read_draft. Attachments are read-only; stale hashes fail.",
       input: updateDraftInputSchema,
-      apply: (prev, input) => applyDraftUpdate(prev, input),
+      apply: (prev, input) => ({ model: applyDraftUpdate(prev, input) }),
     },
   },
   views: [

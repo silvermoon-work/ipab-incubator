@@ -169,13 +169,19 @@ export const bugEditor = defineEditor({
       description: "Read the Bug report metadata and sections without bytes.",
       input: empty,
       viewUri: BUG_VIEW_URI,
-      execute: (model) => ({ bug: model.bug }),
+      execute: (model) => ({
+        content: [],
+        structuredContent: { bug: model.bug },
+      }),
     },
     read_media: {
       description:
         "Read a bounded 24 KiB base64 chunk of a referenced media file.",
       input: readMediaSchema,
-      execute: (model, input) => readMediaChunk(model, input),
+      execute: (model, input) => ({
+        content: [],
+        structuredContent: readMediaChunk(model, input),
+      }),
     },
   },
   operators: {
@@ -183,13 +189,13 @@ export const bugEditor = defineEditor({
       description:
         "Replace Bug report fields using optimistic concurrency on previous Bug.",
       input: updateSchema,
-      apply: (prev, input) => applyUpdateBug(prev, input),
+      apply: (prev, input) => ({ model: applyUpdateBug(prev, input) }),
     },
     attach_media: {
       description:
         "Attach a base64-encoded image or video (up to 32 MiB total) to a Bug section with SHA-256 deduplication.",
       input: attachSchema,
-      apply: (prev, input) => applyAttachMedia(prev, input),
+      apply: (prev, input) => ({ model: applyAttachMedia(prev, input) }),
     },
   },
   views: [

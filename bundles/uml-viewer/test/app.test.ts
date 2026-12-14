@@ -133,10 +133,7 @@ describe("UML Viewer CAR & Daemon E2E", { tags: ["release-e2e"] }, () => {
         },
       });
       expect(summary.isError, JSON.stringify(summary)).not.toBe(true);
-      expect(
-        z.object({ result: z.unknown() }).parse(summary.structuredContent)
-          .result,
-      ).toMatchObject({
+      expect(summary.structuredContent).toMatchObject({
         id: "doc-order-checkout",
         counts: { entities: 5, events: 5, views: 2 },
       });

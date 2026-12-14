@@ -51,10 +51,7 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
           arguments: { sessionId, tool, arguments: args },
         });
         expect(result.isError, JSON.stringify(result)).not.toBe(true);
-        return ui
-          ? result.structuredContent
-          : z.object({ result: z.unknown() }).parse(result.structuredContent)
-              .result;
+        return result.structuredContent;
       };
       const viewed = await work.client.callTool({
         name: "session_view",

@@ -225,7 +225,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       target: { uri: "ipab://local/drafts/weekly", writable: true },
     });
     const before = readDraftOutputSchema.parse(
-      await work.session.query("read_draft", {}),
+      (await work.session.query("read_draft", {})).structuredContent,
     );
     await work.session.apply("update_draft", {
       expectedModelHash: before.hash,
@@ -264,7 +264,9 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       bundleCid: snapshot.bundleCid,
     });
     expect(reopened.model).toEqual(filled);
-    expect(await reopened.query("prepare_contribution", {})).toMatchObject({
+    expect(
+      (await reopened.query("prepare_contribution", {})).structuredContent,
+    ).toMatchObject({
       fields: { title: filled.title },
     });
     await reopened.abort();

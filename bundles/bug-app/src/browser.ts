@@ -81,12 +81,16 @@ export function mountBug(
     const obsolete = () => epoch !== generation || stopped;
     do {
       if (obsolete()) return;
+      const response = await runtime.query("read_media", {
+        path: media.path,
+        offset,
+      });
       const next = z
         .object({
           data: z.string(),
           size: z.number().int().positive().max(MEDIA_LIMIT),
         })
-        .parse(await runtime.query("read_media", { path: media.path, offset }));
+        .parse(response.structuredContent);
       if (obsolete()) return;
       const bytes = new Uint8Array(decodeBase64(next.data));
       total = next.size;
