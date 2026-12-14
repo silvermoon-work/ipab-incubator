@@ -166,6 +166,12 @@ export async function renderViewSnapshot(
         { type: "image", data: pngBase64, mimeType: "image/png" },
       ],
       structuredContent: {
+        documentId: doc.id,
+        modelDigest: `sha256:${createHash("sha256").update(JSON.stringify(doc)).digest("hex")}`,
+        sessionId: null,
+        revision: null,
+        identitySource:
+          "model-digest; host sessionId/revision unavailable in SDK query context",
         viewId: view.id,
         viewKind: view.kind,
         width: rendered.width,
@@ -189,3 +195,4 @@ export async function renderViewSnapshot(
   /* c8 ignore next */
   throw new Error("Unreachable snapshot downscale state.");
 }
+import { createHash } from "node:crypto";

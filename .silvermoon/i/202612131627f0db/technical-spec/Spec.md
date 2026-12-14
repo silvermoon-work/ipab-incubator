@@ -1,4 +1,34 @@
-# 核心技术设计：Agent-Native UML Studio（Phase 1）与 Open SDK rc.4 升级
+# 核心技术设计：Agent-Native UML Studio 与统一几何返工
+
+## 返工契约（Q9–Q11；优先于下文迁移历史）
+
+当前运行基线为 Open SDK rc.5 / MCP Apps SDK rc.2 / CLI rc.23，不升级依赖。
+保留 React Flow 的拖拽、选择、连接与视口管理；不以更换技术栈替代根因修复。
+
+- 在 `packages/uml-core/src/layout/` 提供确定性 State 几何解析，输出绝对节点框、
+  完整边路径和标签矩形/锚点。React Flow 与 `exportSvg` 必须消费同一结果；
+  PNG 仅光栅化该 SVG。Sequence 继续共用 `computeSequenceGeometry`。
+- 所有节点种类在浏览器使用解析后的明确宽高，子节点保存父局部坐标。
+  自环、折线路径、`waypoints` 与 `labelOffset` 不得被 UI 另行计算覆盖。
+- 画布表面配色与 SVG/PNG 保持一致：State 与 Sequence 画布区域统一采用浅色纸张底
+  （`#ffffff`）及浅色网格点，未选中状态迁移边与箭头统一为 `#1e293b`（选中高亮
+  `#2563eb`），避免暗色宿主主题下初态圆点与连线对比度失效；外围工具栏、侧栏与
+  Inspector 仍跟随宿主亮/暗主题。
+- `update_state_layout` 识别端点及祖先移动：共同平移的路由整体平移；
+  单端或大小变化的路由重新锚定/路由，自环重算。显式提供的新边布局保留优先权。
+  拖拽中预览与松手提交使用相同变换，不能只在导出时修补陈旧坐标。
+- ELK 输入须包含真实尺寸与迁移标签占位，自环预留空间；共享标签放置应避免
+  状态文本、其他标签和无关边。布局报告增加标签/边问题，不将节点无碰撞等同可读。
+- 几何输出暴露稳定元素 ID，浏览器及 SVG 均可读出节点框、边路径和标签框；
+  回归使用模型坐标，消除 viewport 缩放/平移后误差上限为 1 CSS px。
+  字体/主题差异单独记录，不接受几何差异。
+- `render_view_snapshot` 明确 `viewId` 与模型身份。已检查发布的
+  `ViewerQuery.execute` 上下文仅含 `signal`，没有权威 sessionId/revision；
+  不引入重复修订计数器或信任调用者填写的身份。此 SDK 接口缺口须交主会话协调，
+  在获得公开能力之前明确标为未满足的重验门槛。
+- 生命周期调查仅检查 UML 的显式关闭入口与发布 SDK 行为；无外仓授权不修改
+  Daemon/Open SDK。无法从 `app_exit(0)`
+  唯一归因时保留“原因未确认”，不写修复成功。
 
 本文档回应 `research-scope/Spec.md`
 中标记为「用户关注」的核心问题（Q1–Q5），给出全仓依赖升级方案、两层 App
@@ -457,8 +487,9 @@ export interface SelectionModelContextPayload {
   - `composite`：可嵌套容器节点（利用 React Flow `parentId` 与
     `extent: "parent"`），带虚线/浅底内部区域展示子状态机。
 - **自定义边类型（`edgeTypes`）**：
-  - 标准迁移边：平滑贝塞尔/折线路径 + 箭头 + 居中可点击标签胶囊（`trigger [guard] / action`）；
-  - 自环边（`sourceStateId === targetStateId`）：在节点右上角绘制固定半径三次贝塞尔回路，避开节点边框与内部文字。
+  - 标准迁移边与自环均使用共享 State 几何的路径及标签锚点，不再调用
+    React Flow `getBezierPath` 生成另一套路径；保留可点击标签与跨图标记。
+  - 自环使用共享三次贝塞尔控制点，避开节点边框与内部文字。
 - **Viewer vs Editor 行为差异**：
   - Viewer：`nodesDraggable={false}`、`nodesConnectable={false}`、`elementsSelectable={true}`，支持平移、缩放、点击选中与跨图高亮；
   - Editor：启用节点拖拽（松手后提交

@@ -1,4 +1,4 @@
-# 调研范围：Agent-Native UML Studio（Phase 1）与 Open SDK rc.4 升级
+# 调研范围：Agent-Native UML Studio 与人机视觉一致性返工
 
 ## 待调研关键问题
 
@@ -12,3 +12,6 @@
 | [ ]      | Q6   | 在本仓库严格 TypeScript、类型感知 ESLint 与 Vitest 四项 ≥ 90% 覆盖率门禁下，`packages/uml-core`、`bundles/uml-viewer`、`bundles/uml-editor` 的工作区配置、无冒号脚本约定与 `jsdom` 前端测试策略应如何组织？                                                                                                              |
 | [ ]      | Q7   | `elkjs` 在 Node.js（headless MCP Operator 与单元测试）及浏览器双环境下的确定性布局配置、节点尺寸估算、复合状态层级与自环边几何策略是什么？                                                                                                                                                                               |
 | [ ]      | Q8   | 如何通过 Vite 将 React 画布多文件产物构建至 `resources/mcp/` 并装配为 App Bundle CAR，以及将 `uml-viewer`、`uml-editor` 与多图示例 UML Bundle 发布至 `local` Swarm、注册 Binding 并完成本地 Daemon 托管验证？                                                                                                            |
+| [x]      | Q9   | 在当前 Open SDK rc.5 基线上，State 与 Sequence 的交互画布、SVG、PNG 如何共用确定性几何，并在 choice 拖动、复合父节点移动、自环、长标签与自动布局后保持一致？                                                                                                                                                             |
+| [x]      | Q10  | 当前公开 SDK 是否向 Query 提供权威 sessionId/revision？如何明确快照模型身份、识别陈旧结果并避免伪造宿主修订？                                                                                                                                                                                                            |
+| [x]      | Q11  | 如何通过真实浏览器、保存重开与图元几何对照复现本次拒收问题，并划分未保存会话提前退出时 UML 与外部宿主的责任边界？                                                                                                                                                                                                        |

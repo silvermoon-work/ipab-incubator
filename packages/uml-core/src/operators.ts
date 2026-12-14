@@ -1,4 +1,5 @@
 import { importMermaid, type ImportMermaidResult } from "./interop/mermaid.js";
+import { reflowStateLayout } from "./layout/state-geometry.js";
 import {
   computeStateAutoLayout,
   estimateStateNodeSize,
@@ -696,6 +697,10 @@ export function updateStateLayout(
     view.layout.direction = input.direction;
   }
   if (input.nodes) {
+    const sm = next.backbone.stateMachines.find(
+      (m) => m.id === view.stateMachineId,
+    )!;
+    view.layout = reflowStateLayout(sm, view.layout, input.nodes);
     for (const [nodeId, nodeLayout] of Object.entries(input.nodes)) {
       view.layout.nodes[nodeId] = stripUndefinedDeep(nodeLayout);
     }
@@ -895,7 +900,10 @@ export async function autoLayoutStateView(
   }
   const sm = requireStateMachine(next, view.stateMachineId);
   const direction = input.direction ?? view.layout.direction;
-  view.layout = await computeStateAutoLayout(sm, { direction });
+  view.layout = await computeStateAutoLayout(sm, {
+    direction,
+    events: next.backbone.events,
+  });
   return assertValidUmlDocument(next);
 }
 

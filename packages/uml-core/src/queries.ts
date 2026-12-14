@@ -4,7 +4,11 @@ import {
   type UmlElementKind,
 } from "./context/selection-context.js";
 import { computeSequenceGeometry } from "./layout/sequence-geom.js";
-import { resolveAbsoluteStateNodeBoxes } from "./layout/state-elk.js";
+import {
+  boxesOverlap,
+  computeStateGeometry,
+  segmentIntersectsBox,
+} from "./layout/state-geometry.js";
 import type {
   LogicBackbone,
   UmlDocument,
@@ -400,6 +404,12 @@ export interface StateViewLayoutReport {
   unpositionedNodeIds: string[];
   overlappingPairs: Array<[string, string]>;
   tightSpacingPairs: Array<{ pair: [string, string]; gap: number }>;
+  labelOverlaps: Array<{ transitionId: string; elementId: string }>;
+  edgeNodeIntersections: Array<{ transitionId: string; stateId: string }>;
+  labelEdgeIntersections: Array<{
+    transitionId: string;
+    otherTransitionId: string;
+  }>;
   boundingBox: { minX: number; minY: number; width: number; height: number };
 }
 
@@ -456,7 +466,70 @@ export function inspectViewLayout(
   const unpositionedNodeIds = sm.states
     .filter((s) => !(s.id in view.layout.nodes))
     .map((s) => s.id);
-  const absBoxes = resolveAbsoluteStateNodeBoxes(sm, view.layout.nodes);
+  const geometry = computeStateGeometry(sm, view, doc.backbone.events);
+  const absBoxes = geometry.boxes;
+  const labelOverlaps: StateViewLayoutReport["labelOverlaps"] = [];
+  const edgeNodeIntersections: StateViewLayoutReport["edgeNodeIntersections"] =
+    [];
+  const labelEdgeIntersections: StateViewLayoutReport["labelEdgeIntersections"] =
+    [];
+  for (const edge of geometry.edges) {
+    const tr = sm.transitions.find((t) => t.id === edge.id)!;
+    const excluded = new Set([tr.sourceStateId, tr.targetStateId]);
+    for (const id of [...excluded]) {
+      let parent = sm.states.find((s) => s.id === id)?.parentStateId;
+      while (parent) {
+        excluded.add(parent);
+        parent = sm.states.find((s) => s.id === parent)?.parentStateId;
+      }
+    }
+    for (const state of sm.states) {
+      if (
+        !excluded.has(state.id) &&
+        edge.points
+          .slice(1)
+          .some((p, i) =>
+            segmentIntersectsBox(edge.points[i]!, p, absBoxes.get(state.id)!),
+          )
+      ) {
+        edgeNodeIntersections.push({
+          transitionId: edge.id,
+          stateId: state.id,
+        });
+      }
+    }
+  }
+  for (const [index, edge] of geometry.edges.entries()) {
+    if (!edge.label) continue;
+    for (const other of geometry.edges) {
+      if (
+        edge.id !== other.id &&
+        other.points
+          .slice(1)
+          .some((p, i) =>
+            segmentIntersectsBox(other.points[i]!, p, edge.labelBox),
+          )
+      ) {
+        labelEdgeIntersections.push({
+          transitionId: edge.id,
+          otherTransitionId: other.id,
+        });
+      }
+    }
+    for (const state of sm.states) {
+      const box = absBoxes.get(state.id)!;
+      const obstacle =
+        state.kind === "composite" ? { ...box, height: 32 } : box;
+      if (boxesOverlap(edge.labelBox, obstacle)) {
+        labelOverlaps.push({ transitionId: edge.id, elementId: state.id });
+      }
+    }
+    for (const other of geometry.edges.slice(0, index)) {
+      if (other.label && boxesOverlap(edge.labelBox, other.labelBox)) {
+        labelOverlaps.push({ transitionId: edge.id, elementId: other.id });
+      }
+    }
+  }
 
   const overlappingPairs: Array<[string, string]> = [];
   const tightSpacingPairs: Array<{ pair: [string, string]; gap: number }> = [];
@@ -518,6 +591,9 @@ export function inspectViewLayout(
     unpositionedNodeIds,
     overlappingPairs,
     tightSpacingPairs,
+    labelOverlaps,
+    edgeNodeIntersections,
+    labelEdgeIntersections,
     boundingBox: {
       minX: Math.round(minX * 100) / 100,
       minY: Math.round(minY * 100) / 100,

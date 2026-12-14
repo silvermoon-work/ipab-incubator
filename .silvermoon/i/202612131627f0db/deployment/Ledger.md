@@ -1,5 +1,42 @@
 # 部署记录（Ledger）：Agent-Native UML Studio（Phase 1）本地 `local` Swarm 部署
 
+## 当前验收结论（2026-12-14）：返工后已获用户明确验收通过
+
+用户已就返工后的最新交付物（`s89` Editor / `s88` Viewer，含共享 `state-geometry`
+与浅色纸张双画布 + `#1e293b`
+边/箭头配色对齐）明确确认：「好嘞，可以先验收通过了。」
+
+- **本轮最终验收产物（专属 `local` 命名空间，未覆盖旧路径或全局绑定）**：
+  - `bundles/uml-viewer/dist/app.car`：Content CID
+    `bafybeif6b7zbhx77j6gsaxecab4h3j4khmzyoszttnzsu3vk2mivyvew3u`
+    （`ipab://local/acceptance/uml-studio/rework-20261214-2313/viewer` /
+    `rework-color-20261214-2314/viewer`，MCP Apps 验收会话 `s88`，严格只读）
+  - `bundles/uml-editor/dist/app.car`：Content CID
+    `bafybeifphhrq57yvtybox7vmnb32uj5jcksaex56u4mslazuwma2to5vam`
+    （`ipab://local/acceptance/uml-studio/rework-20261214-2313/editor` /
+    `rework-color-20261214-2314/editor`，MCP Apps 验收会话 `s89`，可写）
+  - `bundles/uml-editor/dist/samples/order-checkout.car`：Content CID
+    `bafybeiads3hsl6uadg4ghmqsk2ezxq2ouvedkn5okhmqcdsyxn3hchu34m`
+- **返工与复验事实**：
+  - 历史拒收原因与现场证据留存于 [Rework-2026-12-14.md](Rework-2026-12-14.md)；
+  - State 与 Sequence
+    UI/SVG/PNG 统一单一几何源与浅色纸张画布，外围工具栏/侧栏/Inspector
+    保留宿主亮/暗主题，补齐 dirty Close 未保存三选保护；
+  - 根 `pnpm check` 退出码 `0`；`@ipab/uml-core`（53 tests）、`@ipab/uml-viewer`
+    （11 tests）、`@ipab/uml-editor`（12 tests，含真实 CAR + 隔离 Daemon E2E）
+    四项 90% 覆盖率门禁全部通过；
+  - **已知后续跟进项（经用户知情并同意先验收通过）**：`TC-023` 的权威
+    `sessionId` / `revision` 查询上下文已在 `silvermoon-work/ipab` 的
+    `origin/main`
+    合入（`e459b2e7ac831a3fceef59a3aafe6703e5489d98`），待下一波 RC 发布
+    `@ipab/app-sdk`、
+    `@ipab/open-sdk` 与 `@ipab/cli` 后再行接入本仓库。
+- **验收记录**：`deployment` 维持 `consensus` 策略，按用户明确同意记录
+  `accept`（`authority: "user"`）。
+
+以下保留既有早期部署及自测记录，其中会话、端口、版本和命令属于各自记录时的现场，
+不保证仍然有效。
+
 ## 部署内容（部署了哪些东西）
 
 - **代码快照**：commit `fe36bfc`（包含 `open-sdk@0.1.0-rc.5` /

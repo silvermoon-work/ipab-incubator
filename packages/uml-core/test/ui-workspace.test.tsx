@@ -468,13 +468,25 @@ describe(
         container.querySelector('[data-canvas-kind="sequence"]'),
       ).not.toBeNull();
 
-      // Theme updates via subscribeHostContext
+      // Theme updates via subscribeHostContext: outer shell follows host dark theme,
+      // while both Sequence and State canvases keep the light paper surface matching SVG/PNG.
       act(() => {
         mock.emitHostContext({ theme: "dark" });
       });
       expect(
         container.querySelector(".uml-studio")?.getAttribute("data-theme"),
       ).toBe("dark");
+      expect(
+        container
+          .querySelector(".uml-seq-scroll")
+          ?.getAttribute("data-canvas-surface"),
+      ).toBe("light");
+      clickButtonByText(container, "Order Lifecycle");
+      expect(
+        container
+          .querySelector(".uml-flow-wrapper")
+          ?.getAttribute("data-canvas-surface"),
+      ).toBe("light");
     });
 
     it("supports Auto-Layout, Alignment, Add State, Inspector editing, Mermaid import, and Save in Editor mode", async () => {
@@ -1257,6 +1269,63 @@ describe(
   "Regression fixes: unique IDs, clearing state actions, preserving descriptions, and 0-view Mermaid import",
   { tags: ["mock"] },
   () => {
+    it("requires an explicit dirty-close decision and keeps the editor open after save conflict", async () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add State");
+      });
+      clickButtonByText(container, "Close");
+      expect(mock.close).not.toHaveBeenCalled();
+      expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+      clickButtonByText(container, "Keep editing");
+      expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+      clickButtonByText(container, "Close");
+      mock.setSaveResult({
+        status: "conflict",
+        uri: "ipab://local/test",
+        baseCid: "a",
+        localCid: "b",
+        remoteCid: "c",
+        revision: 2,
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Save and close");
+      });
+      expect(mock.close).not.toHaveBeenCalled();
+      expect(container.textContent).toContain("Save conflict");
+      mock.setSaveResult({
+        status: "saved",
+        bundleCid: "saved",
+        revision: 2,
+        uri: null,
+      });
+      await flushAct(() => {
+        clickButtonByText(container, "Save and close");
+      });
+      expect(mock.close).toHaveBeenCalledOnce();
+    });
+
+    it("surfaces discard-close failures instead of silently losing the editing session", async () => {
+      const mock = createMockEditorRuntime(createOrderCheckoutSampleDocument());
+      const container = mountApp(
+        <UmlStudioApp mode="editor" runtime={mock.runtime} />,
+      );
+      await flushAct(() => {
+        clickButtonByText(container, "+ Add State");
+      });
+      clickButtonByText(container, "Close");
+      mock.close.mockRejectedValueOnce(new Error("Host close failed"));
+      await flushAct(() => {
+        clickButtonByText(container, "Discard changes and close");
+      });
+      expect(container.textContent).toContain("Host close failed");
+      expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
+      expect(mock.save).not.toHaveBeenCalled();
+    });
+
     it("generates non-colliding IDs in + Add State and + Add Message after deletions", async () => {
       const doc = createOrderCheckoutSampleDocument();
       // Keep only state-1 and state-3 so states.length + 1 === 3 would collide with state-3

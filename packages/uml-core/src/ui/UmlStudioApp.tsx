@@ -55,6 +55,7 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
     text: string;
   } | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  const [confirmClose, setConfirmClose] = useState(false);
 
   const doc = viewState.model;
   const activeView =
@@ -167,7 +168,7 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
     });
   };
 
-  const handleSave = async (): Promise<void> => {
+  const handleSave = async (closeAfterSave = false): Promise<void> => {
     if (!editorRuntime) return;
     setSaving(true);
     setStatusBanner(null);
@@ -188,6 +189,9 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
           kind: "error",
           text: `Save conflict on ${result.uri}: remote CID changed while editing.`,
         });
+      }
+      if (closeAfterSave && result.status !== "conflict") {
+        await runtime.close();
       }
     } catch (err) {
       setStatusBanner({
@@ -405,13 +409,68 @@ export function UmlStudioApp(props: UmlStudioAppProps): ReactElement {
             type="button"
             className="uml-btn"
             onClick={() => {
-              void runtime.close();
+              if (editorMeta?.dirty) {
+                setConfirmClose(true);
+              } else {
+                void runtime.close().catch((error: unknown) => {
+                  setStatusBanner({
+                    kind: "error",
+                    text:
+                      error instanceof Error ? error.message : "Close failed.",
+                  });
+                });
+              }
             }}
           >
             Close
           </button>
         </div>
       </header>
+
+      {confirmClose && (
+        <div
+          role="alertdialog"
+          aria-label="Unsaved changes"
+          className="uml-status-banner"
+        >
+          <p>Unsaved changes will be lost if this session is closed.</p>
+          <button
+            type="button"
+            className="uml-btn"
+            disabled={saving}
+            onClick={() => {
+              void handleSave(true);
+            }}
+          >
+            Save and close
+          </button>
+          <button
+            type="button"
+            className="uml-btn"
+            disabled={saving}
+            onClick={() => {
+              void runtime.close().catch((error: unknown) => {
+                setStatusBanner({
+                  kind: "error",
+                  text:
+                    error instanceof Error ? error.message : "Close failed.",
+                });
+              });
+            }}
+          >
+            Discard changes and close
+          </button>
+          <button
+            type="button"
+            className="uml-btn"
+            onClick={() => {
+              setConfirmClose(false);
+            }}
+          >
+            Keep editing
+          </button>
+        </div>
+      )}
 
       {statusBanner && (
         <div

@@ -7,7 +7,6 @@ import {
   MarkerType,
   Position,
   ReactFlow,
-  getBezierPath,
   type Connection,
   type Edge,
   type EdgeProps,
@@ -28,13 +27,18 @@ import {
   findCrossViewLinks,
   type UmlSelection,
 } from "../context/selection-context.js";
+import { renderStateNodeSvg, SHARED_SVG_STYLE } from "../export/svg.js";
 import {
   computeDeterministicFallbackStateLayout,
   estimateStateNodeSize,
 } from "../layout/state-elk.js";
+import {
+  computeStateGeometry,
+  reflowStateLayout,
+  type StateEdgeGeometry,
+} from "../layout/state-geometry.js";
 import type { StateAlignMode } from "../operators.js";
 import {
-  formatTransitionLabel,
   type StateNodeLayout,
   type StateView,
   type UmlDocument,
@@ -43,13 +47,15 @@ import {
 
 interface StateNodeData extends Record<string, unknown> {
   state: UmlState;
+  width: number;
+  height: number;
   crossLinkCount: number;
   selected: boolean;
 }
 
 interface TransitionEdgeData extends Record<string, unknown> {
   label: string;
-  isSelf: boolean;
+  geometry: StateEdgeGeometry;
   crossLinkCount: number;
   selected: boolean;
 }
@@ -57,161 +63,104 @@ interface TransitionEdgeData extends Record<string, unknown> {
 type UmlFlowNode = Node<StateNodeData>;
 type UmlFlowEdge = Edge<TransitionEdgeData>;
 
-function InitialStateNode(): ReactElement {
-  return (
-    <div className="uml-rf-initial" data-uml-node-kind="initial">
-      <Handle type="source" position={Position.Right} />
-    </div>
-  );
-}
-
-function FinalStateNode(): ReactElement {
-  return (
-    <div className="uml-rf-final" data-uml-node-kind="final">
-      <div className="uml-rf-final-inner" />
-      <Handle type="target" position={Position.Left} />
-    </div>
-  );
-}
-
-function ChoiceStateNode(): ReactElement {
-  return (
-    <div data-uml-node-kind="choice">
-      <Handle type="target" position={Position.Left} />
-      <div className="uml-rf-choice" />
-      <Handle type="source" position={Position.Right} />
-    </div>
-  );
-}
-
-function NormalStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
-  const { state, crossLinkCount, selected } = props.data;
-  const actions: string[] = [];
-  if (state.entryAction?.trim()) actions.push(`entry / ${state.entryAction}`);
-  if (state.doActivity?.trim()) actions.push(`do / ${state.doActivity}`);
-  if (state.exitAction?.trim()) actions.push(`exit / ${state.exitAction}`);
-
+function UmlStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
+  const { state, crossLinkCount, selected, width, height } = props.data;
   return (
     <div
-      className={`uml-rf-normal${selected ? " uml-rf-normal--selected" : ""}`}
-      data-uml-node-kind="normal"
+      className={`uml-state-node${selected ? " uml-state-node--selected" : ""}`}
+      data-uml-node-kind={state.kind}
     >
-      <Handle type="target" position={Position.Left} />
-      <div className="uml-rf-normal-header">
-        <span>{state.name}</span>
-        {crossLinkCount > 0 && (
-          <span
-            className="uml-badge uml-badge--accent"
-            title={`${crossLinkCount} cross-view link(s)`}
-          >
-            ⇄ {crossLinkCount}
-          </span>
-        )}
-      </div>
-      {actions.length > 0 && (
-        <div className="uml-rf-normal-actions">
-          {actions.map((line) => (
-            <div key={line}>{line}</div>
-          ))}
-        </div>
+      {state.kind !== "initial" && (
+        <Handle type="target" position={Position.Left} />
       )}
-      <Handle type="source" position={Position.Right} />
+      <svg
+        className="uml-canvas"
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        dangerouslySetInnerHTML={{
+          __html:
+            SHARED_SVG_STYLE +
+            renderStateNodeSvg(state, { x: 0, y: 0, width, height }),
+        }}
+      />
+      {crossLinkCount > 0 && (
+        <span
+          className="uml-state-cross-link uml-badge uml-badge--accent"
+          title={`${crossLinkCount} cross-view link(s)`}
+        >
+          ⇄ {crossLinkCount}
+        </span>
+      )}
+      {state.kind !== "final" && (
+        <Handle type="source" position={Position.Right} />
+      )}
     </div>
   );
 }
 
-function CompositeStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
-  const { state, crossLinkCount } = props.data;
-  return (
-    <div className="uml-rf-composite" data-uml-node-kind="composite">
-      <Handle type="target" position={Position.Left} />
-      <div className="uml-rf-composite-header">
-        <span>{state.name}</span>
-        {crossLinkCount > 0 && (
-          <span className="uml-badge uml-badge--accent">
-            ⇄ {crossLinkCount}
-          </span>
-        )}
-      </div>
-      <Handle type="source" position={Position.Right} />
-    </div>
-  );
-}
-
-export function computeTransitionEdgePath(params: {
-  sourceX: number;
-  sourceY: number;
-  targetX: number;
-  targetY: number;
-  sourcePosition: Position;
-  targetPosition: Position;
-  isSelf: boolean;
-}): { edgePath: string; labelX: number; labelY: number } {
-  if (params.isSelf) {
-    const loopX = params.sourceX;
-    const loopY = params.sourceY - 12;
-    return {
-      edgePath: `M ${loopX - 24} ${loopY - 16} C ${loopX - 24} ${loopY - 56}, ${loopX + 42} ${loopY - 56}, ${loopX + 4} ${loopY}`,
-      labelX: loopX + 10,
-      labelY: loopY - 54,
-    };
-  }
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX: params.sourceX,
-    sourceY: params.sourceY,
-    sourcePosition: params.sourcePosition,
-    targetX: params.targetX,
-    targetY: params.targetY,
-    targetPosition: params.targetPosition,
-  });
-  return { edgePath, labelX, labelY };
-}
+export const STATE_EDGE_STROKE = "#1e293b";
+export const STATE_EDGE_SELECTED_STROKE = "#2563eb";
+export const CANVAS_PAPER_BG = "#ffffff";
+export const CANVAS_GRID_DOT = "#cbd5e1";
 
 export function UmlTransitionEdge(props: EdgeProps<UmlFlowEdge>): ReactElement {
-  const {
-    id,
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-    markerEnd,
-    data,
-  } = props;
+  const { id, markerEnd, data } = props;
 
   const edgeData = data!;
-  const { edgePath, labelX, labelY } = computeTransitionEdgePath({
-    sourceX,
-    sourceY,
-    targetX,
-    targetY,
-    sourcePosition,
-    targetPosition,
-    isSelf: edgeData.isSelf,
-  });
-
-  const { label, crossLinkCount, selected } = edgeData;
+  const { label, crossLinkCount, selected, geometry } = edgeData;
 
   return (
     <>
       <BaseEdge
         id={id}
-        path={edgePath}
+        path={geometry.path}
+        style={{
+          stroke: selected ? STATE_EDGE_SELECTED_STROKE : STATE_EDGE_STROKE,
+          strokeWidth: 1.5,
+        }}
         {...(markerEnd !== undefined ? { markerEnd } : {})}
       />
       {(label.length > 0 || crossLinkCount > 0) && (
         <EdgeLabelRenderer>
           <div
-            className={`uml-edge-pill${selected ? " uml-edge-pill--selected" : ""}`}
+            data-uml-transition={id}
+            data-uml-label-box={JSON.stringify(geometry.labelBox)}
+            className={`uml-edge-label${selected ? " uml-state-node--selected" : ""}`}
             style={{
               position: "absolute",
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
+              transform: `translate(${geometry.labelBox.x}px, ${geometry.labelBox.y}px)`,
+              width: geometry.labelBox.width,
+              height: geometry.labelBox.height,
+              boxSizing: "border-box",
               pointerEvents: "all",
             }}
           >
-            {label}
-            {crossLinkCount > 0 ? ` ⇄` : ""}
+            <svg
+              className="uml-canvas"
+              width={geometry.labelBox.width}
+              height={geometry.labelBox.height}
+              style={{ display: "block", overflow: "visible" }}
+            >
+              <rect
+                x={0}
+                y={0}
+                width={geometry.labelBox.width}
+                height={geometry.labelBox.height}
+                className="uml-label-bg"
+              />
+              <text
+                x={geometry.labelBox.width / 2}
+                y={14}
+                textAnchor="middle"
+                className="uml-sub"
+              >
+                {label}
+              </text>
+            </svg>
+            {crossLinkCount > 0 && (
+              <span className="uml-edge-cross-link">⇄</span>
+            )}
           </div>
         </EdgeLabelRenderer>
       )}
@@ -220,11 +169,11 @@ export function UmlTransitionEdge(props: EdgeProps<UmlFlowEdge>): ReactElement {
 }
 
 const NODE_TYPES: NodeTypes = {
-  initial: InitialStateNode,
-  final: FinalStateNode,
-  choice: ChoiceStateNode,
-  normal: NormalStateNode,
-  composite: CompositeStateNode,
+  initial: UmlStateNode,
+  final: UmlStateNode,
+  choice: UmlStateNode,
+  normal: UmlStateNode,
+  composite: UmlStateNode,
 };
 
 const EDGE_TYPES: EdgeTypes = {
@@ -261,14 +210,9 @@ export function StateDiagramCanvas(
   const stateMachine = document.backbone.stateMachines.find(
     (m) => m.id === view.stateMachineId,
   );
-  const eventMap = useMemo(
-    () => new Map(document.backbone.events.map((e) => [e.id, e])),
-    [document.backbone.events],
-  );
-
-  const { nodes, edges } = useMemo(() => {
+  const nodes = useMemo(() => {
     if (!stateMachine) {
-      return { nodes: [] as UmlFlowNode[], edges: [] as UmlFlowEdge[] };
+      return [];
     }
     const fallback = computeDeterministicFallbackStateLayout(
       stateMachine,
@@ -315,23 +259,40 @@ export function StateDiagramCanvas(
           ? { parentId: state.parentStateId, extent: "parent" as const }
           : {}),
         selected: isSelected,
-        ...(state.kind === "composite" ? { style: { width, height } } : {}),
+        style: { width, height },
         data: {
           state,
+          width,
+          height,
           crossLinkCount,
           selected: isSelected,
         },
       };
     });
 
-    const builtEdges: UmlFlowEdge[] = stateMachine.transitions.map((tr) => {
+    return builtNodes;
+  }, [document, selection, stateMachine, view]);
+
+  const [flowNodes, setFlowNodes] = useState<UmlFlowNode[]>(nodes);
+  const edges = useMemo<UmlFlowEdge[]>(() => {
+    if (!stateMachine) return [];
+    const updates = Object.fromEntries(
+      flowNodes.map((node) => [
+        node.id,
+        { ...view.layout.nodes[node.id], ...node.position },
+      ]),
+    );
+    const layout = reflowStateLayout(stateMachine, view.layout, updates);
+    const geometry = computeStateGeometry(
+      stateMachine,
+      { ...view, layout },
+      document.backbone.events,
+    );
+    return stateMachine.transitions.map((tr) => {
       const isSelected =
         selection?.elementKind === "transition" &&
         selection.elementId === tr.id;
-      const label = formatTransitionLabel(
-        tr,
-        tr.eventId ? eventMap.get(tr.eventId) : undefined,
-      );
+      const edge = geometry.edges.find((e) => e.id === tr.id)!;
       const crossLinkCount = findCrossViewLinks(
         document,
         view.id,
@@ -344,20 +305,19 @@ export function StateDiagramCanvas(
         target: tr.targetStateId,
         type: "umlTransition",
         selected: isSelected,
-        markerEnd: { type: MarkerType.ArrowClosed },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isSelected ? STATE_EDGE_SELECTED_STROKE : STATE_EDGE_STROKE,
+        },
         data: {
-          label,
-          isSelf: tr.sourceStateId === tr.targetStateId,
+          label: edge.label,
+          geometry: edge,
           crossLinkCount,
           selected: isSelected,
         },
       };
     });
-
-    return { nodes: builtNodes, edges: builtEdges };
-  }, [document, eventMap, selection, stateMachine, view]);
-
-  const [flowNodes, setFlowNodes] = useState<UmlFlowNode[]>(nodes);
+  }, [document, flowNodes, selection, stateMachine, view]);
 
   useEffect(() => {
     setFlowNodes(nodes);
@@ -445,7 +405,7 @@ export function StateDiagramCanvas(
         )}
       </div>
 
-      <div className="uml-flow-wrapper">
+      <div className="uml-flow-wrapper" data-canvas-surface="light">
         <ReactFlow
           nodes={flowNodes}
           edges={edges}
@@ -454,6 +414,7 @@ export function StateDiagramCanvas(
           nodesDraggable={mode === "editor"}
           nodesConnectable={mode === "editor"}
           elementsSelectable={true}
+          minZoom={0.1}
           fitView
           {...(mode === "editor" ? { onNodesChange: handleNodesChange } : {})}
           onNodeClick={(_evt, node) => {
@@ -491,7 +452,12 @@ export function StateDiagramCanvas(
           }}
           onConnect={handleConnect}
         >
-          <Background gap={18} size={1} />
+          <Background
+            gap={18}
+            size={1}
+            color={CANVAS_GRID_DOT}
+            bgColor={CANVAS_PAPER_BG}
+          />
           <Controls showInteractive={mode === "editor"} />
         </ReactFlow>
       </div>

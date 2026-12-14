@@ -4,9 +4,13 @@ import {
   computeDeterministicFallbackStateLayout,
   computeSequenceGeometry,
   computeStateAutoLayout,
+  computeStateGeometry,
   createOrderCheckoutSampleDocument,
   estimateStateNodeSize,
   resolveAbsoluteStateNodeBoxes,
+  updateStateLayout,
+  exportSvg,
+  inspectViewLayout,
   type UmlDocument,
 } from "../src/index.js";
 
@@ -126,6 +130,150 @@ describe(
       });
       expect(partialBoxes.get("pending")?.width).toBeGreaterThanOrEqual(160);
       expect(partialBoxes.get("confirmed")?.x).toBe(0);
+    });
+  },
+);
+
+describe(
+  "TC-022: shared State geometry and layout edits",
+  { tags: ["unit"] },
+  () => {
+    it("reports obstructed routes and unresolved label collisions instead of a node-only visual pass", () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const sm = doc.backbone.stateMachines[0]!;
+      const view = doc.views[0]!;
+      if (view.kind !== "state") throw new Error("Expected state");
+      const edge = computeStateGeometry(
+        sm,
+        view,
+        doc.backbone.events,
+      ).edges.find((e) => e.id === "tr-submit")!;
+      const first = edge.points[0]!;
+      const last = edge.points.at(-1)!;
+      sm.states.push({
+        id: "route-blocker",
+        name: "Route blocker",
+        kind: "normal",
+      });
+      view.layout.nodes["route-blocker"] = {
+        x: (first.x + last.x) / 2 - 8,
+        y: (first.y + last.y) / 2 - 8,
+        width: 16,
+        height: 16,
+      };
+      const obstructed = inspectViewLayout(doc, { viewId: view.id });
+      if (obstructed.kind !== "state") throw new Error("Expected state");
+      expect(obstructed.edgeNodeIntersections).toContainEqual({
+        transitionId: "tr-submit",
+        stateId: "route-blocker",
+      });
+      view.layout.nodes.pending = {
+        x: -5000,
+        y: -5000,
+        width: 10000,
+        height: 10000,
+      };
+      const crowded = inspectViewLayout(doc, { viewId: view.id });
+      if (crowded.kind !== "state") throw new Error("Expected state");
+      expect(crowded.labelOverlaps.length).toBeGreaterThan(0);
+    });
+
+    it("rebases choice, compound descendants and self-loops without changing semantics", () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const before = doc.views[0]!;
+      if (before.kind !== "state") throw new Error("Expected state");
+      const sm = doc.backbone.stateMachines[0]!;
+      const old = computeStateGeometry(sm, before, doc.backbone.events);
+      const parent = before.layout.nodes.processing!;
+      const moved = updateStateLayout(doc, {
+        viewId: before.id,
+        nodes: {
+          processing: { ...parent, x: parent.x + 120, y: parent.y + 180 },
+          "payment-decision": { x: 1700, y: 600, width: 44, height: 44 },
+        },
+      });
+      const view = moved.views[0]!;
+      if (view.kind !== "state") throw new Error("Expected state");
+      const geom = computeStateGeometry(sm, view, doc.backbone.events);
+      const oldLoop = old.edges.find((e) => e.id === "tr-retry-payment")!;
+      expect(geom.edges.find((e) => e.id === oldLoop.id)!.points).toEqual(
+        oldLoop.points.map((p) => ({ x: p.x + 120, y: p.y + 180 })),
+      );
+      const toChoice = geom.edges.find((e) => e.id === "tr-to-decision")!;
+      expect(toChoice.points.at(-1)).toEqual({ x: 1700, y: 622 });
+      expect(moved.backbone).toEqual(doc.backbone);
+      expect(moved.views[1]).toEqual(doc.views[1]);
+      const svg = exportSvg(moved, { viewId: before.id }).svg;
+      for (const edge of geom.edges) {
+        expect(svg).toContain(`d="${edge.path}"`);
+        if (edge.label)
+          expect(svg).toContain(
+            `x="${edge.labelAnchor.x}" y="${edge.labelAnchor.y}"`,
+          );
+      }
+    });
+
+    it("uses explicit routes and label offsets but repairs legacy disconnected endpoints", () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const view = doc.views[0]!;
+      if (view.kind !== "state") throw new Error("Expected state");
+      const sm = doc.backbone.stateMachines[0]!;
+      const boxes = resolveAbsoluteStateNodeBoxes(sm, view.layout.nodes);
+      const a = boxes.get("confirmed")!;
+      const b = boxes.get("shipped")!;
+      const points = [
+        { x: a.x + a.width, y: a.y + a.height / 2 },
+        { x: (a.x + a.width + b.x) / 2, y: a.y + a.height / 2 },
+        { x: b.x, y: b.y + b.height / 2 },
+      ];
+      view.layout.edges["tr-ship"] = {
+        waypoints: points,
+        labelOffset: { x: 20, y: -300 },
+      };
+      expect(
+        computeStateGeometry(sm, view).edges.find((e) => e.id === "tr-ship")!
+          .points,
+      ).toEqual(points);
+      view.layout.nodes.shipped = { ...view.layout.nodes.shipped!, y: 800 };
+      expect(
+        computeStateGeometry(sm, view)
+          .edges.find((e) => e.id === "tr-ship")!
+          .points.at(-1)!.y,
+      ).toBe(800 + b.height / 2);
+      view.layout.direction = "DOWN";
+      view.layout.edges = {};
+      expect(
+        computeStateGeometry(sm, view)
+          .edges.find((e) => e.id === "tr-ship")!
+          .points.at(-1)!.y,
+      ).toBe(800);
+      view.layout.nodes = {};
+      expect(computeStateGeometry(sm, view).boxes.size).toBe(sm.states.length);
+    });
+
+    it("lays out long labels with deterministic readable shared label boxes", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const sm = doc.backbone.stateMachines[0]!;
+      const view = doc.views[0]!;
+      if (view.kind !== "state") throw new Error("Expected state");
+      for (const direction of ["RIGHT", "DOWN"] as const) {
+        view.layout = await computeStateAutoLayout(sm, {
+          direction,
+          events: doc.backbone.events,
+        });
+        const geom = computeStateGeometry(sm, view, doc.backbone.events);
+        expect(geom).toEqual(
+          computeStateGeometry(sm, view, doc.backbone.events),
+        );
+        const report = inspectViewLayout(doc, { viewId: view.id });
+        if (report.kind !== "state") throw new Error("Expected state");
+        expect(report.labelOverlaps).toEqual([]);
+        expect(report.overlappingPairs).toEqual([]);
+        expect(report.edgeNodeIntersections).toEqual([]);
+        expect(report.labelEdgeIntersections).toEqual([]);
+        expect(report.boundingBox.width).toBeLessThan(4500);
+        expect(report.boundingBox.height).toBeLessThan(4500);
+      }
     });
   },
 );

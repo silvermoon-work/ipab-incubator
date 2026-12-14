@@ -1,7 +1,11 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseUmlDocument, validateUmlDocument } from "@ipab/uml-core";
+import {
+  parseUmlDocument,
+  validateUmlDocument,
+  updateStateLayout,
+} from "@ipab/uml-core";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
@@ -151,6 +155,45 @@ describe(
         });
         expect(layoutOp.isError, JSON.stringify(layoutOp)).not.toBe(true);
 
+        const stateResult = await work.client.callTool({
+          name: "session_ui_call",
+          arguments: { sessionId, tool: "session_state", arguments: {} },
+        });
+        expect(stateResult.isError, JSON.stringify(stateResult)).not.toBe(true);
+        const current = z
+          .object({ model: z.unknown() })
+          .parse(stateResult.structuredContent);
+        const currentDoc = parseUmlDocument(current.model);
+        const stateView = currentDoc.views.find(
+          (v) => v.id === "view-order-state",
+        );
+        if (stateView?.kind !== "state") throw new Error("Missing state view");
+        const compound = stateView.layout.nodes.processing!;
+        const choice = stateView.layout.nodes["payment-decision"]!;
+        const layoutInput = {
+          viewId: stateView.id,
+          nodes: {
+            processing: {
+              ...compound,
+              x: compound.x + 180,
+              y: compound.y + 120,
+            },
+            "payment-decision": { ...choice, y: choice.y + 240 },
+          },
+        };
+        const moved = await work.client.callTool({
+          name: "session_call",
+          arguments: {
+            sessionId,
+            tool: "update_state_layout",
+            arguments: layoutInput,
+          },
+        });
+        expect(moved.isError, JSON.stringify(moved)).not.toBe(true);
+        const expectedSavedDoc = updateStateLayout(currentDoc, layoutInput);
+        expect(expectedSavedDoc.backbone).toEqual(currentDoc.backbone);
+        expect(expectedSavedDoc.views[1]).toEqual(currentDoc.views[1]);
+
         // Verify standalone bundled app.cjs renders real offline PNG after edits
         const snapshot = await work.client.callTool({
           name: "session_call",
@@ -166,9 +209,17 @@ describe(
         });
         expect(snapshot.isError, JSON.stringify(snapshot)).not.toBe(true);
         expect(snapshot.structuredContent).toMatchObject({
+          documentId: currentDoc.id,
           viewId: "view-order-state",
           viewKind: "state",
+          sessionId: null,
+          revision: null,
         });
+        expect(
+          z
+            .object({ modelDigest: z.string() })
+            .parse(snapshot.structuredContent).modelDigest,
+        ).toMatch(/^sha256:[a-f0-9]{64}$/);
         const snapshotContent = snapshot.content as Array<{
           type: string;
           mimeType?: string;
@@ -197,7 +248,7 @@ describe(
             revision: z.number(),
           })
           .parse(savedRes.structuredContent);
-        expect(saved.revision).toBe(2);
+        expect(saved.revision).toBe(3);
 
         // Verify exact schemaCid preserved on saved bundle and persisted diagram.json matches
         const savedInspect = z
@@ -216,6 +267,7 @@ describe(
         const savedDoc = parseUmlDocument(
           JSON.parse(await readFile(join(exportedDir, "diagram.json"), "utf8")),
         );
+        expect(savedDoc).toEqual(expectedSavedDoc);
         expect(
           savedDoc.backbone.stateMachines[0]?.states.some(
             (s) => s.id === "cancelled",

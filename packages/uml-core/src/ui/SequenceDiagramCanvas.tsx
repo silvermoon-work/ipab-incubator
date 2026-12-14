@@ -201,7 +201,7 @@ export function SequenceDiagramCanvas(
         </div>
       </div>
 
-      <div className="uml-seq-scroll">
+      <div className="uml-seq-scroll" data-canvas-surface="light">
         <svg
           xmlns="http://www.w3.org/2000/svg"
           className="uml-seq-svg"

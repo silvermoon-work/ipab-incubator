@@ -33,6 +33,22 @@ content Bundle.
 
 ## Registered Write Operators (Writable Sessions Only)
 
+State layout edits rebase affected edge routes, including composite descendants
+and self-loops. Live dragging, persisted layout, SVG and PNG share the same
+State geometry and explicit node dimensions. Layout quality reports distinguish
+node spacing, label overlaps, edge/node intersections and label/edge
+intersections.
+
+Closing a dirty editor through the UML toolbar requires an explicit choice: keep
+editing, save and close, or discard and close. A save conflict leaves the editor
+open. Host-initiated termination is outside this toolbar's control and must be
+diagnosed separately; it is not an implicit successful save.
+
+Snapshots contain `documentId`, `viewId` and a SHA-256 `modelDigest`.
+Authoritative host `sessionId`/`revision` are unavailable in the current rc.5
+Query context and are explicitly `null`; do not interpret the digest as a host
+revision or a PNG as a capture of the actual browser viewport.
+
 - **Document & Backbone**: `update_document_meta`, `upsert_entity`,
   `delete_entity`, `upsert_event`, `delete_event`
 - **State Machine**: `create_state_machine`, `upsert_state`, `delete_state`,

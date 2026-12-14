@@ -1,7 +1,8 @@
 # 补充技术设计：工程治理、ELK 布局、多文件构建与部署验收
 
 本文档回应 `research-scope/Spec.md` 中标记为 `[ ]`
-的补充工程问题（Q6–Q8），并记录 Phase 2 Agent 视觉读图的扩展预留接口。
+的补充工程问题（Q6–Q8），并记录当前 Open SDK rc.5
+Agent 视觉读图与统一几何的约束。
 
 ---
 
@@ -164,18 +165,18 @@ Backbone 与两张紧密关联的视图，用于自动化测试与本地人工�
 
 ---
 
-## 4. Phase 2 扩展预留：Agent 视觉读图（`render_view_snapshot`）
+## 4. 当前交付：Agent 视觉读图（`render_view_snapshot`）
 
-`@ipab/open-sdk@0.1.0-rc.4` 的 `ViewerQuery` / `EditorQuery`
-当前将工具返回值封装为 `content: [{ type: "text", text }]` +
-`structuredContent`。为使 Phase 2 引入 Agent PNG 视觉审查时零架构返工，Phase
-1 在 `packages/uml-core` 中严格锁定以下衔接契约：
+`@ipab/open-sdk@0.1.0-rc.5` 已支持原生 MCP `image/png` 内容块。
+`render_view_snapshot` 是本次交付物，不再作为未来能力跳过真实视觉验收。
+以核心技术设计的统一几何返工契约为准，并保留以下离线约束：
 
 1. `exportSvg(doc, { viewId, elementIds, padding })`
    保持纯 TypeScript、确定性像素尺寸（明确
    `width`、`height`、`viewBox`）与自包含内嵌 CSS，不依赖任何外部字体或网络资源，可直接喂入 Phase
-   2 的无头 SVG→PNG 光栅化器（如 `@resvg/resvg-js`）。
+   PNG 光栅化器（当前 `@resvg/resvg-wasm` 与内置字体）。
 2. 局部子图参数 `elementIds` 与 `get_view` / `inspect_element` /
    `scheduleModelContext` 使用完全同一套稳定元素 ID，使 Phase 2 的
    `render_view_snapshot({ viewId, elementIds, scale })`
-   能够让 Agent 先读 Backbone 摘要，再精准放大查看某局部子图的 PNG 截图。
+   能够让 Agent 先读 Backbone 摘要，再精准放大查看某局部子图的 PNG。
+   该结果是共享几何的呈现，不得声称是浏览器截图；须另行采集真实画布证据。

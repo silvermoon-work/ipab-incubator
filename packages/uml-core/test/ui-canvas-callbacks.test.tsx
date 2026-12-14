@@ -4,10 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildSelectionModelContext,
+  computeStateGeometry,
   createInteraction,
   createOrderCheckoutSampleDocument,
   createView,
   upsertParticipant,
+  updateStateLayout,
+  exportSvg,
   type SelectionModelContextPayload,
 } from "../src/index.js";
 
@@ -16,16 +19,34 @@ import {
 
 // Capture ReactFlow props so we can deterministically invoke drag, connect, click & edge renderers
 let capturedFlowProps: Record<string, unknown> = {};
+let capturedBackgroundProps: Record<string, unknown> = {};
 
 vi.mock("@xyflow/react", () => ({
   Position: { Left: "left", Right: "right", Top: "top", Bottom: "bottom" },
   MarkerType: { ArrowClosed: "arrowclosed" },
   getBezierPath: () => ["M 0 0 C 20 0, 80 40, 100 40", 50, 20],
   Handle: () => null,
-  Background: () => null,
+  Background: (props: Record<string, unknown>) => {
+    capturedBackgroundProps = props;
+    return null;
+  },
   Controls: () => null,
-  BaseEdge: ({ path }: { path: string }) => (
-    <path data-testid="rf-edge" d={path} />
+  BaseEdge: ({
+    id,
+    path,
+    style,
+  }: {
+    id?: string;
+    path: string;
+    style?: React.CSSProperties;
+  }) => (
+    <path
+      data-testid="rf-edge"
+      data-edge-id={id}
+      data-stroke={style?.stroke}
+      data-stroke-width={style?.strokeWidth}
+      d={path}
+    />
   ),
   EdgeLabelRenderer: ({ children }: { children: React.ReactNode }) => (
     <div data-testid="rf-edge-label">{children}</div>
@@ -52,6 +73,7 @@ vi.mock("@xyflow/react", () => ({
     >;
     return (
       <div data-testid="mock-react-flow">
+        {props.children as React.ReactNode}
         {nodes.map((n) => {
           const Comp = nodeTypes[n.type];
           return Comp ? <Comp key={n.id} id={n.id} data={n.data} /> : null;
@@ -79,10 +101,7 @@ vi.mock("@xyflow/react", () => ({
   },
 }));
 
-import {
-  StateDiagramCanvas,
-  computeTransitionEdgePath,
-} from "../src/ui/StateDiagramCanvas.js";
+import { StateDiagramCanvas } from "../src/ui/StateDiagramCanvas.js";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -211,6 +230,26 @@ describe(
       expect(
         updatedNodes.find((item) => item.id === "pending")?.position,
       ).toEqual({ x: 250, y: 175 });
+      const preview = updateStateLayout(doc, {
+        viewId: stateView.id,
+        nodes: {
+          pending: { ...stateView.layout.nodes.pending!, x: 250, y: 175 },
+        },
+      });
+      const previewSvg = exportSvg(preview, { viewId: stateView.id }).svg;
+      for (const path of container.querySelectorAll(
+        '[data-testid="rf-edge"]',
+      )) {
+        expect(previewSvg).toContain(`d="${path.getAttribute("d")!}"`);
+      }
+      const renderedNodes = capturedFlowProps.nodes as Array<{
+        id: string;
+        style: { width: number; height: number };
+      }>;
+      expect(renderedNodes.find((n) => n.id === "pending")?.style).toEqual({
+        width: stateView.layout.nodes.pending!.width,
+        height: stateView.layout.nodes.pending!.height,
+      });
 
       const onNodeDragStop = capturedFlowProps.onNodeDragStop as (
         e: unknown,
@@ -308,17 +347,14 @@ describe(
         "distributeH",
       );
 
-      // Self-loop vs standard edge path helper
-      const selfPath = computeTransitionEdgePath({
-        sourceX: 100,
-        sourceY: 100,
-        targetX: 100,
-        targetY: 100,
-        sourcePosition: "right" as never,
-        targetPosition: "left" as never,
-        isSelf: true,
-      });
-      expect(selfPath.edgePath).toContain("C ");
+      const geometry = computeStateGeometry(
+        doc.backbone.stateMachines[0]!,
+        stateView,
+        doc.backbone.events,
+      );
+      expect(
+        geometry.edges.find((e) => e.id === "tr-retry-payment")?.path,
+      ).toContain("C ");
 
       // Missing state machine fallback render
       act(() => {
@@ -335,6 +371,60 @@ describe(
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(
         "not found",
       );
+    });
+
+    it("keeps the State canvas on a light paper surface with SVG-aligned #1e293b edges and markers", () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const stateView = doc.views[0]!;
+      if (stateView.kind !== "state") throw new Error("Expected state view");
+
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      act(() => {
+        root!.render(
+          <StateDiagramCanvas
+            mode="viewer"
+            document={doc}
+            view={stateView}
+            selection={{ elementKind: "transition", elementId: "tr-approved" }}
+            onSelect={vi.fn()}
+          />,
+        );
+      });
+
+      expect(
+        container
+          .querySelector(".uml-flow-wrapper")
+          ?.getAttribute("data-canvas-surface"),
+      ).toBe("light");
+      expect(capturedBackgroundProps).toMatchObject({
+        bgColor: "#ffffff",
+        color: "#cbd5e1",
+      });
+
+      const edges = capturedFlowProps.edges as Array<{
+        id: string;
+        markerEnd?: { color?: string };
+      }>;
+      expect(edges.find((e) => e.id === "tr-submit")?.markerEnd?.color).toBe(
+        "#1e293b",
+      );
+      expect(edges.find((e) => e.id === "tr-approved")?.markerEnd?.color).toBe(
+        "#2563eb",
+      );
+
+      const unselectedPath = container.querySelector(
+        '[data-testid="rf-edge"][data-edge-id="tr-submit"]',
+      );
+      expect(unselectedPath?.getAttribute("data-stroke")).toBe("#1e293b");
+      expect(unselectedPath?.getAttribute("data-stroke-width")).toBe("1.5");
+
+      const selectedPath = container.querySelector(
+        '[data-testid="rf-edge"][data-edge-id="tr-approved"]',
+      );
+      expect(selectedPath?.getAttribute("data-stroke")).toBe("#2563eb");
     });
 
     it("covers all selection-context element kinds, entityParticipant links, and empty-view fallback", () => {

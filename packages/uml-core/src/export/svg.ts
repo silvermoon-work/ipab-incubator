@@ -1,13 +1,7 @@
-import {
-  computeDeterministicFallbackStateLayout,
-  computeSelfLoopWaypoints,
-  resolveAbsoluteStateNodeBoxes,
-  type AbsoluteBox,
-} from "../layout/state-elk.js";
+import { computeStateGeometry } from "../layout/state-geometry.js";
+import type { AbsoluteBox } from "../layout/state-elk.js";
 import { computeSequenceGeometry } from "../layout/sequence-geom.js";
 import {
-  formatTransitionLabel,
-  type Point2D,
   type SequenceView,
   type StateView,
   type UmlDocument,
@@ -82,7 +76,7 @@ const SHARED_SVG_DEFS = `<defs>
   </marker>
 </defs>`;
 
-const SHARED_SVG_STYLE = `<style>
+export const SHARED_SVG_STYLE = `<style>
   .uml-canvas { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, "DejaVu Sans", sans-serif; }
   .uml-title { font-size: 13px; font-weight: 600; fill: #0f172a; }
   .uml-sub { font-size: 11px; fill: #475569; }
@@ -101,31 +95,56 @@ const SHARED_SVG_STYLE = `<style>
   .uml-note { fill: #fffbeb; stroke: #d97706; stroke-width: 1.25; }
 </style>`;
 
-function computeEdgeEndpoints(
-  src: AbsoluteBox,
-  dst: AbsoluteBox,
-): { start: Point2D; end: Point2D } {
-  const srcCx = src.x + src.width / 2;
-  const srcCy = src.y + src.height / 2;
-  const dstCx = dst.x + dst.width / 2;
-  const dstCy = dst.y + dst.height / 2;
-  const dx = dstCx - srcCx;
-  const dy = dstCy - srcCy;
-
-  if (Math.abs(dx) >= Math.abs(dy)) {
-    const startX = dx >= 0 ? src.x + src.width : src.x;
-    const endX = dx >= 0 ? dst.x : dst.x + dst.width;
-    return {
-      start: { x: round(startX), y: round(srcCy) },
-      end: { x: round(endX), y: round(dstCy) },
-    };
+export function renderStateNodeSvg(state: UmlState, box: AbsoluteBox): string {
+  const parts: string[] = [];
+  if (state.kind === "initial" || state.kind === "final") {
+    const cx = round(box.x + box.width / 2);
+    const cy = round(box.y + box.height / 2);
+    const radius = round(Math.min(box.width, box.height) / 2);
+    if (state.kind === "initial") {
+      parts.push(
+        `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="#0f172a"/>`,
+      );
+    } else {
+      parts.push(
+        `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>`,
+        `<circle cx="${cx}" cy="${cy}" r="${round(radius * 0.58)}" fill="#0f172a"/>`,
+      );
+    }
+  } else if (state.kind === "choice") {
+    const cx = round(box.x + box.width / 2);
+    const cy = round(box.y + box.height / 2);
+    parts.push(
+      `<polygon points="${cx},${box.y} ${round(box.x + box.width)},${cy} ${cx},${round(box.y + box.height)} ${box.x},${cy}" class="uml-choice"/>`,
+    );
+  } else if (state.kind === "composite") {
+    parts.push(
+      `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="10" class="uml-composite-box"/>`,
+      `<line x1="${box.x}" y1="${round(box.y + 32)}" x2="${round(box.x + box.width)}" y2="${round(box.y + 32)}" stroke="#94a3b8" stroke-width="1"/>`,
+      `<text x="${round(box.x + 12)}" y="${round(box.y + 21)}" class="uml-title">${escapeXml(state.name)}</text>`,
+    );
+  } else {
+    const actions = [
+      state.entryAction?.trim() ? `entry / ${state.entryAction.trim()}` : null,
+      state.doActivity?.trim() ? `do / ${state.doActivity.trim()}` : null,
+      state.exitAction?.trim() ? `exit / ${state.exitAction.trim()}` : null,
+    ].filter((line): line is string => line !== null);
+    parts.push(
+      `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="8" class="uml-state-box"/>`,
+      `<text x="${round(box.x + box.width / 2)}" y="${round(box.y + 24)}" text-anchor="middle" class="uml-title">${escapeXml(state.name)}</text>`,
+    );
+    if (actions.length > 0) {
+      parts.push(
+        `<line x1="${box.x}" y1="${round(box.y + 34)}" x2="${round(box.x + box.width)}" y2="${round(box.y + 34)}" stroke="#cbd5e1" stroke-width="1"/>`,
+      );
+      actions.forEach((line, index) => {
+        parts.push(
+          `<text x="${round(box.x + 12)}" y="${round(box.y + 52 + index * 18)}" class="uml-mono">${escapeXml(line)}</text>`,
+        );
+      });
+    }
   }
-  const startY = dy >= 0 ? src.y + src.height : src.y;
-  const endY = dy >= 0 ? dst.y : dst.y + dst.height;
-  return {
-    start: { x: round(srcCx), y: round(startY) },
-    end: { x: round(dstCx), y: round(endY) },
-  };
+  return `<g data-uml-id="${escapeXml(state.id)}" data-uml-kind="state">${parts.join("")}</g>`;
 }
 
 function renderStateViewSvg(
@@ -145,19 +164,8 @@ function renderStateViewSvg(
 
   const stateMap = new Map(sm.states.map((s) => [s.id, s]));
   const transitionMap = new Map(sm.transitions.map((t) => [t.id, t]));
-  const eventMap = new Map(doc.backbone.events.map((e) => [e.id, e]));
-
-  // Merge persisted layout with deterministic fallback for any missing state
-  const missingAny = sm.states.some((s) => !(s.id in view.layout.nodes));
-  const mergedNodes = missingAny
-    ? {
-        ...computeDeterministicFallbackStateLayout(sm, view.layout.direction)
-          .nodes,
-        ...view.layout.nodes,
-      }
-    : view.layout.nodes;
-
-  const absBoxes = resolveAbsoluteStateNodeBoxes(sm, mergedNodes);
+  const geometry = computeStateGeometry(sm, view, doc.backbone.events);
+  const absBoxes = geometry.boxes;
 
   // Determine exported semantic closure
   let includedStateIds: Set<string>;
@@ -240,135 +248,22 @@ function renderStateViewSvg(
     exportedIds.push(state.id);
     expandBounds(bounds, box.x, box.y, box.x + box.width, box.y + box.height);
 
-    const parts: string[] = [];
-    if (state.kind === "initial") {
-      const cx = round(box.x + box.width / 2);
-      const cy = round(box.y + box.height / 2);
-      const r = round(Math.min(box.width, box.height) / 2);
-      parts.push(`<circle cx="${cx}" cy="${cy}" r="${r}" fill="#0f172a"/>`);
-    } else if (state.kind === "final") {
-      const cx = round(box.x + box.width / 2);
-      const cy = round(box.y + box.height / 2);
-      const outerR = round(Math.min(box.width, box.height) / 2);
-      const innerR = round(outerR * 0.58);
-      parts.push(
-        `<circle cx="${cx}" cy="${cy}" r="${outerR}" fill="#ffffff" stroke="#0f172a" stroke-width="2"/>`,
-        `<circle cx="${cx}" cy="${cy}" r="${innerR}" fill="#0f172a"/>`,
-      );
-    } else if (state.kind === "choice") {
-      const cx = round(box.x + box.width / 2);
-      const cy = round(box.y + box.height / 2);
-      const points = `${cx},${box.y} ${round(box.x + box.width)},${cy} ${cx},${round(box.y + box.height)} ${box.x},${cy}`;
-      parts.push(`<polygon points="${points}" class="uml-choice"/>`);
-    } else if (state.kind === "composite") {
-      parts.push(
-        `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="10" class="uml-composite-box"/>`,
-        `<line x1="${box.x}" y1="${round(box.y + 32)}" x2="${round(box.x + box.width)}" y2="${round(box.y + 32)}" stroke="#94a3b8" stroke-width="1"/>`,
-        `<text x="${round(box.x + 12)}" y="${round(box.y + 21)}" class="uml-title">${escapeXml(state.name)}</text>`,
-      );
-    } else {
-      const actionLines: string[] = [];
-      if (state.entryAction?.trim()) {
-        actionLines.push(`entry / ${state.entryAction.trim()}`);
-      }
-      if (state.doActivity?.trim()) {
-        actionLines.push(`do / ${state.doActivity.trim()}`);
-      }
-      if (state.exitAction?.trim()) {
-        actionLines.push(`exit / ${state.exitAction.trim()}`);
-      }
-      parts.push(
-        `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" rx="8" class="uml-state-box"/>`,
-        `<text x="${round(box.x + box.width / 2)}" y="${round(box.y + 24)}" text-anchor="middle" class="uml-title">${escapeXml(state.name)}</text>`,
-      );
-      if (actionLines.length > 0) {
-        parts.push(
-          `<line x1="${box.x}" y1="${round(box.y + 34)}" x2="${round(box.x + box.width)}" y2="${round(box.y + 34)}" stroke="#cbd5e1" stroke-width="1"/>`,
-        );
-        actionLines.forEach((line, idx) => {
-          parts.push(
-            `<text x="${round(box.x + 12)}" y="${round(box.y + 52 + idx * 18)}" class="uml-mono">${escapeXml(line)}</text>`,
-          );
-        });
-      }
-    }
-
-    layers.push(
-      `<g data-uml-id="${escapeXml(state.id)}" data-uml-kind="state">${parts.join("")}</g>`,
-    );
+    layers.push(renderStateNodeSvg(state, box));
   }
 
   for (const tr of orderedTransitions) {
-    const srcBox = absBoxes.get(tr.sourceStateId)!;
-    const dstBox = absBoxes.get(tr.targetStateId)!;
     exportedIds.push(tr.id);
-
-    const edgeLayout = view.layout.edges[tr.id];
-    const isSelf = tr.sourceStateId === tr.targetStateId;
-    let d: string;
-    let labelX: number;
-    let labelY: number;
-
-    if (isSelf) {
-      const pts =
-        edgeLayout?.waypoints && edgeLayout.waypoints.length >= 4
-          ? edgeLayout.waypoints
-          : computeSelfLoopWaypoints(srcBox);
-      const p0 = pts[0]!;
-      const p1 = pts[1]!;
-      const p2 = pts[2]!;
-      const p3 = pts[3]!;
-      d = `M ${p0.x} ${p0.y} C ${p1.x} ${p1.y}, ${p2.x} ${p2.y}, ${p3.x} ${p3.y}`;
-      for (const pt of [p0, p1, p2, p3]) {
-        expandBounds(bounds, pt.x, pt.y, pt.x, pt.y);
-      }
-      labelX = round((p1.x + p2.x) / 2 + (edgeLayout?.labelOffset?.x ?? 0));
-      labelY = round(
-        Math.min(p1.y, p2.y) - 6 + (edgeLayout?.labelOffset?.y ?? 0),
-      );
-    } else if (edgeLayout?.waypoints && edgeLayout.waypoints.length >= 2) {
-      const pts = edgeLayout.waypoints;
-      d = pts
-        .map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.x} ${pt.y}`)
-        .join(" ");
-      for (const pt of pts) {
-        expandBounds(bounds, pt.x, pt.y, pt.x, pt.y);
-      }
-      const mid = pts[Math.floor(pts.length / 2)]!;
-      labelX = round(mid.x + (edgeLayout.labelOffset?.x ?? 0));
-      labelY = round(mid.y - 8 + (edgeLayout.labelOffset?.y ?? -6));
-    } else {
-      const { start, end } = computeEdgeEndpoints(srcBox, dstBox);
-      const midX = round((start.x + end.x) / 2);
-      const midY = round((start.y + end.y) / 2);
-      d = `M ${start.x} ${start.y} Q ${midX} ${start.y}, ${end.x} ${end.y}`;
-      expandBounds(
-        bounds,
-        Math.min(start.x, end.x),
-        Math.min(start.y, end.y),
-        Math.max(start.x, end.x),
-        Math.max(start.y, end.y),
-      );
-      labelX = round(midX + (edgeLayout?.labelOffset?.x ?? 0));
-      labelY = round(midY - 8 + (edgeLayout?.labelOffset?.y ?? 0));
-    }
-
-    const labelText = formatTransitionLabel(
-      tr,
-      tr.eventId ? eventMap.get(tr.eventId) : undefined,
-    );
+    const edge = geometry.edges.find((e) => e.id === tr.id)!;
+    for (const pt of edge.points) expandBounds(bounds, pt.x, pt.y, pt.x, pt.y);
     const parts: string[] = [
-      `<path d="${d}" class="uml-edge" marker-end="url(#uml-arrow-filled)"/>`,
+      `<path d="${edge.path}" class="uml-edge" marker-end="url(#uml-arrow-filled)"/>`,
     ];
-    if (labelText.length > 0) {
-      const pillW = round(labelText.length * 6.5 + 14);
-      const pillH = 20;
-      const pillX = round(labelX - pillW / 2);
-      const pillY = round(labelY - 14);
-      expandBounds(bounds, pillX, pillY, pillX + pillW, pillY + pillH);
+    if (edge.label.length > 0) {
+      const { x, y, width, height } = edge.labelBox;
+      expandBounds(bounds, x, y, x + width, y + height);
       parts.push(
-        `<rect x="${pillX}" y="${pillY}" width="${pillW}" height="${pillH}" class="uml-label-bg"/>`,
-        `<text x="${labelX}" y="${labelY}" text-anchor="middle" class="uml-sub">${escapeXml(labelText)}</text>`,
+        `<rect x="${x}" y="${y}" width="${width}" height="${height}" class="uml-label-bg"/>`,
+        `<text x="${edge.labelAnchor.x}" y="${edge.labelAnchor.y}" text-anchor="middle" class="uml-sub">${escapeXml(edge.label)}</text>`,
       );
     }
 

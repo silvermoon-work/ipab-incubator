@@ -34,6 +34,20 @@ All queries are registered with `readOnlyHint: true`:
 Built-in Viewer tools: `session_state` (returns `ViewerSessionMeta`) and `close`
 (submits the original immutable input Bundle CID).
 
+## Shared geometry and snapshot identity
+
+State nodes have explicit model sizes. The interactive canvas, SVG export and
+PNG snapshots consume the same resolved parent/child coordinates, edge paths and
+label boxes. Moving nodes repairs stale routes, including descendant edges and
+self-loops; Sequence views retain their shared geometry engine.
+
+Snapshots identify `documentId`, `viewId` and a SHA-256 `modelDigest`. The
+current Open SDK rc.5 Query context does not expose authoritative `sessionId` or
+`revision`; those fields are explicitly `null`, not inferred from a counter or
+caller input. This remains a host-metadata acceptance gap. A generated snapshot
+is not a browser screenshot, and node-overlap checks alone do not prove visual
+quality.
+
 ## Build & Test
 
 ```sh

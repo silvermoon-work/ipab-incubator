@@ -84,6 +84,12 @@ export {
 } from "./layout/state-elk.js";
 
 export {
+  computeStateGeometry,
+  reflowStateLayout,
+  type StateEdgeGeometry,
+} from "./layout/state-geometry.js";
+
+export {
   computeSequenceGeometry,
   orderSequenceParticipants,
   type SequenceActivationGeom,

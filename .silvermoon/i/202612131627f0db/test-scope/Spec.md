@@ -37,6 +37,10 @@
       与双向 `crossViewLinks` 的防抖上下文。
     - `TC-011`：点击画布空白区域或切换视图时正确清空选区并更新视图级上下文。
 - **确定性 SVG 导出与 Mermaid 双向互操作**
+  - **拒收回归：人机视觉一致性**
+    - `TC-022`：State 画布、SVG、PNG 使用一致的尺寸、父子坐标、边和标签；choice、
+      自环及复合父节点移动后同步，长标签与自动布局具有可检查的遮挡结果。
+    - `TC-023`：快照声明实际模型身份与可用宿主元数据，陈旧/不可获得的修订不可伪装成功。
   - **纯 TypeScript SVG 导出**
     - `TC-012`：纯 TS
       SVG 导出器在无 DOM 环境下为 State 与 Sequence 视图生成确定性自包含完整 SVG。
@@ -68,6 +72,9 @@
       `uml-viewer`、`uml-editor` 及 `order-checkout` 示例 Bundle 发布至 `local`
       Swarm 并注册 Viewer/Editor Binding。
 - **端到端多文件托管与浏览器交互验收**
+  - **拒收后的真实画面与生命周期回归**
+    - `TC-024`：真实浏览器逐图元对照 SVG/PNG，拖拽、自动布局、保存重开后保持几何与
+      跨图语义；关闭视图不应无提示丢失编辑，外部宿主问题保留最小证据与责任边界。
   - **只读查看与可写编辑验证**
     - `TC-020`：通过 `uml-viewer` 打开 `order-checkout`
       示例 Bundle，验证 Daemon 经 `/ui/r/<assetsBundleCid>/`

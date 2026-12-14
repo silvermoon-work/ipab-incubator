@@ -401,24 +401,64 @@ body,
 }
 
 .uml-flow-wrapper {
+  --uml-accent: #2563eb;
+  --uml-accent-soft: #eff6ff;
+  --uml-accent-border: #93c5fd;
   flex: 1;
   min-height: 0;
   height: 100%;
   width: 100%;
   position: relative;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.uml-flow-wrapper .react-flow {
+  background: #ffffff;
+}
+
+.uml-flow-wrapper .react-flow__edge-path {
+  stroke: #1e293b;
+  stroke-width: 1.5;
+}
+
+.uml-flow-wrapper .react-flow__edge.selected .react-flow__edge-path {
+  stroke: #2563eb;
 }
 
 /* React Flow Custom UML State Nodes */
+.uml-state-node {
+  width: 100%;
+  height: 100%;
+}
+
+.uml-state-node > svg {
+  display: block;
+  overflow: visible;
+}
+
+.uml-state-node--selected {
+  outline: 2px solid var(--uml-accent);
+  border-radius: 8px;
+}
+
+.uml-state-cross-link {
+  position: absolute;
+  top: -18px;
+  right: 0;
+}
+
 .uml-rf-initial {
-  width: 20px;
-  height: 20px;
+  width: 100%;
+  height: 100%;
   border-radius: 999px;
   background: #0f172a;
 }
 
 .uml-rf-final {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   border-radius: 999px;
   background: #ffffff;
   border: 2px solid #0f172a;
@@ -444,10 +484,13 @@ body,
 }
 
 .uml-rf-normal {
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--uml-surface);
   border: 1.5px solid var(--uml-border-strong);
   border-radius: 8px;
-  min-width: 160px;
+  min-width: 0;
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
   overflow: hidden;
 }
@@ -479,6 +522,7 @@ body,
 }
 
 .uml-rf-composite {
+  box-sizing: border-box;
   width: 100%;
   height: 100%;
   background: rgba(248, 250, 252, 0.72);
@@ -511,6 +555,12 @@ body,
 .uml-edge-pill--selected {
   border-color: var(--uml-accent);
   background: var(--uml-accent-soft);
+}
+
+.uml-edge-cross-link {
+  position: absolute;
+  right: 0;
+  top: -17px;
   color: var(--uml-accent);
 }
 
@@ -521,14 +571,16 @@ body,
   height: 100%;
   overflow: auto;
   padding: 12px;
-  background-image: radial-gradient(var(--uml-border) 1px, transparent 1px);
+  background-color: #ffffff;
+  color: #0f172a;
+  background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
   background-size: 18px 18px;
 }
 
 .uml-seq-svg {
   display: block;
   background: #ffffff;
-  border: 1px solid var(--uml-border);
+  border: 1px solid #e2e8f0;
   border-radius: 8px;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05);
 }

@@ -5,6 +5,10 @@
 
 ## 公共测试环境与前置条件
 
+拒收返工以 Open SDK `0.1.0-rc.5`、MCP Apps SDK `0.1.0-rc.2`、
+CLI `0.1.0-rc.23` 为当前基线；下列 rc.4 迁移用例保留历史目的，不回退依赖。
+新增拒收回归用例必须先于重新部署验收执行，不能用覆盖率或静态资源 HTTP 200 替代。
+
 - Node.js 版本匹配根目录 `.node-version`（`>=22.20.0`），使用根目录
   `package.json` 指定的 `pnpm` 与工作区 `catalog`
   锁定依赖（`@ipab/open-sdk@0.1.0-rc.4`、`@ipab/mcp-apps-sdk@0.1.0-rc.1`、`@ipab/cli@0.1.0-rc.22`）；
@@ -37,6 +41,8 @@
 | `TC-016` | 两层 App Bundle 与门禁    | [TC-016：`bundles/uml-editor` 串行 Operators、`save` 生命周期与 Codec 往返](./cases/TC-016.md)            | `unit` / `mock`                 |
 | `TC-017` | 两层 App Bundle 与门禁    | [TC-017：Vite 多文件 `resources/mcp` 构建、`app.car` 与 `order-checkout.car` 装配校验](./cases/TC-017.md) | `release-e2e`                   |
 | `TC-018` | 两层 App Bundle 与门禁    | [TC-018：仓库根目录全量 `pnpm check` 与 `pnpm test-coverage`（≥ 90%）通过](./cases/TC-018.md)             | `unit` / `mock` / `release-e2e` |
+| `TC-022` | 统一几何拒收回归          | [TC-022：拖拽、复合状态、自环、长标签与自动布局的一致几何](./cases/TC-022.md)                             | `unit` / `mock`                 |
+| `TC-023` | 快照身份                  | [TC-023：快照身份与宿主元数据边界](./cases/TC-023.md)                                                     | `unit` / `release-e2e`          |
 
 ## 部署测试（端到端／手工）
 
@@ -45,3 +51,4 @@
 | `TC-019` | `local` Swarm 发布与绑定 | [TC-019：发布 `uml-viewer`、`uml-editor` 与 `order-checkout` 至 `local` Swarm 并注册 Binding](./cases/TC-019.md)    | 端到端 CLI   |
 | `TC-020` | 多文件托管与只读查看     | [TC-020：以 `uml-viewer` 打开示例 Bundle 并验证 `/ui/r/<assetsBundleCid>/` 多文件托管与只读交互](./cases/TC-020.md) | 端到端／手工 |
 | `TC-021` | 多文件托管与可写编辑     | [TC-021：以 `uml-editor` 打开示例 Bundle 并验证画布编辑、自动布局、Mermaid 导入与 `save` 持久化](./cases/TC-021.md) | 端到端／手工 |
+| `TC-024` | 真实画布与生命周期       | [TC-024：真实浏览器几何对照、保存重开与关闭边界](./cases/TC-024.md)                                                 | 端到端／手工 |

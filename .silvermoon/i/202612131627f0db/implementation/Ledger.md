@@ -1,5 +1,162 @@
 # 实现记录（Ledger）：Agent-Native UML Studio（Phase 1）与 Open SDK rc.4 全仓升级
 
+## 2026-12-14 deployment 拒收后的返工（尚未重新验收）
+
+本节是当前工作区的真实返工记录；下文提交与测试数字属于历史快照。
+返工基于 `eb3bd2a`，由主会话统一管理提交和事件。本子会话未 stage、commit、push，
+未写 events、未改 deployment、Tower、根配置、依赖声明、默认绑定或现有用户内容。
+
+### 规格与实现
+
+- requirements 移除 PNG 非目标的过时条目，以 Open SDK rc.5 / MCP Apps SDK rc.2 /
+  CLI rc.23 为当前交付基线。
+- research-scope 新增 Q9–Q11；technical-spec 明确共享几何、快照身份与生命周期
+  责任边界；test-scope/test-spec 新增逐例 TC-022、TC-023、TC-024。
+- 新增 `packages/uml-core/src/layout/state-geometry.ts`：
+  - UI、SVG、PNG 共用绝对节点框、边路径、标签矩形和锚点；
+  - 复合父节点移动会同时平移内部路由，单端点/大小变化会重新锚定；
+    自环与旧内容中的断开路由不再分别由 UI 和导出器绘制；
+  - 标签放置同时检查状态文本区、其他标签及其他边，未解决的冲突仍会报告。
+- `StateDiagramCanvas.tsx` 不再调用独立的 `getBezierPath`，所有种类使用明确
+  尺寸；节点形状、标题和 action 文本直接复用 SVG 图元生成器，标签也使用同一
+  SVG 字体/锚点。React Flow 继续负责交互、视口和连接。
+- `operators.ts` 与拖拽预览共用路由变换；Backbone、时序图及跨图语义不被修改。
+- `state-elk.ts` 将迁移标签占位交给 ELK 并预留复合容器的自环空间，而非仅拉开
+  示例坐标；RIGHT/DOWN 的示例跨度均有小于 4500 的回归约束。
+- `queries.ts` 新增 `labelOverlaps`、`edgeNodeIntersections`、
+  `labelEdgeIntersections`。负例验证阻挡连线或无法避开的标签会报告问题。
+- `png.ts` 增加 `documentId`、SHA-256 `modelDigest` 及明确的宿主元数据缺口，
+  不以模型摘要、私有计数器或调用者输入冒充 session/revision。
+- `UmlStudioApp.tsx` 的 dirty Close 现在要求 Keep editing / Save and close /
+  Discard changes and
+  close；保存冲突保持打开，失败显示错误。两包 README 同步边界。
+- 现场复验配色对齐（`styles.css`、`StateDiagramCanvas.tsx`、
+  `SequenceDiagramCanvas.tsx`）：State 与 Sequence 画布区域统一浅色纸张底
+  （`#ffffff` + 浅灰网格点，`data-canvas-surface="light"`），未选中状态迁移边与
+  箭头统一为 `#1e293b`（选中高亮 `#2563eb`），与 SVG/PNG 导出完全一致；外围
+  工具栏、侧栏与 Inspector 仍跟随宿主亮/暗主题。
+
+### 本次测试用例修改（当前工作区，尚无新增 commit）
+
+修改既有测试，不删除用例或降低门槛：
+
+- `packages/uml-core/test/layout.test.ts`：choice、复合父节点、自环、显式布局、
+  断开旧路由、长标签、RIGHT/DOWN 自动布局及视觉诊断负例。
+- `packages/uml-core/test/ui-canvas-callbacks.test.tsx`：真实组件传给 React
+  Flow 的尺寸与拖拽预览路径必须与 SVG 相同，不再测试已移除的独立路径算法；新增
+  浅色纸张画布与 `#1e293b` 边/箭头（选中 `#2563eb`）配色回归测试。
+- `packages/uml-core/test/export-interop.test.ts`：显式路径用例使用真实边界端点。
+- `packages/uml-core/test/render-png.test.ts`：布局变化改变模型摘要，不伪造宿主修订。
+- `packages/uml-core/test/ui-workspace.test.tsx`：dirty Close、Keep editing、
+  保存冲突、保存后关闭和关闭失败提示；补充暗色宿主主题下外围壳保持 `dark` 且双
+  画布保持 `data-canvas-surface="light"` 的回归断言。
+- `bundles/uml-editor/test/app.test.ts`：真实 CAR/Daemon MCP 移动 choice 和复合
+  父节点后保存、回读，整份模型与预期相同，Backbone 和时序图未被布局修改污染。
+
+### 已实际执行的验证
+
+使用 Node `26.15.0`、pnpm `11.28.12`，无安装或升级：
+
+- 根 `pnpm check`：退出 `0`，format/build/typecheck/lint/test-ci 通过；
+  test-ci 本身不包含 release-e2e，故另执行下列真实 CAR 测试。
+- `pnpm --filter @ipab/uml-core test-coverage`：6 文件 / 53 tests，退出 `0`；
+  Stmts `98.01%`、Branches `90.64%`、Funcs `97.60%`、Lines `98.82%`。
+  新几何模块已确认进入 coverage-final，非排除文件。
+- `pnpm --filter @ipab/uml-viewer --filter @ipab/uml-editor test-coverage`：
+  Viewer 4 文件 / 11 tests、Editor 4 文件 / 12 tests，均退出 `0`，包含真实
+  CAR/隔离 Daemon E2E。Viewer 四项为 `100 / 96.77 / 100 / 100`，
+  Editor 为 `100 / 98.24 / 100 / 100`（Stmts / Branches / Funcs / Lines）。
+- UML core 与两 App 的 typecheck、UML 范围 type-aware ESLint 通过。
+  首次并行 lint 遇到 core dist 正在重建，构建后重跑通过；首次 root check
+  发现新增 E2E matcher 的 unsafe assignment，已修复并重跑根检查通过。
+- 未重复执行全仓 `pnpm test-coverage`；主会话已知的 Tower 覆盖率阻塞不在
+  本次授权修改范围。UML 独立覆盖率通过不代表全仓 coverage 通过。
+
+### 真实浏览器与 SVG/PNG 证据
+
+为不占用尚未协调的共享 Daemon 会话额度，在本地有界 fixture 中挂载生产
+`UmlStudioApp` / React Flow 组件，适配器明确不提供真实 MCP 会话或保存。
+通过真实鼠标拖动 choice、复合父节点并点击 Auto-Layout：
+
+- 稳定渲染后的 10 个节点框、10 条边路径、7 个标签框与生产 `exportSvg`
+  按模型坐标逐项比较，均无超过 1 CSS px 的差异。
+- 16 个节点文本锚点也已与 SVG 对照；父移动保留子节点局部坐标，Backbone 不变。
+- Sequence 实际浏览器 SVG 的 17 组 / 29 个图元与导出属性比较，无几何差异。
+- 真实点击 dirty Close 会显示确认，Keep editing 保持打开。
+- 浏览器 Auto-Layout 后模型 SHA-256：
+  `ecbc568c5eb39c04094e5be22547366045c514e3b456f4e45b6c1181b09c306d`。
+- 浏览器导出的 SVG SHA-256：
+  `cb4842086e266f29f4755df59a01872752ba5035135c52a05afd1001bdb175e8`。
+  Node 独立产生相同模型和逐字节相同 SVG，并将其光栅化为 `2400 × 213` PNG
+  （40472 bytes）；布局报告的节点/标签/边冲突项均为空。
+- 本子会话 files 中保留 `uml-rework-geometry-evidence.json`、
+  `uml-order-state-shared.svg`、`uml-order-state-shared.png`
+  与浏览器复现 fixture。
+  浏览器截图工具的捕获出现裁剪/绘制与 DOM 尺寸不一致，原始图片不被当作完整
+  画面验收证据。上述是实际浏览器几何对照，不冒称新 CAR 的 MCP Apps 人工验收。
+
+### 本地最终 CAR（已验证，未发布到共享 local 路径）
+
+- `bundles/uml-viewer/dist/app.car`：
+  `bafybeif6b7zbhx77j6gsaxecab4h3j4khmzyoszttnzsu3vk2mivyvew3u`。
+- `bundles/uml-editor/dist/app.car`：
+  `bafybeifphhrq57yvtybox7vmnb32uj5jcksaex56u4mslazuwma2to5vam`。
+- `bundles/uml-editor/dist/samples/order-checkout.car`：
+  `bafybeiads3hsl6uadg4ghmqsk2ezxq2ouvedkn5okhmqcdsyxn3hchu34m`。
+- 三者均 `definition: valid / storage: verified / entry: validated`。
+
+### 生命周期结论与未解除的边界
+
+- 先前 `s81` 于 `2026-12-14T13:56:40.519Z` 记录
+  `completed / app_exit / exitCode: 0 / saved: false`，输出仍是旧 CID；
+  本子会话没有调用 close/kill。该事实不能唯一证明是谁发起终结。
+- UML 旧工具栏确实无条件调用 `runtime.close()`，现已补未保存确认。
+  这修复可证实的 UML 入口缺陷，不等于证明它就是 s75/s81 的终结原因。
+- 发布 SDK 的 view `dispose()` 关闭客户端；显式 runtime `close()` 才调用领域
+  close。Node lifecycle 遇 channel 断开走 abort。没有外仓/宿主日志链证据时，
+  不推断 Daemon 或 SDK 已修复，不修改或重启保留中的长期进程。
+- 当前 `ViewerQuery.execute` 上下文只有 `signal`，标准 `runEditor` 未暴露
+  Query 可用的会话对象；发布 App SDK 公共上下文也没有 sessionId。
+  所以权威 `sessionId` / `revision` 绑定仍未满足；快照显式返回 `null`
+  并说明原因。
+  需要主会话协调公开 SDK/宿主接口，不能在 UML 内伪造通过。
+- 新 local 发布、新 Editor/Viewer 会话和用户重新验收仍需主会话协调。
+  当前没有记录任何接受，也没有用手工改善示例替代根因修复。
+
+### 本次精确改动文件清单（29 个，不含主会话维护的 deployment）
+
+```text
+.silvermoon/i/202612131627f0db/requirements/Spec.md
+.silvermoon/i/202612131627f0db/research-scope/Spec.md
+.silvermoon/i/202612131627f0db/technical-spec/Spec.md
+.silvermoon/i/202612131627f0db/technical-spec/Supplemental.md
+.silvermoon/i/202612131627f0db/test-scope/Spec.md
+.silvermoon/i/202612131627f0db/test-spec/Spec.md
+.silvermoon/i/202612131627f0db/test-spec/cases/TC-022.md
+.silvermoon/i/202612131627f0db/test-spec/cases/TC-023.md
+.silvermoon/i/202612131627f0db/test-spec/cases/TC-024.md
+.silvermoon/i/202612131627f0db/implementation/Ledger.md
+bundles/uml-editor/README.md
+bundles/uml-editor/test/app.test.ts
+bundles/uml-viewer/README.md
+packages/uml-core/src/export/png.ts
+packages/uml-core/src/export/svg.ts
+packages/uml-core/src/index.ts
+packages/uml-core/src/layout/state-elk.ts
+packages/uml-core/src/layout/state-geometry.ts
+packages/uml-core/src/operators.ts
+packages/uml-core/src/queries.ts
+packages/uml-core/src/ui/SequenceDiagramCanvas.tsx
+packages/uml-core/src/ui/StateDiagramCanvas.tsx
+packages/uml-core/src/ui/UmlStudioApp.tsx
+packages/uml-core/src/ui/styles.css
+packages/uml-core/test/export-interop.test.ts
+packages/uml-core/test/layout.test.ts
+packages/uml-core/test/render-png.test.ts
+packages/uml-core/test/ui-canvas-callbacks.test.tsx
+packages/uml-core/test/ui-workspace.test.tsx
+```
+
 ## 实现内容（做了哪些东西）
 
 1. **全仓依赖升级与存量 Open SDK Bundle 迁移**（commit `b172bbd`）：

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createOrderCheckoutSampleDocument, exportSvg } from "../src/index.js";
+import {
+  createOrderCheckoutSampleDocument,
+  exportSvg,
+  updateStateLayout,
+} from "../src/index.js";
 import {
   OPEN_SDK_MAX_TOOL_RESULT_BYTES,
   renderSvgToPng,
@@ -34,6 +38,31 @@ describe(
   "Offline PNG snapshot rasterization (renderViewSnapshot)",
   { tags: ["unit"] },
   () => {
+    it("identifies the rendered model without inventing unavailable host revisions", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const moved = updateStateLayout(doc, {
+        viewId: "view-order-state",
+        nodes: {
+          "payment-decision": { x: 1500, y: 600 },
+        },
+      });
+      const before = await renderViewSnapshot(doc, {
+        viewId: "view-order-state",
+      });
+      const after = await renderViewSnapshot(moved, {
+        viewId: "view-order-state",
+      });
+      expect(before.structuredContent?.modelDigest).not.toEqual(
+        after.structuredContent?.modelDigest,
+      );
+      expect(after.structuredContent).toMatchObject({
+        documentId: doc.id,
+        sessionId: null,
+        revision: null,
+        viewId: "view-order-state",
+      });
+      expect(after.structuredContent?.identitySource).toContain("unavailable");
+    });
     it("renders a full State view to a valid non-blank PNG with real embedded font text", async () => {
       expect(typeof globalThis.document).toBe("undefined");
 

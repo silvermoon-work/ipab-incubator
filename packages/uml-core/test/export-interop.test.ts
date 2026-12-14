@@ -6,6 +6,7 @@ import {
   exportMermaid,
   exportSvg,
   importMermaid,
+  resolveAbsoluteStateNodeBoxes,
   validateUmlDocument,
 } from "../src/index.js";
 
@@ -66,11 +67,17 @@ describe(
       const doc = createOrderCheckoutSampleDocument();
       const sv = doc.views[0]!;
       if (sv.kind === "state") {
+        const boxes = resolveAbsoluteStateNodeBoxes(
+          doc.backbone.stateMachines[0]!,
+          sv.layout.nodes,
+        );
+        const a = boxes.get("pending")!;
+        const b = boxes.get("processing")!;
         sv.layout.edges["tr-submit"] = {
           waypoints: [
-            { x: 296, y: 165 },
+            { x: a.x + a.width, y: a.y + a.height / 2 },
             { x: 340, y: 165 },
-            { x: 380, y: 165 },
+            { x: b.x, y: b.y + b.height / 2 },
           ],
           labelOffset: { x: 4, y: -4 },
         };

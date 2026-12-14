@@ -4,14 +4,16 @@ import type {
   ElkExtendedEdge,
   ElkNode,
 } from "elkjs/lib/elk-api.js";
-import type {
-  Point2D,
-  StateEdgeLayout,
-  StateLayoutDirection,
-  StateNodeLayout,
-  StateViewLayout,
-  UmlState,
-  UmlStateMachine,
+import {
+  formatTransitionLabel,
+  type UmlEvent,
+  type Point2D,
+  type StateEdgeLayout,
+  type StateLayoutDirection,
+  type StateNodeLayout,
+  type StateViewLayout,
+  type UmlState,
+  type UmlStateMachine,
 } from "../schema.js";
 
 export const ELK_BASE_OPTIONS = {
@@ -292,9 +294,16 @@ function createElkInstance(): ElkInstance {
  */
 export async function computeStateAutoLayout(
   stateMachine: UmlStateMachine,
-  options?: { direction?: StateLayoutDirection },
+  options?: { direction?: StateLayoutDirection; events?: readonly UmlEvent[] },
 ): Promise<StateViewLayout> {
   const direction: StateLayoutDirection = options?.direction ?? "RIGHT";
+  const labelWidth = (tr: UmlStateMachine["transitions"][number]): number =>
+    formatTransitionLabel(
+      tr,
+      options?.events?.find((e) => e.id === tr.eventId),
+    ).length *
+      6.5 +
+    14;
   const stateMap = new Map<string, UmlState>();
   const childrenByParent = new Map<string | undefined, UmlState[]>();
 
@@ -328,6 +337,7 @@ export async function computeStateAutoLayout(
       id: tr.id,
       sources: [tr.sourceStateId],
       targets: [tr.targetStateId],
+      labels: [{ text: tr.trigger ?? "", width: labelWidth(tr), height: 20 }],
     });
     edgesByContainer.set(container, list);
   }
@@ -343,7 +353,7 @@ export async function computeStateAutoLayout(
         height: est.height,
         layoutOptions: {
           "elk.direction": direction,
-          "elk.padding": ELK_BASE_OPTIONS["elk.padding"],
+          "elk.padding": "[top=110,left=32,bottom=40,right=40]",
           "elk.nodeSize.constraints": "MINIMUM_SIZE",
           "elk.nodeSize.minimum": `(${est.width},${est.height})`,
           "elk.spacing.nodeNode": ELK_BASE_OPTIONS["elk.spacing.nodeNode"],
