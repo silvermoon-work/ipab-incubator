@@ -503,6 +503,70 @@ describe("Weekly browser editor", { tags: ["mock"] }, () => {
     }
   });
 
+  it("surfaces MCP isError tool results on apply and query without losing local edits", async () => {
+    const ui = setup();
+    try {
+      await flush();
+
+      // update_draft isError preserves local edits & dirty state
+      ui.byId<HTMLInputElement>("title").value = "Local unsaved";
+      await ui.dispatch("draft", "input");
+      ui.apply.mockResolvedValueOnce({
+        isError: true,
+        content: [{ type: "text", text: "Draft rejected by server." }],
+      });
+      await ui.dispatch("draft", "submit");
+      expect(ui.byId("status").textContent).toBe("Draft rejected by server.");
+      expect(ui.byId("status").classList.contains("error")).toBe(true);
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Local unsaved");
+      // Still dirty after failed apply
+      await ui.dispatch("validate");
+      expect(ui.byId("status").textContent).toContain("Apply local");
+
+      // Reload back to clean state
+      await ui.dispatch("reload");
+      expect(ui.byId<HTMLInputElement>("title").value).toBe("Initial");
+
+      // prepare_contribution isError surfaces tool error message
+      const initialHandoff = ui.byId("handoff").textContent;
+      ui.query.mockResolvedValueOnce({
+        isError: true,
+        content: [{ type: "text", text: "Cannot prepare empty handoff." }],
+      });
+      await ui.dispatch("prepare");
+      expect(ui.byId("status").textContent).toBe(
+        "Cannot prepare empty handoff.",
+      );
+      expect(ui.byId("status").classList.contains("error")).toBe(true);
+      expect(ui.byId("handoff").textContent).toBe(initialHandoff);
+
+      // validate_submission isError surfaces tool error message
+      ui.query.mockResolvedValueOnce({
+        isError: true,
+        content: [{ type: "text", text: "Validation service unavailable." }],
+      });
+      await ui.dispatch("validate");
+      expect(ui.byId("status").textContent).toBe(
+        "Validation service unavailable.",
+      );
+      expect(ui.byId("status").classList.contains("error")).toBe(true);
+
+      // read_draft isError on reload surfaces fallback when content is empty
+      ui.query.mockResolvedValueOnce({
+        isError: true,
+        content: [],
+      });
+      await ui.dispatch("reload");
+      expect(ui.byId("status").textContent).toBe(
+        "Could not read the shared draft.",
+      );
+      expect(ui.byId("status").classList.contains("error")).toBe(true);
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
   it("auto-boots when global document is present and reports boot errors", async () => {
     const dom = new JSDOM(html);
     vi.stubGlobal("document", dom.window.document);

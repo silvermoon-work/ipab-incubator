@@ -435,6 +435,72 @@ describe("Bug desk editing", { tags: ["mock"] }, () => {
     }
   });
 
+  it("surfaces MCP isError tool results on apply and query without discarding local edits", async () => {
+    const ui = await setup();
+    try {
+      const originalTitle = ui.session.model.bug.title;
+      ui.edit("#title", "Unsaved local title");
+      ui.applySpy.mockResolvedValueOnce({
+        isError: true,
+        content: [{ type: "text", text: "Bug version conflict on update." }],
+      });
+      ui.submit();
+      await ui.settled("Bug version conflict on update.");
+      expect(
+        ui.document.querySelector<HTMLElement>("#status")!.dataset.error,
+      ).toBe("true");
+      expect(ui.document.querySelector<HTMLInputElement>("#title")!.value).toBe(
+        "Unsaved local title",
+      );
+      expect(ui.session.model.bug.title).toBe(originalTitle);
+      // Local draft remains dirty (reload asks for confirmation)
+      ui.confirm.mockReturnValueOnce(false);
+      ui.click("reload");
+      await ui.settled("Bug version conflict on update.");
+      expect(ui.confirm).toHaveBeenCalled();
+
+      // Reload clean, then test attach_media isError with empty content fallback
+      ui.confirm.mockReturnValueOnce(true);
+      ui.click("reload");
+      await ui.settled("Loaded");
+      ui.applySpy.mockResolvedValueOnce({
+        isError: true,
+        content: [],
+      });
+      await ui.upload(
+        new File([new Uint8Array([1, 2])], "fail.png", { type: "image/png" }),
+      );
+      expect(ui.text()).toContain("Could not attach media.");
+      expect(
+        ui.document.querySelector<HTMLElement>("#status")!.dataset.error,
+      ).toBe("true");
+
+      // Attach real media, then test read_media isError text surfacing
+      await ui.upload(
+        new File([new Uint8Array([3, 4])], "ok.png", { type: "image/png" }),
+      );
+      expect(ui.text()).toContain("Attachment added");
+      ui.querySpy.mockResolvedValueOnce({
+        isError: true,
+        content: [{ type: "text", text: "Attachment blob unavailable." }],
+      });
+      const loadButton = ui.document.querySelector<HTMLButtonElement>(
+        "#actual .media button",
+      )!;
+      loadButton.click();
+      await vi.waitFor(() => {
+        expect(ui.text()).toContain("Attachment blob unavailable.");
+      });
+      expect(
+        ui.document.querySelector<HTMLElement>("#status")!.dataset.error,
+      ).toBe("true");
+      expect(loadButton.disabled).toBe(false);
+    } finally {
+      ui.unmount();
+      ui.dom.window.close();
+    }
+  });
+
   it("boots via bootEditorView, rejects missing root, and surfaces auto-boot errors", async () => {
     const dom = new JSDOM(html);
     try {

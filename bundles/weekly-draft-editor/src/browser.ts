@@ -1,10 +1,24 @@
 import {
   bootEditorView,
+  type CallToolResult,
   type EditorViewRuntime,
   type OpenSessionMeta,
 } from "@ipab/open-sdk/editor/view";
 import { z } from "zod";
 import type { Draft } from "./model.js";
+
+function assertToolOk(
+  result: CallToolResult,
+  fallback: string,
+): CallToolResult {
+  if (!result.isError) return result;
+  const text = result.content
+    .flatMap((block) =>
+      block.type === "text" && block.text.trim() ? [block.text.trim()] : [],
+    )
+    .join(" ");
+  throw new Error(text || fallback);
+}
 
 const checksSchema = z.object({
   errors: z.array(z.string()),
@@ -124,7 +138,10 @@ export function mountWeeklyEditor(
 
   const syncSnapshot = async (discard = false) => {
     const before = epoch;
-    const response = await runtime.query("read_draft", {});
+    const response = assertToolOk(
+      await runtime.query("read_draft", {}),
+      "Could not read the shared draft.",
+    );
     const snapshot = snapshotSchema.parse(response.structuredContent);
     sharedHash = snapshot.hash;
     if (before !== epoch) return;
@@ -175,7 +192,11 @@ export function mountWeeklyEditor(
       void runtime
         .query("read_draft", {})
         .then((raw) => {
-          sharedHash = snapshotSchema.parse(raw.structuredContent).hash;
+          const response = assertToolOk(
+            raw,
+            "Could not read the shared draft.",
+          );
+          sharedHash = snapshotSchema.parse(response.structuredContent).hash;
         })
         .catch((error: unknown) => {
           message(error instanceof Error ? error.message : String(error), true);
@@ -218,10 +239,13 @@ export function mountWeeklyEditor(
       if (mode.value === "clear") value.authors = [];
       if (link.value.trim()) value.externalLink = link.value.trim();
       const submittedEpoch = epoch;
-      await runtime.apply("update_draft", {
-        expectedModelHash: sharedHash,
-        draft: value,
-      });
+      assertToolOk(
+        await runtime.apply("update_draft", {
+          expectedModelHash: sharedHash,
+          draft: value,
+        }),
+        "Could not apply draft changes.",
+      );
       sharedDraft = runtime.current.model;
       updateMeta(runtime.current.meta);
       await syncSnapshot(submittedEpoch === epoch);
@@ -246,7 +270,10 @@ export function mountWeeklyEditor(
     void execute(async () => {
       if (dirty) throw new Error("Apply local changes first.");
       showChecks(
-        (await runtime.query("validate_submission", {})).structuredContent,
+        assertToolOk(
+          await runtime.query("validate_submission", {}),
+          "Could not validate the draft.",
+        ).structuredContent,
       );
       message("Draft checked.");
     });
@@ -255,8 +282,10 @@ export function mountWeeklyEditor(
   listen(element("prepare"), "click", () => {
     void execute(async () => {
       if (dirty) throw new Error("Apply local changes first.");
-      const prepared = (await runtime.query("prepare_contribution", {}))
-        .structuredContent;
+      const prepared = assertToolOk(
+        await runtime.query("prepare_contribution", {}),
+        "Could not prepare the contribution handoff.",
+      ).structuredContent;
       element("handoff").textContent = JSON.stringify(prepared);
       message("Working-copy handoff prepared; nothing was uploaded.");
     });
@@ -307,7 +336,10 @@ export function mountWeeklyEditor(
   void execute(async () => {
     await syncSnapshot(true);
     showChecks(
-      (await runtime.query("validate_submission", {})).structuredContent,
+      assertToolOk(
+        await runtime.query("validate_submission", {}),
+        "Could not validate the draft.",
+      ).structuredContent,
     );
     message("Connected. Web and MCP share this draft.");
   });

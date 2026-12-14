@@ -1,5 +1,6 @@
 import {
   bootEditorView,
+  type CallToolResult,
   type EditorViewRuntime,
   type OpenSessionMeta,
 } from "@ipab/open-sdk/editor/view";
@@ -14,6 +15,19 @@ import {
 } from "./model.js";
 import type { Bug, BugModel, Media, Section } from "./model.js";
 import "./style.css";
+
+function assertToolOk(
+  result: CallToolResult,
+  fallback: string,
+): CallToolResult {
+  if (!result.isError) return result;
+  const text = result.content
+    .flatMap((block) =>
+      block.type === "text" && block.text.trim() ? [block.text.trim()] : [],
+    )
+    .join(" ");
+  throw new Error(text || fallback);
+}
 
 async function encodeFileBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -81,10 +95,13 @@ export function mountBug(
     const obsolete = () => epoch !== generation || stopped;
     do {
       if (obsolete()) return;
-      const response = await runtime.query("read_media", {
-        path: media.path,
-        offset,
-      });
+      const response = assertToolOk(
+        await runtime.query("read_media", {
+          path: media.path,
+          offset,
+        }),
+        "Media could not be loaded.",
+      );
       const next = z
         .object({
           data: z.string(),
@@ -299,7 +316,10 @@ export function mountBug(
     if (!form.checkValidity())
       throw new Error("Complete the required fields before applying.");
     const next = collect();
-    await runtime.apply("update_bug", { previous: original, bug: next });
+    assertToolOk(
+      await runtime.apply("update_bug", { previous: original, bug: next }),
+      "Could not apply bug changes.",
+    );
     syncFromRuntime();
   }
 
@@ -311,12 +331,15 @@ export function mountBug(
     await applyChanges();
     message(`Uploading ${file.name}...`);
     const data = await encodeFileBase64(file);
-    await runtime.apply("attach_media", {
-      previous: original,
-      section,
-      media: { contentType: file.type, alt: file.name.slice(0, 500) },
-      data,
-    });
+    assertToolOk(
+      await runtime.apply("attach_media", {
+        previous: original,
+        section,
+        media: { contentType: file.type, alt: file.name.slice(0, 500) },
+        data,
+      }),
+      "Could not attach media.",
+    );
     syncFromRuntime();
     message("Attachment added to this session. Save to persist it.");
   }
