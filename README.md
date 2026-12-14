@@ -7,6 +7,9 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 
 - [Bug Desk](bundles/bug-app/README.md) (`@ipab/bug-app`)
 - [Craft App](bundles/craft-app/README.md) (`@ipab/craft-app`)
+- [Tower of Consensus Workbench](bundles/tower-app/README.md)
+  (`@ipab/tower-app`,
+  [Deployment & Acceptance Guide](bundles/tower-app/DEPLOYMENT.md))
 - [Weekly Draft Editor](bundles/weekly-draft-editor/README.md)
   (`@ipab/weekly-draft-editor`)
 - [Markdown Reader](bundles/markdown-reader/README.md) (`@ipab/markdown-reader`)

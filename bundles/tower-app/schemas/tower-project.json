@@ -1,0 +1,130 @@
+{
+  "contentType": "application/json",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["kind", "version", "title", "blueprintPath", "state"],
+    "properties": {
+      "kind": { "const": "tower-project" },
+      "version": { "const": 1 },
+      "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "description": { "type": "string", "maxLength": 2000 },
+      "blueprintPath": { "const": "blueprint/blueprint.json" },
+      "state": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["consensus", "feedback", "evaluations"],
+        "properties": {
+          "consensus": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "achievedLevel",
+                "deliverableHash",
+                "promptHash",
+                "promptSnapshot",
+                "baseSnapshots",
+                "confirmedAt",
+                "confirmedBy"
+              ],
+              "properties": {
+                "achievedLevel": {
+                  "enum": ["supervisor", "director", "stakeholder"]
+                },
+                "deliverableHash": { "type": "string", "minLength": 1 },
+                "promptHash": { "type": "string", "minLength": 1 },
+                "promptSnapshot": { "type": "string" },
+                "baseSnapshots": {
+                  "type": "object",
+                  "additionalProperties": { "type": "string" }
+                },
+                "confirmedAt": { "type": "string", "minLength": 1 },
+                "confirmedBy": {
+                  "enum": [
+                    "supervisor",
+                    "director",
+                    "director_proxy_stakeholder"
+                  ]
+                },
+                "note": { "type": "string", "maxLength": 2000 }
+              }
+            }
+          },
+          "feedback": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "layerId", "message", "createdAt", "resolved"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "layerId": { "type": "string", "minLength": 1 },
+                "message": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "slideIndex": { "type": "integer", "minimum": 0 },
+                "createdAt": { "type": "string", "minLength": 1 },
+                "resolved": { "type": "boolean" },
+                "resolvedAt": { "type": "string" }
+              }
+            }
+          },
+          "evaluations": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "recommendation",
+                "summary",
+                "evaluatedAt",
+                "deliverableHash",
+                "promptHash"
+              ],
+              "properties": {
+                "recommendation": { "enum": ["reconfirm", "revise"] },
+                "summary": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "evaluatedAt": { "type": "string", "minLength": 1 },
+                "deliverableHash": { "type": "string", "minLength": 1 },
+                "promptHash": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          "focus": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pane", "focusMode"],
+            "properties": {
+              "layerId": { "type": "string" },
+              "pane": { "enum": ["deliverable", "rule"] },
+              "focusMode": { "type": "boolean" },
+              "slideIndex": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "lastBlueprintChange": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actor", "summary", "at"],
+            "properties": {
+              "actor": { "enum": ["director", "supervisor_authorized"] },
+              "summary": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "at": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
