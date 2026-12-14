@@ -318,4 +318,295 @@ describe("Tower OpenSession and MCP App Server", { tags: ["mock"] }, () => {
 
     await session.close();
   });
+
+  it("enforces server validation errors and codec invariants", async () => {
+    const env = await createMemoryStorage();
+    const session = await createOpenSession({
+      editor: towerEditor,
+      bundleCid: env.initialCid,
+      storage: env.storage,
+    });
+
+    await expect(
+      session.query("read_layer", { layerId: "unknown-layer" }),
+    ).rejects.toThrow(/Unknown layerId/);
+
+    const base = (await session.query("read_tower", {})).structuredContent as {
+      hash: string;
+    };
+
+    // Add an empty layer and update blueprint title/description + focus fallback
+    const withEmptyLayer = (
+      await session.apply("update_blueprint", {
+        expectedModelHash: base.hash,
+        title: "更新后的蓝图标题",
+        description: "更新后的蓝图说明",
+        layers: [
+          ...session.model.blueprint.layers,
+          {
+            id: "empty-layer",
+            name: "空层",
+            deliverableType: "json",
+            prompt: "输出 JSON",
+            consensusLevel: "stakeholder",
+          },
+        ],
+        actor: "director",
+        changeSummary: "新增空 JSON 层",
+      })
+    ).result.structuredContent as { hash: string };
+
+    await expect(
+      session.apply("record_supervisor_acceptance", {
+        expectedModelHash: withEmptyLayer.hash,
+        layerId: "empty-layer",
+      }),
+    ).rejects.toThrow(/empty layer/i);
+
+    await expect(
+      session.apply("confirm_consensus", {
+        expectedModelHash: withEmptyLayer.hash,
+        layerId: "empty-layer",
+        resolveOpenFeedback: true,
+      }),
+    ).rejects.toThrow(/without content/i);
+
+    await expect(
+      session.apply("submit_reevaluation", {
+        expectedModelHash: withEmptyLayer.hash,
+        layerId: "empty-layer",
+        recommendation: "revise",
+        summary: "缺内容",
+      }),
+    ).rejects.toThrow(/no existing deliverable/i);
+
+    await expect(
+      session.apply("resolve_feedback", {
+        expectedModelHash: withEmptyLayer.hash,
+        feedbackId: "missing-fb-id",
+      }),
+    ).rejects.toThrow(/Feedback not found/i);
+
+    // Put invalid JSON into empty-layer -> acceptance & consensus reject
+    const withInvalidJson = (
+      await session.apply("put_deliverable", {
+        expectedModelHash: withEmptyLayer.hash,
+        layerId: "empty-layer",
+        deliverableType: "json",
+        title: "损坏 JSON",
+        content: "{not-json",
+        updatedBy: "worker",
+      })
+    ).result.structuredContent as { hash: string };
+
+    await expect(
+      session.apply("record_supervisor_acceptance", {
+        expectedModelHash: withInvalidJson.hash,
+        layerId: "empty-layer",
+      }),
+    ).rejects.toThrow(/invalid deliverable/i);
+
+    await expect(
+      session.apply("confirm_consensus", {
+        expectedModelHash: withInvalidJson.hash,
+        layerId: "empty-layer",
+        resolveOpenFeedback: true,
+      }),
+    ).rejects.toThrow(/Cannot confirm consensus/i);
+
+    // Fix JSON and confirm stakeholder proxy + supervisor level with note
+    const withValidJson = (
+      await session.apply("put_deliverable", {
+        expectedModelHash: withInvalidJson.hash,
+        layerId: "empty-layer",
+        deliverableType: "json",
+        title: "合法 JSON",
+        content: '{"ready":true}',
+        updatedBy: "supervisor",
+      })
+    ).result.structuredContent as { hash: string };
+
+    const confirmedProxy = (
+      await session.apply("confirm_consensus", {
+        expectedModelHash: withValidJson.hash,
+        layerId: "empty-layer",
+        level: "stakeholder",
+        note: "Stakeholder 邮件确认",
+        resolveOpenFeedback: false,
+      })
+    ).result.structuredContent as {
+      hash: string;
+      project: {
+        state: { consensus: Record<string, { confirmedBy: string }> };
+      };
+    };
+    expect(
+      confirmedProxy.project.state.consensus["empty-layer"]?.confirmedBy,
+    ).toBe("director_proxy_stakeholder");
+
+    const confirmedSup = (
+      await session.apply("confirm_consensus", {
+        expectedModelHash: confirmedProxy.hash,
+        layerId: "empty-layer",
+        level: "supervisor",
+        resolveOpenFeedback: false,
+      })
+    ).result.structuredContent as {
+      hash: string;
+      project: {
+        state: { consensus: Record<string, { confirmedBy: string }> };
+      };
+    };
+    expect(
+      confirmedSup.project.state.consensus["empty-layer"]?.confirmedBy,
+    ).toBe("supervisor");
+
+    // Set focus to empty-layer then remove empty-layer -> focus falls back to L1
+    await session.apply("set_focus", {
+      focus: { layerId: "empty-layer", pane: "deliverable", focusMode: false },
+    });
+    const afterFocusFallback = (await session.query("read_tower", {}))
+      .structuredContent as { hash: string };
+    const afterRemoveFocused = (
+      await session.apply("update_blueprint", {
+        expectedModelHash: afterFocusFallback.hash,
+        layers: session.model.blueprint.layers.filter(
+          (l) => l.id !== "empty-layer",
+        ),
+        actor: "director",
+        changeSummary: "移除聚焦层",
+      })
+    ).result.structuredContent as {
+      project: { state: { focus?: { layerId?: string } } };
+    };
+    expect(afterRemoveFocused.project.state.focus?.layerId).toBe("idea-brief");
+
+    // Missing layerId in put_deliverable
+    await expect(
+      session.apply("put_deliverable", {
+        expectedModelHash: (
+          (await session.query("read_tower", {})).structuredContent as {
+            hash: string;
+          }
+        ).hash,
+        layerId: "no-such-layer",
+        deliverableType: "text",
+        title: "x",
+        content: "y",
+        updatedBy: "director",
+      }),
+    ).rejects.toThrow(/Layer not found/);
+
+    // add_feedback without slideIndex & resolve_feedback success path
+    const beforeFb = (await session.query("read_tower", {}))
+      .structuredContent as { hash: string };
+    const afterFb = (
+      await session.apply("add_feedback", {
+        expectedModelHash: beforeFb.hash,
+        layerId: "idea-brief",
+        message: "仅针对整层",
+      })
+    ).result.structuredContent as {
+      hash: string;
+      project: { state: { feedback: Array<{ id: string }> } };
+    };
+    const fbId = afterFb.project.state.feedback.at(-1)!.id;
+    const afterResolve = (
+      await session.apply("resolve_feedback", {
+        expectedModelHash: afterFb.hash,
+        feedbackId: fbId,
+      })
+    ).result.structuredContent as {
+      project: {
+        state: { feedback: Array<{ id: string; resolved: boolean }> };
+      };
+    };
+    expect(
+      afterResolve.project.state.feedback.find((item) => item.id === fbId)
+        ?.resolved,
+    ).toBe(true);
+
+    // get_focus_context with out-of-range slideIndex & non-slides layer
+    await session.apply("set_focus", {
+      focus: {
+        layerId: "deck-slides",
+        pane: "deliverable",
+        focusMode: false,
+        slideIndex: 99,
+      },
+    });
+    const outOfRangeFocus = (await session.query("get_focus_context", {}))
+      .structuredContent as { activeSlide: unknown };
+    expect(outOfRangeFocus.activeSlide).toBeNull();
+
+    // put_deliverable with explicit baseRefs
+    const beforeExplicit = (await session.query("read_tower", {}))
+      .structuredContent as { hash: string };
+    const afterExplicit = (
+      await session.apply("put_deliverable", {
+        expectedModelHash: beforeExplicit.hash,
+        layerId: "story-outline",
+        deliverableType: "markdown",
+        title: "带显式 baseRefs 的大纲",
+        content: "# 大纲",
+        updatedBy: "director",
+        baseRefs: { "idea-brief": "sha256:custom" },
+      })
+    ).result.structuredContent as {
+      deliverables: Record<string, { baseRefs: Record<string, string> }>;
+    };
+    expect(afterExplicit.deliverables["story-outline"]?.baseRefs).toEqual({
+      "idea-brief": "sha256:custom",
+    });
+
+    // record_supervisor_acceptance without note
+    const beforeNoNote = (await session.query("read_tower", {}))
+      .structuredContent as { hash: string };
+    await session.apply("record_supervisor_acceptance", {
+      expectedModelHash: beforeNoNote.hash,
+      layerId: "story-outline",
+    });
+
+    await session.close();
+
+    // Codec error paths: missing required file & mismatched deliverable folder/layerId
+    const encoder = new TextEncoder();
+    const brokenReader: OpenBundleReader = {
+      cid: "bafy-broken",
+      typeCid: "bafy-type",
+      type: towerCodec.type,
+      manifest: {
+        title: "Broken",
+        description: "",
+        entry: "tower.json",
+        type: ".bundle-type.yaml",
+      },
+      files: [],
+      readFile: () => Promise.resolve(toStream(new Uint8Array())),
+    };
+    await expect(
+      towerCodec.load(brokenReader, { signal: new AbortController().signal }),
+    ).rejects.toThrow(/Missing required Tower Bundle file/);
+
+    const demo = createSlidesTowerDemo();
+    const mismatchFiles = new Map<string, Uint8Array>([
+      ["tower.json", encoder.encode(JSON.stringify(demo.project))],
+      [
+        "blueprint/blueprint.json",
+        encoder.encode(JSON.stringify(demo.blueprint)),
+      ],
+      [
+        "deliverables/wrong-folder/deliverable.json",
+        encoder.encode(JSON.stringify(demo.deliverables["idea-brief"])),
+      ],
+    ]);
+    const mismatchReader: OpenBundleReader = {
+      ...brokenReader,
+      files: [...mismatchFiles.keys()],
+      readFile: (path) => Promise.resolve(toStream(mismatchFiles.get(path)!)),
+    };
+    await expect(
+      towerCodec.load(mismatchReader, { signal: new AbortController().signal }),
+    ).rejects.toThrow(/does not match layerId/);
+  });
 });

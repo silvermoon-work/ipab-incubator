@@ -110,7 +110,7 @@ export function DeliverablePreview({
               className="btn btn-primary"
               disabled={disabled}
             >
-              保存交付物并归约
+              保存内容
             </button>
           </div>
         </div>
@@ -157,7 +157,7 @@ export function DeliverablePreview({
           disabled={disabled}
           onClick={startEditing}
         >
-          手动填入内容
+          填入内容
         </button>
       </div>
     );

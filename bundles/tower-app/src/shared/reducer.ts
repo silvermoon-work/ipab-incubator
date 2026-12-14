@@ -181,14 +181,9 @@ function evaluateBaseLinks(
 
 function confirmLabelFor(layer: BlueprintLayer, needsReeval: boolean): string {
   if (layer.consensusLevel === "stakeholder") {
-    return needsReeval
-      ? "代理重确认 Stakeholder 共识"
-      : "代理记录 Stakeholder 确认";
+    return needsReeval ? "代理重确认" : "代理确认";
   }
-  if (layer.consensusLevel === "supervisor") {
-    return needsReeval ? "直接重确认本层" : "确认达成共识";
-  }
-  return needsReeval ? "直接重确认共识" : "确认达成共识";
+  return needsReeval ? "重确认" : "确认共识";
 }
 
 export function reduceTowerState(model: TowerModel): ReducedTowerState {
@@ -394,7 +389,7 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         baseLinks,
         openFeedback,
         canConfirmConsensus: false,
-        confirmActionLabel: "已达成共识",
+        confirmActionLabel: "已共识",
       };
     },
   );

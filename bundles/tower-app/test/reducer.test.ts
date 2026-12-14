@@ -70,7 +70,7 @@ describe("Tower State Reducing", { tags: ["unit"] }, () => {
       removedLayer.id,
     ]);
     expect(reduced.layers[0]?.status).toBe("awaiting_consensus");
-    expect(reduced.layers[0]?.confirmActionLabel).toContain("Stakeholder");
+    expect(reduced.layers[0]?.confirmActionLabel).toBe("代理确认");
     expect(reduced.layers[1]?.status).toBe("invalid");
     expect(reduced.layers[1]?.signals[0]?.code).toBe("type_mismatch");
     expect(reduced.layers[2]?.status).toBe("missing");
@@ -101,5 +101,80 @@ describe("Tower State Reducing", { tags: ["unit"] }, () => {
       ).valid,
     ).toBe(false);
     expect(shortHash(hashDeliverableContent(d3))).toHaveLength(8);
+  });
+
+  it("reduces removed_lower, missing_lower, and content_changed signals accurately", () => {
+    const model = createSlidesTowerDemo();
+    // Remove L1 while L2 still references L1 in baseSnapshots -> removed_lower
+    model.blueprint.layers.splice(0, 1);
+    const afterRemove = reduceTowerState(model);
+    expect(
+      afterRemove.layers[0]?.baseLinks.some(
+        (link) => link.status === "removed_lower",
+      ),
+    ).toBe(true);
+    expect(afterRemove.layers[0]?.signals.map((s) => s.code)).toContain(
+      "base_changed",
+    );
+
+    // Clear L1 content while keeping L1 in blueprint -> missing_lower on L2
+    const model2 = createSlidesTowerDemo();
+    model2.deliverables["idea-brief"]!.content = "   ";
+    const afterEmptyLower = reduceTowerState(model2);
+    expect(afterEmptyLower.layers[0]?.status).toBe("missing");
+    expect(
+      afterEmptyLower.layers[1]?.baseLinks.some(
+        (link) => link.status === "missing_lower",
+      ),
+    ).toBe(true);
+
+    // Update L1 content after consensus -> content_changed on L1
+    const model3 = createSlidesTowerDemo();
+    model3.deliverables["idea-brief"]!.content = "# 新定位\n内容已变化。";
+    const afterContentChange = reduceTowerState(model3);
+    expect(afterContentChange.layers[0]?.status).toBe("awaiting_consensus");
+    expect(afterContentChange.layers[0]?.signals.map((s) => s.code)).toContain(
+      "content_changed",
+    );
+
+    // Stakeholder layer needing re-evaluation gets proxy reconfirm label
+    const model4 = createSlidesTowerReevalDemo();
+    model4.blueprint.layers[1]!.consensusLevel = "stakeholder";
+    const afterStakeholderReeval = reduceTowerState(model4);
+    expect(afterStakeholderReeval.layers[1]?.confirmActionLabel).toBe(
+      "代理重确认",
+    );
+
+    // Schema-invalid slides JSON & empty markdown validation branches
+    expect(
+      validateDeliverableContent(
+        { deliverableType: "slides", content: '{"title":"缺slides"}' },
+        "slides",
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateDeliverableContent(
+        { deliverableType: "markdown", content: "   " },
+        "markdown",
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateDeliverableContent(
+        { deliverableType: "json", content: "   " },
+        "json",
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateDeliverableContent(
+        { deliverableType: "slides", content: "   " },
+        "slides",
+      ).valid,
+    ).toBe(false);
+    expect(
+      validateDeliverableContent(
+        { deliverableType: "text", content: "hello" },
+        "text",
+      ).valid,
+    ).toBe(true);
   });
 });

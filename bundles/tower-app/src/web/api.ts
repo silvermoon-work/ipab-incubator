@@ -103,30 +103,51 @@ export function buildFocusModelContext(
   const deliverable = focus.layerId
     ? model.deliverables[focus.layerId]
     : undefined;
-  let slideNote = "";
+  let slidePosition = "";
   let activeSlideId: string | undefined;
   let activeSlideTitle: string | undefined;
   if (
+    layer &&
+    focus.pane === "deliverable" &&
     deliverable &&
     deliverable.deliverableType === "slides" &&
     focus.slideIndex !== undefined
   ) {
     const check = validateDeliverableContent(deliverable, "slides");
     const parsedSlides = check.parsedSlides;
-    if (parsedSlides) {
+    if (check.valid && parsedSlides) {
       const slide = parsedSlides.slides[focus.slideIndex];
       if (slide) {
         activeSlideId = slide.id;
         activeSlideTitle = slide.title;
-        slideNote = `, viewing Slide ${focus.slideIndex + 1}/${parsedSlides.slides.length} ("${slide.title}")`;
+        slidePosition = `${focus.slideIndex + 1}/${parsedSlides.slides.length}`;
       }
     }
   }
+  const paneLabel = focus.pane === "rule" ? "规则面" : "交付物面";
   const summary = layer
-    ? `Director is inspecting L${layer.index + 1} "${layer.layer.name}" (${layer.layerId}, status=${layer.status}, pane=${focus.pane}, focusMode=${String(focus.focusMode)}${slideNote}).`
-    : `Director is inspecting Tower "${model.project.title}" (nextAction=${reduced.nextAction.summary}).`;
+    ? `L${layer.index + 1}${slidePosition ? ` · ${slidePosition} 页` : ""} ${layer.layer.name}｜${layer.statusLabel} · ${paneLabel}${focus.focusMode ? " · 聚焦预览" : ""}`
+    : "共识之塔｜未选中有效层";
+  const conversationHint = !layer
+    ? "解释当前塔的下一步建议"
+    : focus.pane === "rule"
+      ? "解释当前层规则；比较本层规则与已有交付物"
+      : activeSlideId
+        ? "解释当前页；按以下意见修改当前页备注：……"
+        : "解释当前层状态；对照规则审阅当前交付物";
+  const details = [
+    summary,
+    `项目：${model.project.title}`,
+    ...(layer ? [`当前层 ID：${layer.layerId}`] : []),
+    ...(activeSlideId
+      ? [`当前页：${activeSlideTitle}（${activeSlideId}）`]
+      : []),
+    `下一步建议（非当前选择）：${reduced.nextAction.summary}`,
+    `对话示例：${conversationHint}`,
+    "修改蓝图或确认共识仍需 Director 明确授权。",
+  ].join("\n");
   return {
-    content: [{ type: "text", text: summary }],
+    content: [{ type: "text", text: details }],
     structuredContent: {
       projectTitle: model.project.title,
       layerId: focus.layerId ?? null,

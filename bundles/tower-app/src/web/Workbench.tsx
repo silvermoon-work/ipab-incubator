@@ -503,12 +503,13 @@ export function Workbench({ client }: WorkbenchProps) {
                 setShowFeedbackBox((v) => !v);
               }}
             >
-              留修订意见
+              留意见
             </button>
             {activeLayer.canConfirmConsensus ? (
               <button
                 type="button"
                 className="btn btn-primary"
+                title={`确认达成 ${CONSENSUS_LEVEL_LABEL[activeLayer.layer.consensusLevel]} 级共识`}
                 disabled={busy || stopped}
                 onClick={handleConfirm}
               >
@@ -612,7 +613,7 @@ export function Workbench({ client }: WorkbenchProps) {
             disabled={busy || stopped}
             onClick={handleSave}
           >
-            Save
+            保存
           </button>
           <button
             type="button"
@@ -899,7 +900,7 @@ export function Workbench({ client }: WorkbenchProps) {
                       handleReattachOrphan(inspectingOrphan);
                     }}
                   >
-                    作为新层挂回塔尾
+                    挂回塔尾
                   </button>
                 </div>
               </div>
@@ -953,12 +954,13 @@ export function Workbench({ client }: WorkbenchProps) {
                       setShowFeedbackBox((v) => !v);
                     }}
                   >
-                    留意见待修订
+                    留意见
                   </button>
                   {activeLayer.canConfirmConsensus ? (
                     <button
                       type="button"
                       className="btn btn-primary"
+                      title={`确认达成 ${CONSENSUS_LEVEL_LABEL[activeLayer.layer.consensusLevel]} 级共识`}
                       disabled={busy || stopped}
                       onClick={handleConfirm}
                     >
@@ -1101,7 +1103,7 @@ export function Workbench({ client }: WorkbenchProps) {
                                 );
                               }}
                             >
-                              标记已解决
+                              已解决
                             </button>
                           </div>
                         ))}
@@ -1138,7 +1140,7 @@ export function Workbench({ client }: WorkbenchProps) {
                             disabled={busy || stopped || !feedbackDraft.trim()}
                             onClick={handleSubmitFeedback}
                           >
-                            提交修订意见
+                            提交意见
                           </button>
                         </div>
                       </div>

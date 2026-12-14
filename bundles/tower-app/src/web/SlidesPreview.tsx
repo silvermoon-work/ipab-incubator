@@ -172,7 +172,7 @@ export function SlidesPreview({
               setShowNotes((value) => !value);
             }}
           >
-            {showNotes ? "隐藏演讲备注" : "显示演讲备注"}
+            {showNotes ? "隐藏备注" : "显示备注"}
           </button>
         </div>
       </div>

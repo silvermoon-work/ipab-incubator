@@ -105,7 +105,7 @@ export function RulePane({
           className="btn btn-primary"
           disabled={disabled || !dirty}
         >
-          应用规则变更
+          保存规则
         </button>
       </div>
 
