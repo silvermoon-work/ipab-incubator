@@ -61,13 +61,16 @@
      `allowEmbedFrames`，Tower
      App 无需改写协议代码即可直接亮起完整交互式子 App 内嵌渲染。
    - **上游 `silvermoon-work/ipab`
-     放开第三方 App 嵌入的 3 处最小坐标**（供后续上游跟进）：
+     放开第三方 App 嵌入与运行期 O(1) 硬链保存的 4 处最小坐标**（供后续上游跟进）：
      1. `app-authoring.ts` / `ipab.yaml` 允许声明可选
         `capabilities: ["session.embed"]`；
      2. `daemon-api.ts` 将 App 声明并经策略允许的能力传入
         `ContextHandler({ grantedCapabilities })`；
      3. `daemon-static-assets.ts` 将持有 `session.embed` 的会话标记为
-        `isSessionEmbedCapable`，放行其 `/ui/r/` 的 `frame-src`。
+        `isSessionEmbedCapable`，放行其 `/ui/r/` 的 `frame-src`；
+     4. `space.ts` 的 `deriveBundle` 支持 `{ cid: string }` 子树硬链条目（与
+        Layer 0 `OutputContent` 对齐），使运行态内联大体积 App Bundle 与子
+        Content Bundle 升级为 O(1) 零字节拷贝。
 
 ---
 
@@ -195,10 +198,17 @@
 
 构建产出（`bundles/tower-app/dist/samples/`）：
 
-1. **3 份标准独立内容 Bundle CAR**：`l1-brief-note.car`（及更新版
-   `l1-brief-note-v2.car`）、`l2-architecture-uml.car`（带 PNG Card
-   Preview 缩略图）、`l3-delivery-draft.car`；
-2. **`tower-hetero-demo.car`**：常规 3 层异构塔（L1/L2 已达 Director 共识，L3 已通过 Supervisor 验收等待 Director 拍板）；
-3. **`tower-hetero-reeval.car`**：跨层重估示范塔（L1 指向 `l1-brief-note-v2`
-   新 CID + L3 Prompt 经授权更新，自动触发 L2 `base_changed` 与 L3
-   `base_changed + prompt_changed`，并附 Supervisor 评估建议）。
+1. **独立内容 Bundle CAR**（同时作为单根硬链源与测试夹具）：
+   `l1-brief-note.car`（及更新版 `l1-brief-note-v2.car`）、
+   `l2-architecture-uml.car`（带 PNG Card Preview 缩略图）、
+   `l3-delivery-draft.car`；
+2. **`tower-hetero-demo.car`（单根完全自闭环 CAR）**：通过
+   `encodeBundleCar(..., { imports })` 将 3 层 Content Bundle 硬链内联至
+   `deliverables/<layerId>/bundles/s1/`，并将 `open-note`、`uml-editor`、
+   `weekly-draft-editor` 三个 App Bundle 硬链内联至 `blueprint/apps/<appSlot>/`
+   （L1/L2 已达 Director 共识，L3 等待 Director 拍板）；
+3. **`tower-hetero-reeval.car`（单根自闭环跨层重估示范 CAR）**：同样完整内联全部
+   Content Bundle 与 App Bundle，L1 指向 `l1-brief-note-v2` 新槽位 + L3 Prompt
+   经授权更新，自动触发 L2 `base_changed` 与 L3
+   `base_changed + prompt_changed`，
+   并附 Supervisor 评估建议。
