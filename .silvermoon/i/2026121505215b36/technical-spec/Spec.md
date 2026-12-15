@@ -51,7 +51,7 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 ├── blueprint/
 │   ├── blueprint.json                  # [Blueprint] 严格线性层序、期望精确 Schema CID、Prompt、三档共识水位、嵌入提示
 │   └── apps/
-│       └── <appSlot>/                  # [CAS 硬链内联 · App Bundle] 语义化命名（如 open-note、uml-editor），完整标准 IPAB App Bundle 子树
+│       └── <layerId>/                  # [CAS 硬链内联 · App Bundle] 按层标识 1:1 约定命名，CAS 自动去重，完整标准 IPAB App Bundle 子树
 │           ├── .bundle.yaml
 │           ├── .bundle-type.yaml
 │           ├── app.json
@@ -72,8 +72,12 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 - **`tower.json`
   极简全局化**：只保留项目全局元信息（`title`、`description`）、`blueprintPath`、当前人机协同的全局
   `focus` 上下文与 `lastBlueprintChange` 审计记录，不再堆积各层细节状态。
-- **App 归属 `blueprint/apps/`，方法论自带查验工具**：多个同类型层共用同一
-  `<appSlot>` 槽位，未来跨项目复用 Blueprint 时连验看工具一并自包含带走。
+- **App 归属 `blueprint/apps/<layerId>/`，约定优于配置 +
+  CAS 自动去重**：每个层对应的查验 App 直接按 `<layerId>` 挂在
+  `blueprint/apps/<layerId>/` 下，与 `deliverables/<layerId>/`
+  1:1 对称；即使多层使用同一个 App，底层 UnixFS
+  DAG 也会按内容寻址自动归并共享同一份 Root
+  CID 与 block，零存储冗余，同时每层可独立升级或切换 Viewer/Editor 互不误伤；未来跨项目复用 Blueprint 时连验看工具一并自包含带走。
 - **单层档案袋局部化 + 删层整袋封存**：
   - 对单层写入新交付物、追加共识事件、留修订意见或提交重估建议，**只触碰该层
     `deliverables/<layerId>/` 目录**，其余层与 `blueprint/apps/`、`tower.json`
@@ -92,11 +96,11 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 
 #### 静态构建 vs 运行期写回的精准能力边界
 
-| 生命周期阶段                                  | 底层机制                                                       | CAS 自闭环内联实现方式                                                                                                                                                                                                      |
-| --------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **构建期 / 打包期**（示范塔、模板、CLI 打包） | `@ipab/bundle-builder` `encodeBundleCar(tree, { imports })`    | **100% 零拷贝 O(1) 硬链内联**：直接将各层 Deliverable Content Bundle CID 挂到 `deliverables/<layerId>/bundles/<slot>`，将各层所需 App Bundle CID 挂到 `blueprint/apps/<appSlot>`，单 CAR 完全自闭环。                       |
-| **读取 / 嵌入渲染期**                         | `context.get(towerCid, dir)` → `DirEntry.cid`                  | 读取内联目录的 `DirEntry.cid`，拿到**独立标准 Content Bundle CID（`D`）与独立标准 App Bundle CID（`A`）**，直接传给 `ipab.embed/v1` `open({ kind: "target", target: D, appCid: A })` 与 `context.get(D, ...)`，无需子路径。 |
-| **运行期保存（`OpenSession.save`）**          | `@ipab/cli@0.1.0-rc.24` `deriveBundle(inputCid, replacements)` | `deriveBundle` 自动硬链保留所有未改动块（含所有 `blueprint/apps/*` 与历史槽位），且允许写入子目录中的 `.bundle.yaml` 与全部文件（仅禁止覆盖根 `.bundle.yaml` 与根 `manifest.type`）。                                       |
+| 生命周期阶段                                  | 底层机制                                                       | CAS 自闭环内联实现方式                                                                                                                                                                                                                         |
+| --------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **构建期 / 打包期**（示范塔、模板、CLI 打包） | `@ipab/bundle-builder` `encodeBundleCar(tree, { imports })`    | **100% 零拷贝 O(1) 硬链内联**：直接将各层 Deliverable Content Bundle CID 挂到 `deliverables/<layerId>/bundles/<versionSlot>`，将各层所需 App Bundle CID 挂到 `blueprint/apps/<layerId>`（同 App 多层挂接自动按 CID 归并），单 CAR 完全自闭环。 |
+| **读取 / 嵌入渲染期**                         | `context.get(towerCid, dir)` → `DirEntry.cid`                  | 读取内联目录的 `DirEntry.cid`，拿到**独立标准 Content Bundle CID（`D`）与独立标准 App Bundle CID（`A`）**，直接传给 `ipab.embed/v1` `open({ kind: "target", target: D, appCid: A })` 与 `context.get(D, ...)`，无需子路径。                    |
+| **运行期保存（`OpenSession.save`）**          | `@ipab/cli@0.1.0-rc.24` `deriveBundle(inputCid, replacements)` | `deriveBundle` 自动硬链保留所有未改动块（含所有 `blueprint/apps/*` 与历史槽位），且允许写入子目录中的 `.bundle.yaml` 与全部文件（仅禁止覆盖根 `.bundle.yaml` 与根 `manifest.type`）。                                                          |
 
 #### 槽位命名与路径关联规范
 
@@ -113,14 +117,18 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
      `"deliverables/l2-arch/bundles/v0002-20261215-071542z"`）指向当前活跃版本，且
      `consensusEvents[]` 同时记录可读的 `bundleSlot` 与权威的不可变
      `deliverableCid`。
-2. **App 槽位（语义化命名）**：
-   - 命名格式：语义化 slug（正则 `^[a-z0-9][a-z0-9._-]{0,63}$`，例如
-     `open-note`、`uml-editor`、`uml-viewer`、`weekly-draft-editor`）；
-   - 关联方式：`blueprint/blueprint.json` 的每层通过 `embed.inlineAppPath`
-     （Bundle 根相对路径，如 `"blueprint/apps/uml-editor"`）显式引用
-     `blueprint/apps/<appSlot>/`；多个同类型层直接引用同一路径实现共享；如需并存同
-     App 的不同版本或只读/可写变体，直接赋予清晰语义名（如 `uml-editor` 与
-     `uml-viewer`）。
+2. **App 槽位（按 `<layerId>` 约定 1:1 对应 + CAS 自动归并）**：
+   - 命名格式：直接使用对应蓝图层的 `<layerId>`（即
+     `blueprint/apps/<layerId>/`，如 `blueprint/apps/idea-brief/`、
+     `blueprint/apps/architecture-uml/`）；
+   - 关联方式：**约定优于配置，无需在 `blueprint.json`
+     中重复维护映射字段**——运行时检查
+     `blueprint/apps/<layerId>/` 是否存在，存在即取该目录的真实 `DirEntry.cid`
+     作为该层内联 App CID；
+   - CAS 去重与解耦收益：即使多个层使用相同 App Bundle，Merkle DAG
+     中各层目录条目指向的都是同一个 App Root
+     CID（零冗余存储与同步），同时单层独立切换
+     Viewer/Editor 或升级版本完全互不干扰。
 
 #### 设计结论：内容槽位内联写回 + App 解析三级优先级
 
@@ -142,8 +150,7 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
      `{ cid: string }` 子树硬链条目后，`save()`
      只需替换为 O(1) 硬链写回，磁盘结构与 Schema 零变更。
 2. **查验 App 解析优先级**：
-   1. **优先**：读取 `embed.inlineAppPath`（如
-      `"blueprint/apps/uml-editor"`）对应目录的真实
+   1. **优先**：按约定读取 `blueprint/apps/<layerId>/` 目录的真实
       `DirEntry.cid`（离线自闭环，无需目标 Swarm 预绑定）；
    2. **次选**：蓝图层显式外部 `embed.appCid`；
    3. **兜底**：省略 `appCid`，回退至当前 Swarm 的 `Schema -> App` 默认绑定。
@@ -156,9 +163,7 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 
 ```ts
 export interface LayerEmbedHints {
-  /** 指向内联 App 目录的 Bundle 根相对路径，如 "blueprint/apps/uml-editor"（优先使用，保证离线自闭环） */
-  readonly inlineAppPath?: string;
-  /** 可选外部 App CID 覆盖（未内联 App 时使用） */
+  /** 可选外部 App CID 覆盖（当 blueprint/apps/<layerId>/ 未内联 App 时使用） */
   readonly appCid?: string;
   /** 可选默认子视图 URI（如 ui://ipab-uml/editor） */
   readonly viewUri?: string;

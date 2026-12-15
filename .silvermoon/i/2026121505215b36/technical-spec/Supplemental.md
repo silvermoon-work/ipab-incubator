@@ -206,7 +206,7 @@
    `encodeBundleCar(..., { imports })` 将 3 层 Content Bundle 硬链内联至
    `deliverables/<layerId>/bundles/v0001-20261215-060000z/`，并将
    `open-note`、`uml-editor`、`weekly-draft-editor` 三个 App Bundle
-   语义化硬链内联至 `blueprint/apps/<appSlot>/`（L1/L2 已达 Director 共识，L3
+   按层标识硬链内联至 `blueprint/apps/<layerId>/`（L1/L2 已达 Director 共识，L3
    等待 Director 拍板）；
 3. **`tower-hetero-reeval.car`（单根自闭环跨层重估示范 CAR）**：同样完整内联全部
    Content Bundle 与 App Bundle，L1 在 `v0001-20261215-060000z` 之上新增
