@@ -204,11 +204,12 @@
    `l3-delivery-draft.car`；
 2. **`tower-hetero-demo.car`（单根完全自闭环 CAR）**：通过
    `encodeBundleCar(..., { imports })` 将 3 层 Content Bundle 硬链内联至
-   `deliverables/<layerId>/bundles/s1/`，并将 `open-note`、`uml-editor`、
-   `weekly-draft-editor` 三个 App Bundle 硬链内联至 `blueprint/apps/<appSlot>/`
-   （L1/L2 已达 Director 共识，L3 等待 Director 拍板）；
+   `deliverables/<layerId>/bundles/v0001-20261215-060000z/`，并将
+   `open-note`、`uml-editor`、`weekly-draft-editor` 三个 App Bundle
+   语义化硬链内联至 `blueprint/apps/<appSlot>/`（L1/L2 已达 Director 共识，L3
+   等待 Director 拍板）；
 3. **`tower-hetero-reeval.car`（单根自闭环跨层重估示范 CAR）**：同样完整内联全部
-   Content Bundle 与 App Bundle，L1 指向 `l1-brief-note-v2` 新槽位 + L3 Prompt
-   经授权更新，自动触发 L2 `base_changed` 与 L3
-   `base_changed + prompt_changed`，
-   并附 Supervisor 评估建议。
+   Content Bundle 与 App Bundle，L1 在 `v0001-20261215-060000z` 之上新增
+   `v0002-20261215-063000z`（`l1-brief-note-v2`）并切为当前活跃版本 + L3
+   Prompt 经授权更新，自动触发 L2 `base_changed` 与 L3
+   `base_changed + prompt_changed`，并附 Supervisor 评估建议。

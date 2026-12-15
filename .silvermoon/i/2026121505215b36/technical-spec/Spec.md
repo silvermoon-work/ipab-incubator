@@ -51,16 +51,16 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 ├── blueprint/
 │   ├── blueprint.json                  # [Blueprint] 严格线性层序、期望精确 Schema CID、Prompt、三档共识水位、嵌入提示
 │   └── apps/
-│       └── <appSlot>/                  # [CAS 硬链内联 · App Bundle] 查验/编辑各层交付物所需的完整标准 IPAB App Bundle 子树
+│       └── <appSlot>/                  # [CAS 硬链内联 · App Bundle] 语义化命名（如 open-note、uml-editor），完整标准 IPAB App Bundle 子树
 │           ├── .bundle.yaml
 │           ├── .bundle-type.yaml
 │           ├── app.json
 │           └── resources/...
 └── deliverables/
     └── <layerId>/                      # [单层自包含档案袋] 删层时整袋完好封存！
-        ├── meta.json                   # 该层档案卡：活跃槽位指针、baseRefs、只追加 consensusEvents[]、feedback[]、evaluation
+        ├── meta.json                   # 该层档案卡：activeBundlePath、baseRefs、只追加 consensusEvents[]、feedback[]、evaluation
         └── bundles/
-            └── <slot>/                 # [CAS 硬链内联 · Deliverable Bundle] 该层完整的标准 IPAB Content Bundle 子树
+            └── v<NNNN>-<YYYYMMDD>-<HHMMSS>z/  # [CAS 硬链内联 · Deliverable Bundle] 顺序+UTC时间戳命名（如 v0001-20261215-063000z）
                 ├── .bundle.yaml
                 ├── .bundle-type.yaml
                 ├── .bundle-preview.yaml
@@ -98,13 +98,38 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 | **读取 / 嵌入渲染期**                         | `context.get(towerCid, dir)` → `DirEntry.cid`                  | 读取内联目录的 `DirEntry.cid`，拿到**独立标准 Content Bundle CID（`D`）与独立标准 App Bundle CID（`A`）**，直接传给 `ipab.embed/v1` `open({ kind: "target", target: D, appCid: A })` 与 `context.get(D, ...)`，无需子路径。 |
 | **运行期保存（`OpenSession.save`）**          | `@ipab/cli@0.1.0-rc.24` `deriveBundle(inputCid, replacements)` | `deriveBundle` 自动硬链保留所有未改动块（含所有 `blueprint/apps/*` 与历史槽位），且允许写入子目录中的 `.bundle.yaml` 与全部文件（仅禁止覆盖根 `.bundle.yaml` 与根 `manifest.type`）。                                       |
 
+#### 槽位命名与路径关联规范
+
+1. **Deliverable 版本槽位（顺序 + UTC 时间戳）**：
+   - 命名格式：`v<4位零填充递增序号>-<YYYYMMDD>-<HHMMSS>z`（正则
+     `^v\d{4}-\d{8}-\d{6}z$`，例如 `v0001-20261215-063000z`、
+     `v0002-20261215-071542z`）；
+   - 生成规则：扫描 `deliverables/<layerId>/bundles/`
+     下既有合法槽位目录，取最大序号
+     `+ 1`（首个版本为 `v0001`），拼接当前 UTC 时间戳；
+   - 优势：天然字典序即演进时间序、无冒号跨平台安全路径、同秒连续保存由递增序号保证零碰撞；
+   - 关联方式：`deliverables/<layerId>/meta.json` 通过 Bundle 根相对路径
+     `activeBundlePath`（如
+     `"deliverables/l2-arch/bundles/v0002-20261215-071542z"`）指向当前活跃版本，且
+     `consensusEvents[]` 同时记录可读的 `bundleSlot` 与权威的不可变
+     `deliverableCid`。
+2. **App 槽位（语义化命名）**：
+   - 命名格式：语义化 slug（正则 `^[a-z0-9][a-z0-9._-]{0,63}$`，例如
+     `open-note`、`uml-editor`、`uml-viewer`、`weekly-draft-editor`）；
+   - 关联方式：`blueprint/blueprint.json` 的每层通过 `embed.inlineAppPath`
+     （Bundle 根相对路径，如 `"blueprint/apps/uml-editor"`）显式引用
+     `blueprint/apps/<appSlot>/`；多个同类型层直接引用同一路径实现共享；如需并存同
+     App 的不同版本或只读/可写变体，直接赋予清晰语义名（如 `uml-editor` 与
+     `uml-viewer`）。
+
 #### 设计结论：内容槽位内联写回 + App 解析三级优先级
 
 1. **运行期写入新 Deliverable Bundle 自动内联（`rc.24` 即刻自闭环）**：
    - 当 Supervisor 通过 `put_deliverable({ layerId, bundleCid })`
      或嵌入式可写子 App 保存产出新 `snapshot.confirmedCid` 时，Tower Codec 在
-     `save()` 阶段通过 `context.get(newCid)`
-     读取新子 Bundle 全部文件，写入新槽位
+     `save()` 阶段生成下一个顺序+时间戳槽位名（如
+     `v0002-20261215-071542z`），通过
+     `context.get(newCid)` 读取新子 Bundle 全部文件，写入
      `deliverables/<layerId>/bundles/<newSlot>/<relPath>`，并更新
      `deliverables/<layerId>/meta.json` 的 `activeBundlePath`、`bundleCid` 与
      `inlined: true`；
@@ -117,7 +142,8 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
      `{ cid: string }` 子树硬链条目后，`save()`
      只需替换为 O(1) 硬链写回，磁盘结构与 Schema 零变更。
 2. **查验 App 解析优先级**：
-   1. **优先**：内联 `blueprint/apps/<inlineAppSlot>` 的真实
+   1. **优先**：读取 `embed.inlineAppPath`（如
+      `"blueprint/apps/uml-editor"`）对应目录的真实
       `DirEntry.cid`（离线自闭环，无需目标 Swarm 预绑定）；
    2. **次选**：蓝图层显式外部 `embed.appCid`；
    3. **兜底**：省略 `appCid`，回退至当前 Swarm 的 `Schema -> App` 默认绑定。
@@ -130,8 +156,8 @@ v1 内联字符串原型按精确 Schema CID 彻底隔离），顶层物理目�
 
 ```ts
 export interface LayerEmbedHints {
-  /** 指向 blueprint/apps/<inlineAppSlot>/ 的内联 App 槽位名（优先使用，保证离线自闭环） */
-  readonly inlineAppSlot?: string;
+  /** 指向内联 App 目录的 Bundle 根相对路径，如 "blueprint/apps/uml-editor"（优先使用，保证离线自闭环） */
+  readonly inlineAppPath?: string;
   /** 可选外部 App CID 覆盖（未内联 App 时使用） */
   readonly appCid?: string;
   /** 可选默认子视图 URI（如 ui://ipab-uml/editor） */
@@ -182,6 +208,8 @@ export interface ConsensusEvent {
   readonly at: string;
   /** 针对本层的哪一版交付物（不可变 Deliverable Content Bundle CID） */
   readonly deliverableCid: string;
+  /** 可选人类可读版本槽位名（如 "v0001-20261215-063000z"），便于与目录树一一对照 */
+  readonly bundleSlot?: string;
   /** 该版交付物校验通过的精确 Schema CID */
   readonly schemaCid: string;
   /** 达成了哪一档向下闭合共识水位 */
@@ -220,7 +248,7 @@ export interface LayerDeliverableMeta {
   readonly kind: "tower-layer-meta";
   readonly version: 2;
   readonly layerId: string;
-  /** 当前活跃的内联子 Bundle 槽位相对路径，如 "deliverables/l2-arch/bundles/s1" */
+  /** 当前活跃的内联子 Bundle 槽位相对路径，如 "deliverables/l2-arch/bundles/v0001-20261215-063000z" */
   readonly activeBundlePath?: string;
   /** 当前生效的不可变 Content Bundle CID（以运行时读取 activeBundlePath 目录 DirEntry.cid 为准） */
   readonly bundleCid?: string;
