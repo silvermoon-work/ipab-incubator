@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { encodeSchema } from "@ipab/bundle/data";
+import {
+  detectSafeThumbnailMime,
+  encodeSchema,
+  parseBundlePreview,
+} from "@ipab/bundle/data";
 import {
   createOpenSession,
   type OpenBundleReader,
@@ -15,7 +19,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { UML_EDITOR_URI, supportedTypes, umlEditor } from "../src/app.js";
-import { MAX_UML_DOCUMENT_BYTES, umlEditorCodec } from "../src/codec.js";
+import {
+  DEFAULT_UML_PREVIEW_PATH,
+  DEFAULT_UML_THUMBNAIL_PATH,
+  MAX_UML_DOCUMENT_BYTES,
+  buildUmlCardPreviewPatch,
+  umlEditorCodec,
+} from "../src/codec.js";
 
 function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -52,6 +62,10 @@ async function createEditorFixture(
     ],
   ]);
 
+  const manifestPreviews = new Map<string, string | undefined>([
+    [inputCid, undefined],
+  ]);
+
   let submittedCid: string | undefined;
   let currentRemoteCid = inputCid;
 
@@ -61,6 +75,7 @@ async function createEditorFixture(
       if (!files) {
         return Promise.reject(new Error(`Missing snapshot: ${cid}`));
       }
+      const preview = manifestPreviews.get(cid);
       return Promise.resolve({
         cid,
         typeCid,
@@ -70,6 +85,7 @@ async function createEditorFixture(
           description: doc.description ?? "",
           entry: "diagram.json",
           type: ".bundle-type.yaml",
+          ...(preview !== undefined ? { preview } : {}),
         },
         files: Object.keys(files),
         readFile(path) {
@@ -81,7 +97,7 @@ async function createEditorFixture(
         },
       });
     },
-    async save({ baseCid, files }) {
+    async save({ baseCid, files, previewPath }) {
       const nextCid = (
         await encodeSchema({
           contentType: "application/json",
@@ -89,6 +105,10 @@ async function createEditorFixture(
         })
       ).cid.toString();
       states.set(nextCid, { ...states.get(baseCid), ...files });
+      manifestPreviews.set(
+        nextCid,
+        previewPath ?? manifestPreviews.get(baseCid),
+      );
       return nextCid;
     },
     submit(cid) {
@@ -223,10 +243,71 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
     const patch = await umlEditorCodec.save!(loaded, {
       bundle: makeReader(new Uint8Array()),
     });
-    const savedBytes = patch["diagram.json"];
+    const savedBytes = patch.files["diagram.json"];
     expect(savedBytes).toBeDefined();
+    expect(patch.previewPath).toBe(DEFAULT_UML_PREVIEW_PATH);
+    const previewYamlBytes = patch.files[DEFAULT_UML_PREVIEW_PATH];
+    const thumbBytes = patch.files[DEFAULT_UML_THUMBNAIL_PATH];
+    expect(previewYamlBytes).toBeDefined();
+    expect(thumbBytes).toBeDefined();
+    const parsedPreview = parseBundlePreview(previewYamlBytes!);
+    expect(parsedPreview.layout).toBe("large");
+    expect(parsedPreview.thumbnail?.path).toBe(DEFAULT_UML_THUMBNAIL_PATH);
+    expect(parsedPreview.thumbnail?.width).toBeGreaterThan(0);
+    expect(parsedPreview.thumbnail?.height).toBeGreaterThan(0);
+    expect(
+      detectSafeThumbnailMime(thumbBytes!, DEFAULT_UML_THUMBNAIL_PATH),
+    ).toBe("image/png");
+
     const reloaded = await umlEditorCodec.load(makeReader(savedBytes!), {});
     expect(reloaded).toEqual(sample);
+
+    // Existing manifest.preview updates in place without re-emitting previewPath
+    const existingPreviewReader: OpenBundleReader = {
+      ...makeReader(new Uint8Array()),
+      manifest: {
+        title: "Test",
+        description: "",
+        entry: "diagram.json",
+        type: ".bundle-type.yaml",
+        preview: "preview/card.yaml",
+      },
+    };
+    const inPlacePatch = await umlEditorCodec.save!(loaded, {
+      bundle: existingPreviewReader,
+    });
+    expect(inPlacePatch.previewPath).toBeUndefined();
+    expect(inPlacePatch.files["preview/card.yaml"]).toBeDefined();
+    expect(inPlacePatch.files[DEFAULT_UML_THUMBNAIL_PATH]).toBeDefined();
+
+    // Conflicting previewPath falls back to non-conflicting thumbnail path
+    const conflictPatch = await buildUmlCardPreviewPatch(loaded, {
+      previewPath: "preview",
+    });
+    expect(conflictPatch["uml-preview/thumbnail.png"]).toBeDefined();
+
+    // 0-view document degrades gracefully to compact text-only preview without thumbnail
+    const emptyDoc = createOrderCheckoutSampleDocument();
+    emptyDoc.views = [];
+    delete emptyDoc.description;
+    const emptyPatch = await buildUmlCardPreviewPatch(emptyDoc);
+    const emptyPreview = parseBundlePreview(
+      emptyPatch[DEFAULT_UML_PREVIEW_PATH]!,
+    );
+    expect(emptyPreview.layout).toBe("compact");
+    expect(emptyPreview.thumbnail).toBeUndefined();
+    expect(emptyPreview.description).toBe("Empty UML Studio document");
+
+    // Long title & auto-generated description summary
+    const longTitleDoc = createOrderCheckoutSampleDocument();
+    longTitleDoc.title = "T".repeat(240);
+    delete longTitleDoc.description;
+    const longPatch = await buildUmlCardPreviewPatch(longTitleDoc);
+    const longPreview = parseBundlePreview(
+      longPatch[DEFAULT_UML_PREVIEW_PATH]!,
+    );
+    expect(longPreview.title?.length).toBe(200);
+    expect(longPreview.description).toContain("2 UML diagrams");
 
     // Invalid UTF-8 & oversized load
     await expect(
@@ -249,9 +330,9 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
         description: "x".repeat(1800),
       });
     }
-    expect(() =>
+    await expect(
       umlEditorCodec.save!(huge, { bundle: makeReader(new Uint8Array()) }),
-    ).toThrow("exceeds");
+    ).rejects.toThrow("exceeds");
   });
 });
 

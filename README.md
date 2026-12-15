@@ -35,10 +35,10 @@ pnpm check
 ### IPAB compatibility
 
 The workspace catalog pins the published `rc` channel: CLI (including Daemon)
-`0.1.0-rc.23`, Bundle and Bundle Builder `0.1.0-rc.13`, IPFS Store `0.1.0-rc.9`,
-Open SDK `0.1.0-rc.5`, App SDK `0.1.0-rc.0`, and MCP Apps SDK `0.1.0-rc.2`. The
-registry's `latest` tag still identifies placeholder `0.0.0` packages; do not
-use it to update these dependencies.
+`0.1.0-rc.24`, Bundle and Bundle Builder `0.1.0-rc.14`, IPFS Store `0.1.0-rc.9`,
+Open SDK `0.1.0-rc.6`, App SDK `0.1.0-rc.1`, Web App SDK `0.1.0-rc.2`, and MCP
+Apps SDK `0.1.0-rc.3`. The registry's `latest` tag still identifies placeholder
+`0.0.0` packages; do not use it to update these dependencies.
 
 Bug Desk, Weekly Draft Editor and Markdown Reader use the zero-port `ipab.mcp`
 channel. The Daemon hosts their browser views; they no longer start independent

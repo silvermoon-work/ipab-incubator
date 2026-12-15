@@ -110,11 +110,21 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
   });
   it("exposes pure queries and operators with strict input validation", async () => {
     const initial = { title: "Before", text: "One" };
-    expect(await readEntryQuery.execute(initial, {}, {})).toEqual({
+    expect(
+      await readEntryQuery.execute(
+        initial,
+        {},
+        { sessionId: null, revision: 0 },
+      ),
+    ).toEqual({
       content: [],
       structuredContent: initial,
     });
-    const shown = await showNoteQuery.execute(initial, {}, {});
+    const shown = await showNoteQuery.execute(
+      initial,
+      {},
+      { sessionId: null, revision: 0 },
+    );
     expect(shown.structuredContent).toMatchObject({
       model: initial,
       summary: expect.stringContaining("# Before") as unknown,

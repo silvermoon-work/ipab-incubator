@@ -7,6 +7,8 @@ import {
 } from "../src/index.js";
 import {
   OPEN_SDK_MAX_TOOL_RESULT_BYTES,
+  PREVIEW_THUMBNAIL_MAX_BYTES,
+  renderDocumentPreviewThumbnail,
   renderSvgToPng,
   renderViewSnapshot,
 } from "../src/export/png.js";
@@ -240,6 +242,90 @@ describe(
           elementIds: ["no-such-element"],
         }),
       ).rejects.toThrow(/Unknown elementId/);
+    });
+  },
+);
+
+describe(
+  "Bundle Preview thumbnail rasterization (renderDocumentPreviewThumbnail)",
+  { tags: ["unit"] },
+  () => {
+    it("renders the primary view within 960x640 and 512 KiB and supports explicit sequence viewId", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const primary = await renderDocumentPreviewThumbnail(doc);
+      expect(primary).not.toBeNull();
+      const ihdr = readPngIhdrDimensions(Buffer.from(primary!.png));
+      expect(primary!.viewId).toBe("view-order-state");
+      expect(primary!.viewKind).toBe("state");
+      expect(primary!.width).toBe(ihdr.width);
+      expect(primary!.height).toBe(ihdr.height);
+      expect(primary!.width).toBeLessThanOrEqual(960);
+      expect(primary!.height).toBeLessThanOrEqual(640);
+      expect(primary!.png.byteLength).toBeLessThanOrEqual(
+        PREVIEW_THUMBNAIL_MAX_BYTES,
+      );
+      expect(primary!.alt).toContain("Order Lifecycle");
+      expect(primary!.alt).toContain("+1 more view");
+      expect(primary!.downscaled).toBe(false);
+
+      const seq = await renderDocumentPreviewThumbnail(doc, {
+        viewId: "view-checkout-seq",
+      });
+      expect(seq).not.toBeNull();
+      expect(seq!.viewKind).toBe("sequence");
+      expect(seq!.width).toBeLessThanOrEqual(960);
+      expect(seq!.height).toBeLessThanOrEqual(640);
+    });
+
+    it("returns null for 0-view documents and falls back to the first non-empty view", async () => {
+      const emptyDoc = createOrderCheckoutSampleDocument();
+      emptyDoc.views = [];
+      expect(await renderDocumentPreviewThumbnail(emptyDoc)).toBeNull();
+      await expect(
+        renderDocumentPreviewThumbnail(emptyDoc, { viewId: "missing" }),
+      ).rejects.toThrow(/not found/);
+
+      const fallbackDoc = createOrderCheckoutSampleDocument();
+      fallbackDoc.backbone.stateMachines.push({
+        id: "empty-sm",
+        name: "Empty SM",
+        states: [],
+        transitions: [],
+      });
+      fallbackDoc.views.unshift({
+        id: "view-empty",
+        kind: "state",
+        title: "Empty First View",
+        stateMachineId: "empty-sm",
+        layout: { direction: "RIGHT", nodes: {}, edges: {} },
+      });
+      const rendered = await renderDocumentPreviewThumbnail(fallbackDoc);
+      expect(rendered).not.toBeNull();
+      expect(rendered!.viewId).toBe("view-order-state");
+      expect(rendered!.alt).toContain("+2 more views");
+    });
+
+    it("auto-downscales under tight maxBytes, truncates long alt text, and rejects impossible budgets", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      doc.views[0]!.title = "Very Long Diagram Title ".repeat(15);
+      const baseline = await renderDocumentPreviewThumbnail(doc);
+      expect(baseline).not.toBeNull();
+      expect(baseline!.alt.length).toBeLessThanOrEqual(256);
+      expect(baseline!.alt.endsWith("...")).toBe(true);
+
+      const tight = await renderDocumentPreviewThumbnail(doc, {
+        maxBytes: Math.max(4_000, Math.floor(baseline!.png.byteLength * 0.6)),
+      });
+      expect(tight).not.toBeNull();
+      expect(tight!.downscaled).toBe(true);
+      expect(tight!.width).toBeLessThan(baseline!.width);
+
+      await expect(
+        renderDocumentPreviewThumbnail(doc, { maxBytes: 100 }),
+      ).rejects.toThrow(/exceeds maximum size/);
+      await expect(
+        renderDocumentPreviewThumbnail(doc, { viewId: "unknown-view" }),
+      ).rejects.toThrow(/not found/);
     });
   },
 );

@@ -2,11 +2,16 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  detectSafeThumbnailMime,
+  parseBundleManifest,
+  parseBundlePreview,
+} from "@ipab/bundle/data";
+import {
   parseUmlDocument,
   validateUmlDocument,
   updateStateLayout,
 } from "@ipab/uml-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
 import { UML_EDITOR_URI, supportedTypes, umlEditor } from "../src/app.js";
@@ -73,6 +78,26 @@ describe(
         expect(sampleDoc.backbone.events).toHaveLength(5);
         expect(sampleDoc.views).toHaveLength(2);
         expect(validateUmlDocument(sampleDoc).valid).toBe(true);
+
+        // Verify pre-built order-checkout.car carries a valid Bundle Preview manifest and PNG thumbnail
+        const sampleManifest = parseBundleManifest(
+          await readFile(join(extractedSample, ".bundle.yaml")),
+        );
+        expect(sampleManifest.preview).toBe(".bundle-preview.yaml");
+        const samplePreview = parseBundlePreview(
+          await readFile(join(extractedSample, sampleManifest.preview!)),
+        );
+        expect(samplePreview.layout).toBe("large");
+        expect(samplePreview.thumbnail?.path).toBe("preview/thumbnail.png");
+        const initialThumbBytes = await readFile(
+          join(extractedSample, samplePreview.thumbnail!.path),
+        );
+        expect(
+          detectSafeThumbnailMime(
+            new Uint8Array(initialThumbBytes),
+            samplePreview.thumbnail!.path,
+          ),
+        ).toBe("image/png");
 
         // Start real zero-port Daemon session with uml-editor
         const started = await work.client.callTool({
@@ -275,6 +300,29 @@ describe(
         ).toBe(true);
         expect(validateUmlDocument(savedDoc).valid).toBe(true);
 
+        // Verify saved Checkpoint updated the Bundle Preview thumbnail to reflect edits
+        const savedManifest = parseBundleManifest(
+          await readFile(join(exportedDir, ".bundle.yaml")),
+        );
+        expect(savedManifest.preview).toBe(".bundle-preview.yaml");
+        const savedPreview = parseBundlePreview(
+          await readFile(join(exportedDir, savedManifest.preview!)),
+        );
+        expect(savedPreview.layout).toBe("large");
+        expect(savedPreview.thumbnail?.path).toBe("preview/thumbnail.png");
+        const updatedThumbBytes = await readFile(
+          join(exportedDir, savedPreview.thumbnail!.path),
+        );
+        expect(
+          detectSafeThumbnailMime(
+            new Uint8Array(updatedThumbBytes),
+            savedPreview.thumbnail!.path,
+          ),
+        ).toBe("image/png");
+        expect(Buffer.compare(updatedThumbBytes, initialThumbBytes)).not.toBe(
+          0,
+        );
+
         // Close session and confirm it submits saved.bundleCid
         const closed = await work.client.callTool({
           name: "session_ui_call",
@@ -314,6 +362,25 @@ describe(
           name: "session_ui_call",
           arguments: { sessionId: reopenedId, tool: "close", arguments: {} },
         });
+        await vi.waitFor(
+          async () => {
+            const inspectedReopened = await work.client.callTool({
+              name: "session_inspect",
+              arguments: { sessionId: reopenedId },
+            });
+            const parsed = z
+              .object({
+                session: z.object({
+                  status: z.string(),
+                  outputCid: z.string().nullable().optional(),
+                }),
+              })
+              .parse(inspectedReopened.structuredContent);
+            expect(parsed.session.status).toBe("finished");
+            expect(parsed.session.outputCid).toBe(saved.bundleCid);
+          },
+          { timeout: 10_000 },
+        );
       } finally {
         await work.close();
       }
