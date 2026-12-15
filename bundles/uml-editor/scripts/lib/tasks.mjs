@@ -12,7 +12,9 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { prepareApp } from "@ipab/cli/devtools";
+import { createCardPreviewPatch } from "@ipab/open-sdk/editor";
 import { createOrderCheckoutSampleDocument } from "@ipab/uml-core";
+import { renderDocumentPreviewThumbnail } from "@ipab/uml-core/render";
 import { build as buildEsbuild } from "esbuild";
 import { build as buildVite } from "vite";
 
@@ -131,6 +133,7 @@ export async function buildApp() {
       join(root, "schemas", "uml-studio.json"),
       join(sampleDir, ".bundle-type.yaml"),
     );
+    const samplePreviewPath = ".bundle-preview.yaml";
     await writeFile(
       join(sampleDir, ".bundle.yaml"),
       [
@@ -138,6 +141,7 @@ export async function buildApp() {
         "description: Multi-diagram UML Studio sample modeling order lifecycle states and checkout payment interactions over one shared Logic Backbone.",
         "entry: diagram.json",
         "type: .bundle-type.yaml",
+        `preview: ${samplePreviewPath}`,
         "",
       ].join("\n"),
     );
@@ -146,6 +150,32 @@ export async function buildApp() {
       join(sampleDir, "diagram.json"),
       `${JSON.stringify(sampleDoc, null, 2)}\n`,
     );
+    const sampleThumb = await renderDocumentPreviewThumbnail(sampleDoc);
+    if (!sampleThumb) {
+      throw new Error(
+        "Failed to render preview thumbnail for order-checkout sample.",
+      );
+    }
+    const samplePreviewPatch = createCardPreviewPatch({
+      previewPath: samplePreviewPath,
+      preview: {
+        title: sampleDoc.title,
+        description: sampleDoc.description ?? "",
+        layout: "large",
+        thumbnail: {
+          path: "preview/thumbnail.png",
+          alt: sampleThumb.alt,
+          width: sampleThumb.width,
+          height: sampleThumb.height,
+        },
+      },
+      thumbnailBytes: sampleThumb.png,
+    });
+    for (const [relPath, content] of Object.entries(samplePreviewPatch)) {
+      const target = join(sampleDir, relPath);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content);
+    }
 
     const samplesOutDir = join(root, "dist", "samples");
     await mkdir(samplesOutDir, { recursive: true });

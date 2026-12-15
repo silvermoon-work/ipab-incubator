@@ -14,9 +14,14 @@ export const DEFAULT_SNAPSHOT_PADDING = 24;
 export const DEFAULT_SNAPSHOT_BACKGROUND = "#ffffff";
 export const OPEN_SDK_MAX_TOOL_RESULT_BYTES = 786_432;
 export const DEFAULT_SNAPSHOT_BUDGET_BYTES = 740_000;
+export const PREVIEW_THUMBNAIL_MAX_BYTES = 524_288;
+export const DEFAULT_PREVIEW_THUMBNAIL_MAX_WIDTH = 960;
+export const DEFAULT_PREVIEW_THUMBNAIL_MAX_HEIGHT = 640;
+export const DEFAULT_PREVIEW_THUMBNAIL_MAX_SCALE = 1.5;
 
 const MAX_DOWNSCALE_ATTEMPTS = 5;
 const DOWNSCALE_FACTOR = 0.72;
+const MAX_PREVIEW_ALT_LENGTH = 256;
 
 export interface RenderSvgToPngOptions {
   targetWidth?: number;
@@ -37,6 +42,26 @@ export interface RenderViewSnapshotOptions {
   maxWidth?: number;
   background?: string;
   maxResultBytes?: number;
+}
+
+export interface RenderPreviewThumbnailOptions {
+  viewId?: string;
+  maxWidth?: number;
+  maxHeight?: number;
+  maxBytes?: number;
+  padding?: number;
+  background?: string;
+}
+
+export interface RenderPreviewThumbnailResult {
+  png: Uint8Array;
+  width: number;
+  height: number;
+  viewId: string;
+  viewKind: "state" | "sequence";
+  viewTitle: string;
+  alt: string;
+  downscaled: boolean;
 }
 
 let initPromise: Promise<Uint8Array[]> | undefined;
@@ -194,5 +219,111 @@ export async function renderViewSnapshot(
 
   /* c8 ignore next */
   throw new Error("Unreachable snapshot downscale state.");
+}
+
+function truncateText(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, maxLength - 3)}...`;
+}
+
+/**
+ * Render an offline PNG card preview thumbnail for a UML document, fitting
+ * within the IPAB Bundle Preview 512 KiB budget and balanced card aspect bounds.
+ * Returns `null` for 0-view documents so callers can gracefully degrade to a
+ * compact text-only preview manifest.
+ */
+export async function renderDocumentPreviewThumbnail(
+  doc: UmlDocument,
+  options: RenderPreviewThumbnailOptions = {},
+): Promise<RenderPreviewThumbnailResult | null> {
+  if (doc.views.length === 0) {
+    if (options.viewId !== undefined) {
+      throw new Error(`View "${options.viewId}" not found.`);
+    }
+    return null;
+  }
+
+  const padding = options.padding ?? DEFAULT_SNAPSHOT_PADDING;
+  let selectedView = doc.views[0]!;
+  let svgResult: ReturnType<typeof exportSvg>;
+
+  if (options.viewId !== undefined) {
+    const found = doc.views.find((v) => v.id === options.viewId);
+    if (!found) {
+      throw new Error(`View "${options.viewId}" not found.`);
+    }
+    selectedView = found;
+    svgResult = exportSvg(doc, { viewId: selectedView.id, padding });
+  } else {
+    svgResult = exportSvg(doc, { viewId: selectedView.id, padding });
+    if (svgResult.exportedElementIds.length === 0) {
+      for (let i = 1; i < doc.views.length; i += 1) {
+        const candidate = doc.views[i]!;
+        const candidateSvg = exportSvg(doc, { viewId: candidate.id, padding });
+        if (candidateSvg.exportedElementIds.length > 0) {
+          selectedView = candidate;
+          svgResult = candidateSvg;
+          break;
+        }
+      }
+    }
+  }
+
+  const maxWidth = Math.max(
+    1,
+    Math.round(options.maxWidth ?? DEFAULT_PREVIEW_THUMBNAIL_MAX_WIDTH),
+  );
+  const maxHeight = Math.max(
+    1,
+    Math.round(options.maxHeight ?? DEFAULT_PREVIEW_THUMBNAIL_MAX_HEIGHT),
+  );
+  const maxBytes = Math.max(
+    1,
+    Math.round(options.maxBytes ?? PREVIEW_THUMBNAIL_MAX_BYTES),
+  );
+  const background = options.background ?? DEFAULT_SNAPSHOT_BACKGROUND;
+
+  const fitScale = Math.min(
+    maxWidth / svgResult.width,
+    maxHeight / svgResult.height,
+    DEFAULT_PREVIEW_THUMBNAIL_MAX_SCALE,
+  );
+  let targetWidth = Math.max(1, Math.round(svgResult.width * fitScale));
+
+  const extraCount = doc.views.length - 1;
+  const extraSuffix =
+    extraCount > 0
+      ? ` (+${String(extraCount)} more ${extraCount === 1 ? "view" : "views"})`
+      : "";
+  const alt = truncateText(
+    `UML ${selectedView.kind} diagram: ${selectedView.title}${extraSuffix}`,
+    MAX_PREVIEW_ALT_LENGTH,
+  );
+
+  for (let attempt = 0; attempt <= MAX_DOWNSCALE_ATTEMPTS; attempt += 1) {
+    const rendered = await renderSvgToPng(svgResult.svg, {
+      targetWidth,
+      background,
+    });
+    if (rendered.png.byteLength <= maxBytes) {
+      return {
+        png: rendered.png,
+        width: rendered.width,
+        height: rendered.height,
+        viewId: selectedView.id,
+        viewKind: selectedView.kind,
+        viewTitle: selectedView.title,
+        alt,
+        downscaled: attempt > 0,
+      };
+    }
+    targetWidth = Math.max(1, Math.round(targetWidth * DOWNSCALE_FACTOR));
+  }
+
+  throw new Error(
+    `Rendered UML preview thumbnail exceeds maximum size of ${String(maxBytes)} bytes.`,
+  );
 }
 import { createHash } from "node:crypto";

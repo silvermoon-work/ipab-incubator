@@ -70,14 +70,20 @@ export async function mcpFixture(cli: string) {
           daemon.exitCode === null &&
           daemon.signalCode === null
         ) {
-          const response = await fetch(
-            new URL("/v1/daemon/shutdown", endpoint.url),
-            {
-              method: "POST",
-              headers: { Authorization: `Bearer ${endpoint.token}` },
-              signal: AbortSignal.timeout(5_000),
-            },
-          );
+          const deadline = Date.now() + 5_000;
+          let response: Response;
+          for (;;) {
+            response = await fetch(
+              new URL("/v1/daemon/shutdown", endpoint.url),
+              {
+                method: "POST",
+                headers: { Authorization: `Bearer ${endpoint.token}` },
+                signal: AbortSignal.timeout(5_000),
+              },
+            );
+            if (response.status !== 409 || Date.now() >= deadline) break;
+            await delay(100);
+          }
           if (!response.ok)
             throw new Error(`Test Daemon shutdown failed: ${response.status}`);
         }
