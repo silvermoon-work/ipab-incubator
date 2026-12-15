@@ -133,18 +133,29 @@
 
 #### 设计结论
 
-1. **新 CID 自动回流与防抖去重**：
+1. **可嵌套 Editor Wrapper 铁律（裸 CID 嵌入 + 无侵入委派多版本 `Save`）**：
+   - Tower 调用 `ipab.embed/v1` `open`
+     启动内嵌子 Editor 时，**始终传入该层内联子 Bundle 的裸不可变
+     `bundleCid`（`D1`），绝不传入可写外部 Swarm URI**；
+   - 因此内嵌子 Editor 运行于无写目标态（`meta.target === null`）：用户在子 Editor 中点击
+     `Save` 时，子 Editor **绝不会覆写任何 Swarm 路径或旧版本
+     `D1`**，而是在 IPAB Store 中派生出一个全新的不可变 Checkpoint
+     CID（`D2`，`uri: null`）；
+   - 这使外层 Tower 对任意标准 IPAB Open Editor 形成零改造、可嵌套的 **Editor
+     Wrapper**——路径管理、多版本槽位归档与最外层原子 CAS 持久化完全收口在 Tower 宿主中。
+2. **新 CID 自动回流为新版本槽位与防抖去重**：
    - 当 `<EmbeddedDeliverableFrame />` 在 `onStatusChanged(snapshot)` 中观测到
-     `snapshot.confirmedCid` 非空且与当前层 `ref.bundleCid` 不同（且
+     `snapshot.confirmedCid` 非空且与当前层生效 `bundleCid` 不同（且
      `!snapshot.dirty`）时，自动调用 Tower Operator
-     `put_deliverable`（`updatedBy: "embedded_app"`，`bundleCid: snapshot.confirmedCid`，保留原
-     `targetUri` / `swarm`）；
+     `put_deliverable`（`updatedBy: "embedded_app"`，`bundleCid: snapshot.confirmedCid`）；
+   - 原槽位（如 `v0001-...`）保持原封不动，新版本 `D2` 在 Tower `Save`
+     时自动落入下一个顺序+时间戳槽位（如 `v0002-...`）；
    - 服务端重新检视新 `bundleCid` 的 Schema CID 与最新 Card Preview（例如
      `uml-editor` 保存后新生成的 `preview/thumbnail.png`
      会同步刷新左栏缩略图！），并立即执行 State Reducing：
      - 本层转为 `awaiting_consensus`（等待该层目标水位确认）；
      - 所有依赖本层的上层自动亮起 `base_changed` 重估信号！
-2. **父子关闭协商（`onShutdownRequest`）**：
+3. **父子关闭协商（`onShutdownRequest`）**：
    - Tower 服务端在 `runEditor({ editor: towerEditor, onShutdownRequest })`
      中注册清理逻辑：收到关闭请求时，在 `graceMs` 内并行向所有尚未卸载的
      `embedId` 发送
