@@ -25,6 +25,8 @@ export interface WorkbenchProps {
   readonly createHostBridge?: HostBridgeFactory;
 }
 
+const MAX_KEEP_ALIVE_LAYERS = 3;
+
 const STATUS_DOT_CLASS: Readonly<Record<LayerReducedStatus, string>> = {
   consensus: "dot-consensus",
   awaiting_consensus: "dot-awaiting",
@@ -97,6 +99,16 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
   const [readOnlyOverrides, setReadOnlyOverrides] = useState<
     Record<string, boolean>
   >({});
+  const [keptAliveLayerIds, setKeptAliveLayerIds] = useState<string[]>(() => {
+    const initialId =
+      initialFocus?.layerId ??
+      client.initial.reduced.nextAction.layerId ??
+      client.initial.blueprint.layers[0]?.id ??
+      "";
+    return initialId ? [initialId] : [];
+  });
+  const layerLastUsedRef = useRef<Map<string, number>>(new Map());
+  const layerAccessSeqRef = useRef<number>(0);
   const [previewCards, setPreviewCards] = useState<
     Record<string, DeliverablePreviewCard | null>
   >({});
@@ -183,6 +195,59 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
     };
   }, [client, snapshot.reduced.layers, snapshot.reduced.orphanedDeliverables]);
 
+  // Keep visited layers alive in stable insertion order (never reorder DOM iframes);
+  // evict least-recently-used inactive layer when exceeding MAX_KEEP_ALIVE_LAYERS.
+  useEffect(() => {
+    const validBundleLayerIds = new Set(
+      snapshot.reduced.layers
+        .filter((item) =>
+          Boolean(
+            item.currentDeliverableCid ??
+            snapshot.deliverables[item.layerId]?.bundleCid,
+          ),
+        )
+        .map((item) => item.layerId),
+    );
+    if (selectedLayerId && validBundleLayerIds.has(selectedLayerId)) {
+      layerLastUsedRef.current.set(
+        selectedLayerId,
+        ++layerAccessSeqRef.current,
+      );
+    }
+    setKeptAliveLayerIds((prev) => {
+      const next = prev.filter((id) => validBundleLayerIds.has(id));
+      if (
+        selectedLayerId &&
+        validBundleLayerIds.has(selectedLayerId) &&
+        !next.includes(selectedLayerId)
+      ) {
+        next.push(selectedLayerId);
+      }
+      while (next.length > MAX_KEEP_ALIVE_LAYERS) {
+        let evictIndex = -1;
+        let oldestSeq = Infinity;
+        for (let i = 0; i < next.length; i++) {
+          const candidateId = next[i]!;
+          if (candidateId === selectedLayerId) continue;
+          const seq = layerLastUsedRef.current.get(candidateId) ?? 0;
+          if (seq < oldestSeq) {
+            oldestSeq = seq;
+            evictIndex = i;
+          }
+        }
+        if (evictIndex < 0) break;
+        next.splice(evictIndex, 1);
+      }
+      if (
+        next.length === prev.length &&
+        next.every((id, index) => id === prev[index])
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [selectedLayerId, snapshot.deliverables, snapshot.reduced.layers]);
+
   // Publish focus context to MCP host
   useEffect(() => {
     if (!selectedLayerId) return;
@@ -193,6 +258,14 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
     });
   }, [activePane, client, focusMode, selectedLayerId, snapshot]);
 
+  const effectiveCreateHostBridge = useCallback<HostBridgeFactory>(
+    (options) =>
+      createHostBridge
+        ? createHostBridge(options)
+        : client.createEmbeddedSessionHostBridge(options),
+    [client, createHostBridge],
+  );
+
   const syncFocus = useCallback(
     (next: {
       layerId: string;
@@ -201,12 +274,7 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
     }) => {
       client.publishFocusContext(snapshot, next);
       if (stopped) return;
-      void client
-        .setFocus({ focus: next })
-        .then((res) => {
-          snapshotHashRef.current = res.hash;
-        })
-        .catch(() => undefined);
+      void client.setFocus({ focus: next }).catch(() => undefined);
     },
     [client, snapshot, stopped],
   );
@@ -241,14 +309,11 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
     ? snapshot.inspections[activeLayer.layerId]
     : undefined;
   const activeBundleCid = activeLayer?.currentDeliverableCid;
-  const activePreviewCard = activeBundleCid
-    ? (previewCards[activeBundleCid] ?? activeInspection?.preview ?? null)
-    : null;
-  const activeReadOnly = activeLayer
-    ? (readOnlyOverrides[activeLayer.layerId] ??
-      activeLayer.layer.embed?.defaultReadOnly ??
-      false)
-    : false;
+  const isDirty = snapshot.meta.dirty;
+  const isFocusView = Boolean(focusMode && activeLayer);
+  const keptAliveLayers = keptAliveLayerIds
+    .map((id) => snapshot.reduced.layers.find((item) => item.layerId === id))
+    .filter((item): item is ReducedLayerState => item !== undefined);
 
   const selectLayer = (layerId: string) => {
     setSelectedLayerId(layerId);
@@ -273,20 +338,19 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
   };
 
   const handleDeliverableSaved = useCallback(
-    (newCid: string) => {
-      if (!activeLayer) return;
+    (layerId: string, newCid: string) => {
       void runAction(
         () =>
           client.putDeliverable({
             expectedModelHash: snapshotHashRef.current,
-            layerId: activeLayer.layerId,
+            layerId,
             bundleCid: newCid,
             updatedBy: "embedded_app",
           }),
         `已接收内嵌子 App 保存的新版本 ${shortCid(newCid)} 并刷新全塔归约。`,
       );
     },
-    [activeLayer, client, runAction],
+    [client, runAction],
   );
 
   const handleAddFeedback = () => {
@@ -465,576 +529,555 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
     }
   };
 
-  // Focus Mode full-canvas view
-  if (focusMode && activeLayer) {
-    const prevLayer = snapshot.reduced.layers[activeLayer.index - 1];
-    const nextLayer = snapshot.reduced.layers[activeLayer.index + 1];
-
-    return (
-      <div
-        className="tower-shell is-focus-shell"
-        data-testid="focus-mode-shell"
-      >
-        <header className="focus-topbar">
-          <div className="focus-left">
-            <button
-              type="button"
-              className="btn btn-ghost btn-small"
-              data-testid="exit-focus-mode"
-              onClick={() => {
-                setFocusMode(false);
-                syncFocus({
-                  layerId: activeLayer.layerId,
-                  pane: activePane,
-                  focusMode: false,
-                });
-              }}
-            >
-              ← 退出聚焦
-            </button>
-            <button
-              type="button"
-              className="btn btn-small"
-              disabled={!prevLayer}
-              onClick={() => {
-                if (prevLayer) selectLayer(prevLayer.layerId);
-              }}
-            >
-              ↑ 上一层
-            </button>
-            <button
-              type="button"
-              className="btn btn-small"
-              disabled={!nextLayer}
-              onClick={() => {
-                if (nextLayer) selectLayer(nextLayer.layerId);
-              }}
-            >
-              ↓ 下一层
-            </button>
-          </div>
-          <div className="focus-center">
-            <span className="focus-crumb">
-              L{activeLayer.index + 1} · {activeLayer.layer.name}
-            </span>
-            <span className={`pill pill-${activeLayer.status}`}>
-              {activeLayer.statusLabel}
-            </span>
-          </div>
-          <div className="focus-right">
-            <button
-              type="button"
-              className="btn btn-small"
-              disabled={stopped}
-              onClick={() => {
-                setShowFeedbackBox((v) => !v);
-              }}
-            >
-              留意见
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              disabled={stopped || busy || !activeLayer.canConfirmConsensus}
-              onClick={handleConfirmConsensus}
-            >
-              {activeLayer.confirmActionLabel}
-            </button>
-          </div>
-        </header>
-
-        {showFeedbackBox ? (
-          <div className="focus-feedback-drawer">
-            <input
-              placeholder="可选锚点（如视图/章节名）"
-              value={feedbackAnchor}
-              onChange={(event) => {
-                setFeedbackAnchor(event.target.value);
-              }}
-            />
-            <input
-              placeholder="输入修订意见…"
-              value={feedbackDraft}
-              onChange={(event) => {
-                setFeedbackDraft(event.target.value);
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-primary btn-small"
-              disabled={!feedbackDraft.trim() || busy}
-              onClick={handleAddFeedback}
-            >
-              提交意见
-            </button>
-          </div>
-        ) : null}
-
-        <main className="focus-canvas">
-          {activeBundleCid ? (
-            <EmbeddedDeliverableFrame
-              layerId={activeLayer.layerId}
-              layerName={activeLayer.layer.name}
-              bundleCid={activeBundleCid}
-              expectedSchemaCid={activeLayer.layer.expectedSchemaCid}
-              {...(activeInspection ? { inspection: activeInspection } : {})}
-              previewCard={activePreviewCard}
-              {...(activeLayer.layer.embed?.viewUri
-                ? { viewUri: activeLayer.layer.embed.viewUri }
-                : {})}
-              readOnly={activeReadOnly}
-              focusMode={true}
-              embedAvailable={snapshot.embedAvailable}
-              towerAppCid={snapshot.appCid}
-              transportClient={client}
-              onDeliverableSaved={handleDeliverableSaved}
-              onToggleReadOnly={(next) => {
-                setReadOnlyOverrides((prev) => ({
-                  ...prev,
-                  [activeLayer.layerId]: next,
-                }));
-              }}
-              {...(createHostBridge ? { createHostBridge } : {})}
-            />
-          ) : (
-            <div className="empty-deliverable">
-              <p>本层尚未绑定交付物 Bundle CID。</p>
-            </div>
-          )}
-        </main>
-      </div>
-    );
-  }
+  const prevLayer = activeLayer
+    ? snapshot.reduced.layers[activeLayer.index - 1]
+    : undefined;
+  const nextLayer = activeLayer
+    ? snapshot.reduced.layers[activeLayer.index + 1]
+    : undefined;
 
   return (
-    <div className="tower-shell" data-testid="tower-workbench">
-      <header className="topbar">
-        <div className="topbar-brand">
-          <span className="brand-badge">TOWER v2</span>
-          <div>
-            <h1>{snapshot.project.title}</h1>
-            <p className="topbar-next">
-              <span className="progress-chip">
-                {snapshot.reduced.consensusCount}/{snapshot.reduced.totalCount}{" "}
-                已共识
+    <div
+      className={`tower-shell ${isFocusView ? "is-focus-shell" : ""}`}
+      data-testid={isFocusView ? "focus-mode-shell" : "tower-workbench"}
+    >
+      {isFocusView && activeLayer ? (
+        <>
+          <header className="focus-topbar">
+            <div className="focus-left">
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                data-testid="exit-focus-mode"
+                onClick={() => {
+                  setFocusMode(false);
+                  syncFocus({
+                    layerId: activeLayer.layerId,
+                    pane: activePane,
+                    focusMode: false,
+                  });
+                }}
+              >
+                ← 退出聚焦
+              </button>
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={!prevLayer}
+                onClick={() => {
+                  if (prevLayer) selectLayer(prevLayer.layerId);
+                }}
+              >
+                ↑ 上一层
+              </button>
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={!nextLayer}
+                onClick={() => {
+                  if (nextLayer) selectLayer(nextLayer.layerId);
+                }}
+              >
+                ↓ 下一层
+              </button>
+            </div>
+            <div className="focus-center">
+              <span className="focus-crumb">
+                L{activeLayer.index + 1} · {activeLayer.layer.name}
               </span>
-              {snapshot.reduced.reevaluationCount > 0 ? (
-                <span className="reeval-chip">
-                  {snapshot.reduced.reevaluationCount} 层待重估
-                </span>
-              ) : null}
-              <span>{snapshot.reduced.nextAction.summary}</span>
-            </p>
-          </div>
-        </div>
+              <span className={`pill pill-${activeLayer.status}`}>
+                {activeLayer.statusLabel}
+              </span>
+            </div>
+            <div className="focus-right">
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={stopped}
+                onClick={() => {
+                  setShowFeedbackBox((v) => !v);
+                }}
+              >
+                留意见
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                disabled={stopped || busy || !activeLayer.canConfirmConsensus}
+                onClick={handleConfirmConsensus}
+              >
+                {activeLayer.confirmActionLabel}
+              </button>
+            </div>
+          </header>
 
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className="btn"
-            disabled={busy || stopped}
-            onClick={() => {
-              void runAction(
-                () => client.refreshDeliverables(),
-                "已刷新全部层的 Bundle 检视与 Card Preview。",
-              );
-            }}
-          >
-            刷新检视
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={busy || stopped}
-            onClick={() => {
-              void handleSave();
-            }}
-          >
-            保存
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            disabled={busy}
-            onClick={() => {
-              void handleClose();
-            }}
-          >
-            关闭会话
-          </button>
-        </div>
-      </header>
-
-      <div
-        className={`status-banner ${notice.error ? "is-error" : ""}`}
-        role="status"
-      >
-        <span>{notice.text}</span>
-        {savedCid ? (
-          <span className="cid-badge" title={savedCid}>
-            CID {shortCid(savedCid)} · rev {snapshot.meta.revision}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="workbench-body">
-        <aside className="tower-spine" aria-label="倒塔脊柱">
-          <div className="spine-header">
-            <span className="eyebrow">
-              倒塔脊柱（{snapshot.reduced.totalCount} 层）
-            </span>
-            <button
-              type="button"
-              className="btn btn-small"
-              disabled={stopped || busy}
-              onClick={() => {
-                setInsertOpen((v) => !v);
-              }}
-            >
-              {insertOpen ? "取消" : "+ 增层"}
-            </button>
-          </div>
-
-          {insertOpen ? (
-            <div className="insert-form" data-testid="insert-layer-form">
+          {showFeedbackBox ? (
+            <div className="focus-feedback-drawer">
               <input
-                placeholder="新层名称（如：验收测试方案）"
-                value={newLayerName}
+                placeholder="可选锚点（如视图/章节名）"
+                value={feedbackAnchor}
                 onChange={(event) => {
-                  setNewLayerName(event.target.value);
+                  setFeedbackAnchor(event.target.value);
                 }}
               />
-              <div className="insert-row">
-                <input
-                  placeholder="类型标签（如：Open Note）"
-                  value={newLayerTypeLabel}
-                  onChange={(event) => {
-                    setNewLayerTypeLabel(event.target.value);
-                  }}
-                />
-                <select
-                  value={newLayerLevel}
-                  onChange={(event) => {
-                    setNewLayerLevel(event.target.value as ConsensusLevel);
-                  }}
-                >
-                  <option value="supervisor">Supervisor</option>
-                  <option value="director">Director</option>
-                  <option value="stakeholder">Stakeholder</option>
-                </select>
-              </div>
               <input
-                placeholder="期望 Schema CID（留空 = 开放探索层）"
-                value={newLayerSchemaCid}
+                placeholder="输入修订意见…"
+                value={feedbackDraft}
                 onChange={(event) => {
-                  setNewLayerSchemaCid(event.target.value);
-                }}
-              />
-              <textarea
-                rows={3}
-                placeholder="本层 Prompt / Instructions"
-                value={newLayerPrompt}
-                onChange={(event) => {
-                  setNewLayerPrompt(event.target.value);
+                  setFeedbackDraft(event.target.value);
                 }}
               />
               <button
                 type="button"
                 className="btn btn-primary btn-small"
-                disabled={
-                  !newLayerName.trim() || !newLayerPrompt.trim() || busy
-                }
-                onClick={handleInsertLayer}
+                disabled={!feedbackDraft.trim() || busy}
+                onClick={handleAddFeedback}
               >
-                确认添加
+                提交意见
               </button>
             </div>
           ) : null}
+        </>
+      ) : (
+        <>
+          <header className="topbar">
+            <div className="topbar-brand">
+              <span className="brand-badge">TOWER v2</span>
+              <div>
+                <h1>{snapshot.project.title}</h1>
+                <p className="topbar-next">
+                  <span className="progress-chip">
+                    {snapshot.reduced.consensusCount}/
+                    {snapshot.reduced.totalCount} 已共识
+                  </span>
+                  {snapshot.reduced.reevaluationCount > 0 ? (
+                    <span className="reeval-chip">
+                      {snapshot.reduced.reevaluationCount} 层待重估
+                    </span>
+                  ) : null}
+                  <span>{snapshot.reduced.nextAction.summary}</span>
+                </p>
+              </div>
+            </div>
 
-          <ol className="spine-list">
-            {snapshot.reduced.layers.map((item) => {
-              const selected = activeLayer?.layerId === item.layerId;
-              const meta = snapshot.deliverables[item.layerId];
-              const inspection = snapshot.inspections[item.layerId];
-              const card = item.currentDeliverableCid
-                ? (previewCards[item.currentDeliverableCid] ??
-                  inspection?.preview ??
-                  null)
-                : null;
-              return (
-                <li
-                  key={item.layerId}
-                  className={`spine-card ${selected ? "is-selected" : ""}`}
-                  data-testid={`spine-layer-${item.layerId}`}
-                >
-                  <button
-                    type="button"
-                    className="spine-card-main"
-                    onClick={() => {
-                      selectLayer(item.layerId);
+            <div className="topbar-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={busy || stopped}
+                onClick={() => {
+                  void runAction(
+                    () => client.refreshDeliverables(),
+                    "已刷新全部层的 Bundle 检视与 Card Preview。",
+                  );
+                }}
+              >
+                刷新检视
+              </button>
+              <button
+                type="button"
+                className={`btn ${isDirty ? "btn-primary" : ""}`}
+                disabled={busy || stopped || !isDirty}
+                title={isDirty ? "保存当前未保存改动" : "当前无未保存改动"}
+                onClick={() => {
+                  void handleSave();
+                }}
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={busy}
+                onClick={() => {
+                  void handleClose();
+                }}
+              >
+                关闭会话
+              </button>
+            </div>
+          </header>
+
+          <div
+            className={`status-banner ${notice.error ? "is-error" : ""}`}
+            role="status"
+          >
+            <span>{notice.text}</span>
+            {savedCid ? (
+              <span className="cid-badge" title={savedCid}>
+                CID {shortCid(savedCid)} · rev {snapshot.meta.revision}
+              </span>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      <div className={isFocusView ? "focus-body" : "workbench-body"}>
+        {!isFocusView ? (
+          <aside className="tower-spine" aria-label="倒塔脊柱">
+            <div className="spine-header">
+              <span className="eyebrow">
+                倒塔脊柱（{snapshot.reduced.totalCount} 层）
+              </span>
+              <button
+                type="button"
+                className="btn btn-small"
+                disabled={stopped || busy}
+                onClick={() => {
+                  setInsertOpen((v) => !v);
+                }}
+              >
+                {insertOpen ? "取消" : "+ 增层"}
+              </button>
+            </div>
+
+            {insertOpen ? (
+              <div className="insert-form" data-testid="insert-layer-form">
+                <input
+                  placeholder="新层名称（如：验收测试方案）"
+                  value={newLayerName}
+                  onChange={(event) => {
+                    setNewLayerName(event.target.value);
+                  }}
+                />
+                <div className="insert-row">
+                  <input
+                    placeholder="类型标签（如：Open Note）"
+                    value={newLayerTypeLabel}
+                    onChange={(event) => {
+                      setNewLayerTypeLabel(event.target.value);
+                    }}
+                  />
+                  <select
+                    value={newLayerLevel}
+                    onChange={(event) => {
+                      setNewLayerLevel(event.target.value as ConsensusLevel);
                     }}
                   >
-                    <div className="spine-row-top">
-                      <span className="layer-index">L{item.index + 1}</span>
-                      <span className="layer-name">{item.layer.name}</span>
-                      <span
-                        className={`status-dot ${STATUS_DOT_CLASS[item.status]}`}
-                        title={item.statusLabel}
-                      />
-                    </div>
-                    <div className="spine-row-meta">
-                      <span className="tag">{item.layer.typeLabel}</span>
-                      <span className="tag tag-level">
-                        {CONSENSUS_LEVEL_SHORT[item.layer.consensusLevel]}
-                      </span>
-                      <span className={`tag tag-status-${item.status}`}>
-                        {item.statusLabel}
-                      </span>
-                      {meta?.inlined ? (
-                        <span className="tag tag-inline">自闭环内联</span>
-                      ) : meta?.bundleCid ? (
-                        <span className="tag tag-external">
-                          外部引用（待压实）
-                        </span>
-                      ) : null}
-                    </div>
-                    {card ? (
-                      <div className="spine-card-preview">
-                        {card.thumbnail?.dataUrl ? (
-                          <img
-                            src={card.thumbnail.dataUrl}
-                            alt={card.thumbnail.alt || card.title}
-                            className="spine-preview-thumb"
-                            data-testid={`spine-thumb-${item.layerId}`}
-                          />
-                        ) : null}
-                        <p className="spine-preview-snippet">
-                          {card.description || card.title}
-                        </p>
-                      </div>
-                    ) : null}
-                    {item.signals.length > 0 && item.status !== "consensus" ? (
-                      <div className="spine-signals">
-                        {item.signals.map((sig) => (
-                          <span key={sig.code} className="signal-chip">
-                            {sig.label}
-                          </span>
-                        ))}
-                      </div>
-                    ) : null}
-                  </button>
-                  <div className="spine-card-ops">
-                    <button
-                      type="button"
-                      title="上移"
-                      disabled={stopped || busy || item.index === 0}
-                      onClick={() => {
-                        handleMoveLayer(item.index, -1);
-                      }}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      title="下移"
-                      disabled={
-                        stopped ||
-                        busy ||
-                        item.index === snapshot.reduced.layers.length - 1
-                      }
-                      onClick={() => {
-                        handleMoveLayer(item.index, 1);
-                      }}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      title="删除层（保留历史交付物与共识史）"
-                      disabled={
-                        stopped || busy || snapshot.reduced.layers.length <= 1
-                      }
-                      onClick={() => {
-                        handleDeleteLayer(item.layer);
-                      }}
-                    >
-                      ×
-                    </button>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+                    <option value="supervisor">Supervisor</option>
+                    <option value="director">Director</option>
+                    <option value="stakeholder">Stakeholder</option>
+                  </select>
+                </div>
+                <input
+                  placeholder="期望 Schema CID（留空 = 开放探索层）"
+                  value={newLayerSchemaCid}
+                  onChange={(event) => {
+                    setNewLayerSchemaCid(event.target.value);
+                  }}
+                />
+                <textarea
+                  rows={3}
+                  placeholder="本层 Prompt / Instructions"
+                  value={newLayerPrompt}
+                  onChange={(event) => {
+                    setNewLayerPrompt(event.target.value);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  disabled={
+                    !newLayerName.trim() || !newLayerPrompt.trim() || busy
+                  }
+                  onClick={handleInsertLayer}
+                >
+                  确认添加
+                </button>
+              </div>
+            ) : null}
 
-          <div className="orphan-drawer" data-testid="orphan-drawer">
-            <button
-              type="button"
-              className="orphan-toggle"
-              data-testid="toggle-orphan-drawer"
-              onClick={() => {
-                setShowOrphans((v) => !v);
-              }}
-            >
-              <span>
-                历史 / 未归属产物（
-                {snapshot.reduced.orphanedDeliverables.length}）
-              </span>
-              <span>{showOrphans ? "▾" : "▸"}</span>
-            </button>
-            {showOrphans ? (
-              snapshot.reduced.orphanedDeliverables.length === 0 ? (
-                <p className="muted orphan-empty">
-                  删除蓝图层后，原交付物与共识历史会整袋保留在此。
-                </p>
-              ) : (
-                <ul className="orphan-list">
-                  {snapshot.reduced.orphanedDeliverables.map((orphan) => {
-                    const card = orphan.bundleCid
-                      ? (previewCards[orphan.bundleCid] ??
-                        orphan.inspection?.preview ??
-                        null)
-                      : null;
-                    return (
-                      <li
-                        key={orphan.layerId}
-                        className="orphan-card"
-                        data-testid={`orphan-item-${orphan.layerId}`}
-                      >
-                        <div className="orphan-card-body">
-                          {card?.thumbnail?.dataUrl ? (
+            <ol className="spine-list">
+              {snapshot.reduced.layers.map((item) => {
+                const selected = activeLayer?.layerId === item.layerId;
+                const meta = snapshot.deliverables[item.layerId];
+                const inspection = snapshot.inspections[item.layerId];
+                const card = item.currentDeliverableCid
+                  ? (previewCards[item.currentDeliverableCid] ??
+                    inspection?.preview ??
+                    null)
+                  : null;
+                return (
+                  <li
+                    key={item.layerId}
+                    className={`spine-card ${selected ? "is-selected" : ""}`}
+                    data-testid={`spine-layer-${item.layerId}`}
+                  >
+                    <button
+                      type="button"
+                      className="spine-card-main"
+                      onClick={() => {
+                        selectLayer(item.layerId);
+                      }}
+                    >
+                      <div className="spine-row-top">
+                        <span className="layer-index">L{item.index + 1}</span>
+                        <span className="layer-name">{item.layer.name}</span>
+                        <span
+                          className={`status-dot ${STATUS_DOT_CLASS[item.status]}`}
+                          title={item.statusLabel}
+                        />
+                      </div>
+                      <div className="spine-row-meta">
+                        <span className="tag">{item.layer.typeLabel}</span>
+                        <span className="tag tag-level">
+                          {CONSENSUS_LEVEL_SHORT[item.layer.consensusLevel]}
+                        </span>
+                        <span className={`tag tag-status-${item.status}`}>
+                          {item.statusLabel}
+                        </span>
+                        {meta?.inlined ? (
+                          <span className="tag tag-inline">自闭环内联</span>
+                        ) : meta?.bundleCid ? (
+                          <span className="tag tag-external">
+                            外部引用（待压实）
+                          </span>
+                        ) : null}
+                      </div>
+                      {card ? (
+                        <div className="spine-card-preview">
+                          {card.thumbnail?.dataUrl ? (
                             <img
                               src={card.thumbnail.dataUrl}
-                              alt={card.thumbnail.alt || orphan.title}
+                              alt={card.thumbnail.alt || card.title}
                               className="spine-preview-thumb"
+                              data-testid={`spine-thumb-${item.layerId}`}
                             />
                           ) : null}
-                          <div className="orphan-card-info">
-                            <strong>{orphan.title}</strong>
-                            <span className="muted">
-                              原层 {orphan.layerId} · 过往共识{" "}
-                              {orphan.consensusCount} 次
-                            </span>
-                            {card?.description ? (
-                              <span className="muted orphan-desc">
-                                {card.description}
-                              </span>
-                            ) : null}
-                          </div>
+                          <p className="spine-preview-snippet">
+                            {card.description || card.title}
+                          </p>
                         </div>
+                      ) : null}
+                      {item.signals.length > 0 &&
+                      item.status !== "consensus" ? (
+                        <div className="spine-signals">
+                          {item.signals.map((sig) => (
+                            <span key={sig.code} className="signal-chip">
+                              {sig.label}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                    </button>
+                    <div className="spine-card-ops">
+                      <button
+                        type="button"
+                        title="上移"
+                        disabled={stopped || busy || item.index === 0}
+                        onClick={() => {
+                          handleMoveLayer(item.index, -1);
+                        }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        title="下移"
+                        disabled={
+                          stopped ||
+                          busy ||
+                          item.index === snapshot.reduced.layers.length - 1
+                        }
+                        onClick={() => {
+                          handleMoveLayer(item.index, 1);
+                        }}
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        title="删除层（保留历史交付物与共识史）"
+                        disabled={
+                          stopped || busy || snapshot.reduced.layers.length <= 1
+                        }
+                        onClick={() => {
+                          handleDeleteLayer(item.layer);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+
+            <div className="orphan-drawer" data-testid="orphan-drawer">
+              <button
+                type="button"
+                className="orphan-toggle"
+                data-testid="toggle-orphan-drawer"
+                onClick={() => {
+                  setShowOrphans((v) => !v);
+                }}
+              >
+                <span>
+                  历史 / 未归属产物（
+                  {snapshot.reduced.orphanedDeliverables.length}）
+                </span>
+                <span>{showOrphans ? "▾" : "▸"}</span>
+              </button>
+              {showOrphans ? (
+                snapshot.reduced.orphanedDeliverables.length === 0 ? (
+                  <p className="muted orphan-empty">
+                    删除蓝图层后，原交付物与共识历史会整袋保留在此。
+                  </p>
+                ) : (
+                  <ul className="orphan-list">
+                    {snapshot.reduced.orphanedDeliverables.map((orphan) => {
+                      const card = orphan.bundleCid
+                        ? (previewCards[orphan.bundleCid] ??
+                          orphan.inspection?.preview ??
+                          null)
+                        : null;
+                      return (
+                        <li
+                          key={orphan.layerId}
+                          className="orphan-card"
+                          data-testid={`orphan-item-${orphan.layerId}`}
+                        >
+                          <div className="orphan-card-body">
+                            {card?.thumbnail?.dataUrl ? (
+                              <img
+                                src={card.thumbnail.dataUrl}
+                                alt={card.thumbnail.alt || orphan.title}
+                                className="spine-preview-thumb"
+                              />
+                            ) : null}
+                            <div className="orphan-card-info">
+                              <strong>{orphan.title}</strong>
+                              <span className="muted">
+                                原层 {orphan.layerId} · 过往共识{" "}
+                                {orphan.consensusCount} 次
+                              </span>
+                              {card?.description ? (
+                                <span className="muted orphan-desc">
+                                  {card.description}
+                                </span>
+                              ) : null}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-small"
+                            disabled={stopped || busy}
+                            onClick={() => {
+                              handleReattachOrphan(orphan);
+                            }}
+                          >
+                            挂回塔尾
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )
+              ) : null}
+            </div>
+          </aside>
+        ) : null}
+
+        <main className={isFocusView ? "focus-canvas" : "inspector"}>
+          {activeLayer ? (
+            <>
+              {!isFocusView ? (
+                <div className="inspector-header">
+                  <div className="pane-tabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activePane === "deliverable"}
+                      className={`pane-tab ${activePane === "deliverable" ? "is-active" : ""}`}
+                      onClick={() => {
+                        setActivePane("deliverable");
+                        syncFocus({
+                          layerId: activeLayer.layerId,
+                          pane: "deliverable",
+                          focusMode,
+                        });
+                      }}
+                    >
+                      交付物面
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activePane === "rule"}
+                      className={`pane-tab ${activePane === "rule" ? "is-active" : ""}`}
+                      onClick={() => {
+                        setActivePane("rule");
+                        syncFocus({
+                          layerId: activeLayer.layerId,
+                          pane: "rule",
+                          focusMode,
+                        });
+                      }}
+                    >
+                      规则面（Blueprint）
+                    </button>
+                  </div>
+
+                  <div className="inline-actions">
+                    {activePane === "deliverable" ? (
+                      <>
                         <button
                           type="button"
                           className="btn btn-small"
-                          disabled={stopped || busy}
+                          disabled={stopped}
                           onClick={() => {
-                            handleReattachOrphan(orphan);
+                            setShowBindCidBox((v) => !v);
                           }}
                         >
-                          挂回塔尾
+                          绑定 CID
                         </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )
-            ) : null}
-          </div>
-        </aside>
-
-        <main className="inspector">
-          {activeLayer ? (
-            <>
-              <div className="inspector-header">
-                <div className="pane-tabs" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activePane === "deliverable"}
-                    className={`pane-tab ${activePane === "deliverable" ? "is-active" : ""}`}
-                    onClick={() => {
-                      setActivePane("deliverable");
-                      syncFocus({
-                        layerId: activeLayer.layerId,
-                        pane: "deliverable",
-                        focusMode,
-                      });
-                    }}
-                  >
-                    交付物面
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activePane === "rule"}
-                    className={`pane-tab ${activePane === "rule" ? "is-active" : ""}`}
-                    onClick={() => {
-                      setActivePane("rule");
-                      syncFocus({
-                        layerId: activeLayer.layerId,
-                        pane: "rule",
-                        focusMode,
-                      });
-                    }}
-                  >
-                    规则面（Blueprint）
-                  </button>
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          disabled={stopped}
+                          onClick={() => {
+                            setShowFeedbackBox((v) => !v);
+                          }}
+                        >
+                          留意见
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-small"
+                          data-testid="enter-focus-mode"
+                          onClick={() => {
+                            setFocusMode(true);
+                            syncFocus({
+                              layerId: activeLayer.layerId,
+                              pane: "deliverable",
+                              focusMode: true,
+                            });
+                          }}
+                        >
+                          聚焦预览
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-small"
+                          data-testid="confirm-consensus-btn"
+                          disabled={
+                            stopped || busy || !activeLayer.canConfirmConsensus
+                          }
+                          onClick={handleConfirmConsensus}
+                        >
+                          {activeLayer.confirmActionLabel}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
+              ) : null}
 
-                <div className="inline-actions">
-                  {activePane === "deliverable" ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-small"
-                        disabled={stopped}
-                        onClick={() => {
-                          setShowBindCidBox((v) => !v);
-                        }}
-                      >
-                        绑定 CID
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-small"
-                        disabled={stopped}
-                        onClick={() => {
-                          setShowFeedbackBox((v) => !v);
-                        }}
-                      >
-                        留意见
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-small"
-                        data-testid="enter-focus-mode"
-                        onClick={() => {
-                          setFocusMode(true);
-                          syncFocus({
-                            layerId: activeLayer.layerId,
-                            pane: "deliverable",
-                            focusMode: true,
-                          });
-                        }}
-                      >
-                        聚焦预览
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-small"
-                        data-testid="confirm-consensus-btn"
-                        disabled={
-                          stopped || busy || !activeLayer.canConfirmConsensus
-                        }
-                        onClick={handleConfirmConsensus}
-                      >
-                        {activeLayer.confirmActionLabel}
-                      </button>
-                    </>
-                  ) : null}
-                </div>
-              </div>
-
-              {activePane === "deliverable" ? (
-                <div className="deliverable-pane">
+              <div
+                className="deliverable-pane"
+                hidden={!isFocusView && activePane !== "deliverable"}
+              >
+                {!isFocusView ? (
                   <section className="reduction-bar">
                     <div className="reduction-bar-top">
                       <div className="reduction-badges">
@@ -1280,52 +1323,88 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
                       </div>
                     ) : null}
                   </section>
+                ) : null}
 
-                  {activeBundleCid ? (
-                    <EmbeddedDeliverableFrame
-                      layerId={activeLayer.layerId}
-                      layerName={activeLayer.layer.name}
-                      bundleCid={activeBundleCid}
-                      expectedSchemaCid={activeLayer.layer.expectedSchemaCid}
-                      {...(activeInspection
-                        ? { inspection: activeInspection }
-                        : {})}
-                      previewCard={activePreviewCard}
-                      {...(activeLayer.layer.embed?.viewUri
-                        ? { viewUri: activeLayer.layer.embed.viewUri }
-                        : {})}
-                      readOnly={activeReadOnly}
-                      focusMode={false}
-                      embedAvailable={snapshot.embedAvailable}
-                      towerAppCid={snapshot.appCid}
-                      transportClient={client}
-                      onDeliverableSaved={handleDeliverableSaved}
-                      onToggleReadOnly={(next) => {
-                        setReadOnlyOverrides((prev) => ({
-                          ...prev,
-                          [activeLayer.layerId]: next,
-                        }));
-                      }}
-                      {...(createHostBridge ? { createHostBridge } : {})}
-                    />
-                  ) : (
-                    <div className="empty-deliverable">
-                      <p>本层尚未绑定交付物 IPAB Content Bundle。</p>
-                      <p className="muted">
-                        可让 Supervisor 调用 <code>put_deliverable</code>{" "}
-                        写入，或点击上方「绑定 CID」手动关联。
-                      </p>
-                      {activeMeta &&
-                      !activeMeta.inlined &&
-                      activeMeta.bundleCid ? (
-                        <p className="muted">
-                          外部引用：{activeMeta.bundleCid}
-                        </p>
-                      ) : null}
-                    </div>
-                  )}
+                <div className="embed-keep-alive-pool">
+                  {keptAliveLayers.map((layerState) => {
+                    const layerId = layerState.layerId;
+                    const layerMeta = snapshot.deliverables[layerId];
+                    const layerBundleCid =
+                      layerState.currentDeliverableCid ??
+                      layerMeta?.bundleCid ??
+                      null;
+                    if (!layerBundleCid) return null;
+                    const layerInspection = snapshot.inspections[layerId];
+                    const layerPreviewCard =
+                      previewCards[layerBundleCid] ??
+                      layerInspection?.preview ??
+                      null;
+                    const layerReadOnly =
+                      readOnlyOverrides[layerId] ??
+                      layerState.layer.embed?.defaultReadOnly ??
+                      false;
+                    const isSlotVisible =
+                      layerId === activeLayer.layerId &&
+                      (isFocusView || activePane === "deliverable");
+                    return (
+                      <div
+                        key={layerId}
+                        className="embed-keep-alive-slot"
+                        hidden={!isSlotVisible}
+                        data-testid={`embed-slot-${layerId}`}
+                      >
+                        <EmbeddedDeliverableFrame
+                          layerId={layerId}
+                          layerName={layerState.layer.name}
+                          bundleCid={layerBundleCid}
+                          expectedSchemaCid={layerState.layer.expectedSchemaCid}
+                          {...(layerInspection
+                            ? { inspection: layerInspection }
+                            : {})}
+                          previewCard={layerPreviewCard}
+                          {...(layerState.layer.embed?.viewUri
+                            ? { viewUri: layerState.layer.embed.viewUri }
+                            : {})}
+                          readOnly={layerReadOnly}
+                          focusMode={
+                            isFocusView && layerId === activeLayer.layerId
+                          }
+                          embedAvailable={snapshot.embedAvailable}
+                          towerAppCid={snapshot.appCid}
+                          transportClient={client}
+                          onDeliverableSaved={(newCid) => {
+                            handleDeliverableSaved(layerId, newCid);
+                          }}
+                          onToggleReadOnly={(next) => {
+                            setReadOnlyOverrides((prev) => ({
+                              ...prev,
+                              [layerId]: next,
+                            }));
+                          }}
+                          createHostBridge={effectiveCreateHostBridge}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
-              ) : (
+
+                {!activeBundleCid ? (
+                  <div className="empty-deliverable">
+                    <p>本层尚未绑定交付物 IPAB Content Bundle。</p>
+                    <p className="muted">
+                      可让 Supervisor 调用 <code>put_deliverable</code>{" "}
+                      写入，或点击上方「绑定 CID」手动关联。
+                    </p>
+                    {activeMeta &&
+                    !activeMeta.inlined &&
+                    activeMeta.bundleCid ? (
+                      <p className="muted">外部引用：{activeMeta.bundleCid}</p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {!isFocusView && activePane === "rule" ? (
                 <RulePane
                   layer={activeLayer.layer}
                   layerIndex={activeLayer.index}
@@ -1356,7 +1435,7 @@ export function Workbench({ client, createHostBridge }: WorkbenchProps) {
                     );
                   }}
                 />
-              )}
+              ) : null}
             </>
           ) : null}
         </main>

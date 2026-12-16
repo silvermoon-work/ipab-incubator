@@ -11,12 +11,12 @@ allowBuilds:
 
 catalog:
   "@ipab/app-sdk": 0.1.0-rc.2
-  "@ipab/mcp-apps-sdk": 0.1.0-rc.5
+  "@ipab/mcp-apps-sdk": 0.1.0-rc.6
   "@ipab/bundle": 0.1.0-rc.15
   "@ipab/bundle-builder": 0.1.0-rc.15
   "@ipab/cli": 0.1.0-rc.25
   "@ipab/ipfs-store": 0.1.0-rc.10
-  "@ipab/open-sdk": 0.1.0-rc.8
+  "@ipab/open-sdk": 0.1.0-rc.10
   "@ipab/web-app-sdk": 0.1.0-rc.3
   "@modelcontextprotocol/sdk": 1.32.2
   "@resvg/resvg-wasm": 2.6.2
@@ -55,8 +55,8 @@ minimumReleaseAgeExclude:
   - "@ipab/bundle-builder@0.1.0-rc.15"
   - "@ipab/cli@0.1.0-rc.25"
   - "@ipab/ipfs-store@0.1.0-rc.10"
-  - "@ipab/open-sdk@0.1.0-rc.8"
-  - "@ipab/mcp-apps-sdk@0.1.0-rc.5"
+  - "@ipab/open-sdk@0.1.0-rc.10"
+  - "@ipab/mcp-apps-sdk@0.1.0-rc.6"
   - "@ipab/web-app-sdk@0.1.0-rc.3"
   - "@ipab/app-sdk@0.1.0-rc.2"
   - "@ipab/hub-protocol@0.1.0-rc.1"

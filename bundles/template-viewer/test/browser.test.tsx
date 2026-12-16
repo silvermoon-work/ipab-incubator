@@ -159,6 +159,9 @@ function fakeViewerRuntime(
       };
     },
     scheduleModelContext: vi.fn().mockResolvedValue(undefined),
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
   };

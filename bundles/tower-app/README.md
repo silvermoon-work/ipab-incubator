@@ -33,7 +33,7 @@ IPAB Content Bundle 按精确 Schema CID 纳入共识之塔流转。
   - **聚焦预览模式**：收起左脊与规则壳，通过 `updateControlParams`
     热切全画布尺寸，并将当前层、Schema CID 与 Bundle CID 同步到 MCP 焦点上下文。
 - **Supervisor MCP Server（零端口 MCP App）**：基于 `@ipab/open-sdk/editor` 声明
-  `capabilities: [session.embed]`，提供查询工具（`read_tower`、`read_layer`、`read_layer_preview`、`get_focus_context`、`embed_open`、`embed_rpc`、`embed_events`、`embed_detach`）与写入工具（`put_deliverable`、`refresh_deliverables`、`record_supervisor_acceptance`、`submit_reevaluation`、`add_feedback`、`resolve_feedback`、`set_focus`，以及受 Director 授权纪律约束的控制面工具
+  `capabilities: [session.embed]`，提供查询与视图工具（`read_tower`、`read_layer`、`read_layer_preview`、`get_focus_context`、`set_focus`、`embed_open`、`embed_rpc`、`embed_events`、`embed_detach`）与写入工具（`put_deliverable`、`refresh_deliverables`、`record_supervisor_acceptance`、`submit_reevaluation`、`add_feedback`、`resolve_feedback`，以及受 Director 授权纪律约束的控制面工具
   `update_blueprint`、`confirm_consensus`），并接入 `onShutdownRequest`
   关闭协商清理全部活跃子嵌入会话。
 

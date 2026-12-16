@@ -87,6 +87,9 @@ function createMockEditorRuntime(
     subscribe: () => () => {},
     subscribeHostContext: () => () => {},
     scheduleModelContext: vi.fn(() => Promise.resolve()),
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query: vi.fn(() => Promise.resolve({ content: [] })),
     apply: vi.fn(() => Promise.resolve({ content: [] })),
     save: vi.fn(() =>

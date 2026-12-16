@@ -3,7 +3,10 @@ import { act, createElement, isValidElement } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import type * as ReactDomClient from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectMcpAppView } from "@ipab/mcp-apps-sdk/view";
+import {
+  connectMcpAppView,
+  type McpAppViewClient,
+} from "@ipab/mcp-apps-sdk/view";
 import { Reader } from "../src/shared/Reader.js";
 import type { LoadPage, ReaderPage } from "../src/shared/model.js";
 
@@ -57,7 +60,7 @@ beforeEach(() => {
     sendMessage: vi.fn(),
     notifySizeChanged: vi.fn(),
     startPolling: vi.fn(),
-  });
+  } as unknown as McpAppViewClient);
   vi.mocked(hydrateRoot).mockReturnValue({
     render: vi.fn(),
     unmount: vi.fn(),

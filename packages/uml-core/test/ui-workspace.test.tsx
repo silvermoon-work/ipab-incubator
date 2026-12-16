@@ -161,6 +161,9 @@ function createMockViewerRuntime(doc: UmlDocument) {
       };
     },
     scheduleModelContext,
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query,
     close,
   };
@@ -379,6 +382,9 @@ function createMockEditorRuntime(
       };
     },
     scheduleModelContext,
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query,
     close,
     apply,

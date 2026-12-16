@@ -149,6 +149,9 @@ function createRuntime(initialDraft?: Draft) {
     },
     subscribeHostContext: () => () => {},
     scheduleModelContext: () => Promise.resolve(),
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query,
     apply,
     save,

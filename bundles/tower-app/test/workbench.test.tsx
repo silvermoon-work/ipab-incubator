@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 import type {
-  CreateEmbeddedSessionHostBridgeOptions,
   EmbedDegradedReason,
   EmbedDetachRequest,
   EmbedErrorCode,
   EmbedEventsRequest,
-  EmbeddedSessionHostBridge,
   EmbedMcpAppSessionHandle,
   EmbedRpcRequest,
   EmbedRpcResponse,
@@ -13,6 +11,8 @@ import type {
 } from "@ipab/mcp-apps-sdk/view";
 import type {
   EditorViewRuntime,
+  EmbeddedSessionHostBridge,
+  OpenEmbeddedSessionHostBridgeOptions,
   OpenSessionMeta,
   OpenSessionViewState,
 } from "@ipab/open-sdk/editor/view";
@@ -28,7 +28,6 @@ import {
   type ConsensusLevel,
   type DeliverableInspection,
   type DeliverablePreviewCard,
-  type FocusState,
   type TowerModel,
 } from "../src/shared/model.js";
 import { reduceTowerState } from "../src/shared/reducer.js";
@@ -112,18 +111,20 @@ function setInputValue(
 
 function makeMockBridgeFactory() {
   const calls: Array<{
-    readonly options: CreateEmbeddedSessionHostBridgeOptions;
+    readonly options: OpenEmbeddedSessionHostBridgeOptions;
     readonly updateControlParams: ReturnType<typeof vi.fn>;
+    readonly teardown: ReturnType<typeof vi.fn>;
     readonly dispose: ReturnType<typeof vi.fn>;
   }> = [];
 
   const factory: HostBridgeFactory = (options) => {
-    if (options.iframe && options.handle.uiKind === "mcp-app") {
+    if ("iframe" in options) {
       options.iframe.src = options.handle.frameUrl;
     }
     const updateControlParams = vi.fn();
+    const teardown = vi.fn(() => Promise.resolve());
     const dispose = vi.fn();
-    calls.push({ options, updateControlParams, dispose });
+    calls.push({ options, updateControlParams, teardown, dispose });
     return {
       state: { phase: "opening", generation: options.generation ?? 1 },
       controlParams: {
@@ -145,6 +146,11 @@ function makeMockBridgeFactory() {
         ipab: { embedded: true, readOnly: options.handle.readOnly },
       },
       updateControlParams,
+      notifyToolInputPartial: vi.fn(() => false),
+      notifyToolInput: vi.fn(() => false),
+      notifyToolResult: vi.fn(() => false),
+      notifyToolCancelled: vi.fn(() => false),
+      teardown,
       dispose,
     } satisfies EmbeddedSessionHostBridge;
   };
@@ -378,6 +384,7 @@ function makeMockClient(options?: {
         actualSchemaCid: layer?.expectedSchemaCid ?? SCHEMA_NOTE,
       };
       model = next;
+      meta = { ...meta, dirty: true };
       return Promise.resolve(buildSnap());
     },
   );
@@ -424,6 +431,7 @@ function makeMockClient(options?: {
       delete metaEntry.evaluation;
       next.deliverables[layer.id] = metaEntry;
       model = next;
+      meta = { ...meta, dirty: true };
       return Promise.resolve(buildSnap());
     },
   );
@@ -445,6 +453,7 @@ function makeMockClient(options?: {
         at: "2026-12-15T07:15:00.000Z",
       };
       model = next;
+      meta = { ...meta, dirty: true };
       return Promise.resolve(buildSnap());
     },
   );
@@ -468,6 +477,7 @@ function makeMockClient(options?: {
       });
       next.deliverables[input.layerId] = metaEntry;
       model = next;
+      meta = { ...meta, dirty: true };
       return Promise.resolve(buildSnap());
     },
   );
@@ -484,19 +494,20 @@ function makeMockClient(options?: {
         if (target) target.resolved = true;
       }
       model = next;
+      meta = { ...meta, dirty: true };
       return Promise.resolve(buildSnap());
     },
   );
 
-  const setFocus = vi.fn((input: { focus: FocusState }) => {
-    const next = structuredClone(model);
-    next.project.focus = input.focus;
-    model = next;
-    return Promise.resolve(buildSnap());
-  });
+  const setFocus = vi.fn(() => Promise.resolve());
 
   const save = vi.fn(() => {
-    meta = { ...meta, confirmedCid: "bafy-tower-saved-new", revision: 2 };
+    meta = {
+      ...meta,
+      confirmedCid: "bafy-tower-saved-new",
+      revision: 2,
+      dirty: false,
+    };
     return Promise.resolve({
       status: "saved" as const,
       bundleCid: "bafy-tower-saved-new",
@@ -515,6 +526,7 @@ function makeMockClient(options?: {
     get initial() {
       return buildSnap();
     },
+    createEmbeddedSessionHostBridge: makeMockBridgeFactory().factory,
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -745,11 +757,19 @@ describe(
         focusMode: false,
         readOnly: true,
       });
-      expect(bridgeMock.calls[0]!.dispose).toHaveBeenCalledTimes(1);
+      expect(bridgeMock.calls[0]!.teardown).toHaveBeenCalledWith(
+        "embed-replaced",
+      );
+      expect(bridgeMock.calls[0]!.dispose).not.toHaveBeenCalled();
       expect(embedDetach).toHaveBeenCalledWith({
         embedId: "embed-1",
         dirtyPolicy: "negotiate-close",
       });
+      expect(
+        container.querySelector<HTMLIFrameElement>(
+          '[data-testid="embedded-app-iframe"]',
+        ),
+      ).not.toBe(iframe);
 
       await renderFrame({
         layerId: "L3",
@@ -790,7 +810,13 @@ describe(
         dirtyPolicy: "negotiate-close",
       });
       expect(bridgeMock.calls).toHaveLength(2);
-      expect(iframe.src).toBe("http://127.0.0.1:4123/ui/r/cidA3/?viewGrant=g3");
+      const l3Iframe = container.querySelector<HTMLIFrameElement>(
+        '[data-testid="embedded-app-iframe"]',
+      )!;
+      expect(l3Iframe).not.toBe(iframe);
+      expect(l3Iframe.src).toBe(
+        "http://127.0.0.1:4123/ui/r/cidA3/?viewGrant=g3",
+      );
 
       // 3. Hot-switch focusMode false -> true WITHOUT reopening
       const openCountBeforeFocus = embedOpen.mock.calls.length;
@@ -969,6 +995,9 @@ describe(
       );
 
       const firstBridgeOpts = bridgeMock.calls[0]!.options;
+      if (!("transport" in firstBridgeOpts)) {
+        throw new Error("Expected MCP bridge options with transport");
+      }
       // 2. Primary path: transport.rpc intercepts tools/call save -> triggers putDeliverable
       await act(async () => {
         await firstBridgeOpts.transport.rpc({
@@ -1367,6 +1396,9 @@ describe(
       });
 
       const scheduleModelContext = vi.fn(() => Promise.resolve());
+      const createEmbeddedSessionHostBridge = vi.fn(
+        makeMockBridgeFactory().factory,
+      );
       const mockRuntime: EditorViewRuntime<TowerModel> = {
         current: {
           model,
@@ -1376,6 +1408,7 @@ describe(
         subscribe: () => () => undefined,
         subscribeHostContext: () => () => undefined,
         scheduleModelContext,
+        createEmbeddedSessionHostBridge,
         query: vi.fn(() =>
           Promise.resolve({
             content: [],

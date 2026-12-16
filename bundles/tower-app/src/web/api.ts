@@ -10,7 +10,9 @@ import type {
 import type {
   CallToolResult,
   EditorViewRuntime,
+  EmbeddedSessionHostBridge,
   McpAppModelContextParams,
+  OpenEmbeddedSessionHostBridgeOptions,
   OpenSaveResult,
   OpenSessionMeta,
   OpenSessionViewState,
@@ -51,6 +53,9 @@ export interface TowerEmbedTransportClient {
 
 export interface TowerClient extends TowerEmbedTransportClient {
   readonly initial: TowerSnapshot;
+  createEmbeddedSessionHostBridge(
+    options: OpenEmbeddedSessionHostBridgeOptions,
+  ): EmbeddedSessionHostBridge;
   subscribe(listener: (snapshot: TowerSnapshot) => void): () => void;
   refreshSnapshot(): Promise<TowerSnapshot>;
   readLayerPreview(bundleCid: string): Promise<DeliverablePreviewCard | null>;
@@ -90,7 +95,7 @@ export interface TowerClient extends TowerEmbedTransportClient {
     layerId?: string;
     feedbackId: string;
   }): Promise<TowerSnapshot>;
-  setFocus(input: { focus: FocusState }): Promise<TowerSnapshot>;
+  setFocus(input: { focus: FocusState }): Promise<void>;
   publishFocusContext(snapshot: TowerSnapshot, focus: FocusState): void;
   save(): Promise<OpenSaveResult>;
   closeSession(): Promise<void>;
@@ -283,6 +288,8 @@ export function createRuntimeTowerClient(
     get initial() {
       return snapshotFromViewState(runtime.current, cachedExtras);
     },
+    createEmbeddedSessionHostBridge: (options) =>
+      runtime.createEmbeddedSessionHostBridge(options),
     subscribe(listener) {
       return runtime.subscribe((next) => {
         listener(snapshotFromViewState(next, cachedExtras));
@@ -319,7 +326,9 @@ export function createRuntimeTowerClient(
     updateBlueprint: (input) => applyOp("update_blueprint", input),
     addFeedback: (input) => applyOp("add_feedback", input),
     resolveFeedback: (input) => applyOp("resolve_feedback", input),
-    setFocus: (input) => applyOp("set_focus", input),
+    setFocus: async (input) => {
+      await queryRaw("set_focus", input);
+    },
     publishFocusContext(snapshot, focus) {
       void runtime.scheduleModelContext(
         buildFocusModelContext(snapshot, focus),

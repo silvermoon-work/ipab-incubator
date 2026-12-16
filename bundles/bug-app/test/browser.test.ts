@@ -56,6 +56,9 @@ async function setup() {
     },
     subscribeHostContext: () => () => {},
     scheduleModelContext: () => Promise.resolve(),
+    createEmbeddedSessionHostBridge: () => {
+      throw new Error("createEmbeddedSessionHostBridge not mocked");
+    },
     query: querySpy,
     apply: applySpy,
     save: saveSpy,

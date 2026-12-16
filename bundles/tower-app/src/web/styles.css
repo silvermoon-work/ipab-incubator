@@ -1426,10 +1426,27 @@ textarea {
   flex: 1;
 }
 
+.focus-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
 .focus-canvas {
   flex: 1;
   overflow-y: auto;
   padding: 24px 32px 40px;
+}
+
+.embed-keep-alive-pool {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.embed-keep-alive-slot[hidden] {
+  display: none;
 }
 
 /* Buttons */

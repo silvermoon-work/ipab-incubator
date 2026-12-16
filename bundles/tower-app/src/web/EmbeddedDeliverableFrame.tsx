@@ -1,14 +1,15 @@
-import {
-  createEmbeddedSessionHostBridge,
-  type CreateEmbeddedSessionHostBridgeOptions,
-  type EmbedControlParamsInput,
-  type EmbedDegradedReason,
-  type EmbeddedSessionFrameState,
-  type EmbeddedSessionHostBridge,
-  type EmbedRpcRequest,
-  type EmbedSessionHandle,
-  type EmbedSessionSnapshot,
+import type {
+  EmbedControlParamsInput,
+  EmbedDegradedReason,
+  EmbeddedSessionFrameState,
+  EmbedRpcRequest,
+  EmbedSessionHandle,
+  EmbedSessionSnapshot,
 } from "@ipab/mcp-apps-sdk/view";
+import type {
+  EmbeddedSessionHostBridge,
+  OpenEmbeddedSessionHostBridgeOptions,
+} from "@ipab/open-sdk/editor/view";
 import { useEffect, useRef, useState } from "react";
 import {
   shortCid,
@@ -18,7 +19,7 @@ import {
 import type { TowerEmbedTransportClient } from "./api.js";
 
 export type HostBridgeFactory = (
-  options: CreateEmbeddedSessionHostBridgeOptions,
+  options: OpenEmbeddedSessionHostBridgeOptions,
 ) => EmbeddedSessionHostBridge;
 
 export interface EmbeddedDeliverableFrameProps {
@@ -36,7 +37,7 @@ export interface EmbeddedDeliverableFrameProps {
   readonly transportClient: TowerEmbedTransportClient;
   readonly onDeliverableSaved: (newCid: string) => void;
   readonly onToggleReadOnly: (nextReadOnly: boolean) => void;
-  readonly createHostBridge?: HostBridgeFactory;
+  readonly createHostBridge: HostBridgeFactory;
 }
 
 type FallbackInfo =
@@ -249,12 +250,13 @@ export function EmbeddedDeliverableFrame({
   transportClient,
   onDeliverableSaved,
   onToggleReadOnly,
-  createHostBridge = createEmbeddedSessionHostBridge,
+  createHostBridge,
 }: EmbeddedDeliverableFrameProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const bridgeRef = useRef<EmbeddedSessionHostBridge | null>(null);
   const activeEmbedIdRef = useRef<string | null>(null);
+  const pendingCleanupRef = useRef<Promise<void>>(Promise.resolve());
   const generationRef = useRef<number>(0);
   const lastReportedCidRef = useRef<string>(bundleCid);
   const onSavedRef = useRef(onDeliverableSaved);
@@ -288,23 +290,34 @@ export function EmbeddedDeliverableFrame({
   useEffect(() => {
     const myGen = ++generationRef.current;
 
-    const cleanupPrevious = () => {
-      if (bridgeRef.current) {
-        bridgeRef.current.dispose();
-        bridgeRef.current = null;
-      }
+    const cleanupPrevious = (): Promise<void> => {
+      const prevBridge = bridgeRef.current;
+      bridgeRef.current = null;
       const prevId = activeEmbedIdRef.current;
-      if (prevId) {
-        activeEmbedIdRef.current = null;
-        void transportClient
+      activeEmbedIdRef.current = null;
+      const detachPrev = async () => {
+        if (!prevId) return;
+        await transportClient
           .embedDetach({ embedId: prevId, dirtyPolicy: "negotiate-close" })
           .catch(() => {
             // Best-effort cleanup of previous child embed.
           });
-      }
+      };
+      const runCleanup = prevBridge
+        ? prevBridge
+            .teardown("embed-replaced")
+            .catch(() => {
+              // Best-effort teardown; still detach child embed.
+            })
+            .then(detachPrev)
+        : detachPrev();
+      pendingCleanupRef.current = pendingCleanupRef.current
+        .then(() => runCleanup)
+        .catch(() => undefined);
+      return pendingCleanupRef.current;
     };
 
-    cleanupPrevious();
+    const cleanupDone = cleanupPrevious();
 
     if (!embedAvailable) {
       const appPlaceholder = towerAppCid ?? "<TOWER_APP_CID>";
@@ -317,7 +330,7 @@ export function EmbeddedDeliverableFrame({
         allowlistCmd: `IPAB_SESSION_EMBED_ALLOWLIST=${appPlaceholder}`,
       });
       return () => {
-        cleanupPrevious();
+        void cleanupPrevious();
       };
     }
 
@@ -362,10 +375,23 @@ export function EmbeddedDeliverableFrame({
         return;
       }
 
+      const iframe = iframeRef.current;
+      if (!iframe) {
+        setPhase("fallback");
+        setFallback({
+          kind: "error",
+          code: "OPERATION_FAILED",
+          title: "嵌入视图容器尚未就绪",
+          detail:
+            "未找到可用的 iframe 挂载节点，已切换至 Card Preview 降级视图。",
+        });
+        return;
+      }
+
       setPhase("mounting");
       const bridge = createHostBridge({
         handle,
-        iframe: iframeRef.current,
+        iframe,
         container: containerRef.current,
         generation: myGen,
         controlParams: buildControlParams(focusMode, readOnly),
@@ -381,8 +407,28 @@ export function EmbeddedDeliverableFrame({
             }
             return response;
           },
-          events(req) {
-            return transportClient.embedEvents(req);
+          async events(req, eventOptions) {
+            const response = await transportClient.embedEvents({
+              ...req,
+              timeoutMs: 1,
+            });
+            if (response.events.length === 0) {
+              const signal = eventOptions?.signal;
+              if (!signal?.aborted) {
+                await new Promise<void>((resolve) => {
+                  const timer = setTimeout(() => {
+                    signal?.removeEventListener("abort", onAbort);
+                    resolve();
+                  }, 400);
+                  const onAbort = () => {
+                    clearTimeout(timer);
+                    resolve();
+                  };
+                  signal?.addEventListener("abort", onAbort, { once: true });
+                });
+              }
+            }
+            return response;
           },
         },
         onStateChange(nextState: EmbeddedSessionFrameState) {
@@ -445,16 +491,21 @@ export function EmbeddedDeliverableFrame({
       bridgeRef.current = bridge;
     };
 
-    // Always embed bare immutable Content Bundle CID (never writable targetUri)
-    void transportClient
-      .embedOpen({
-        kind: "target",
-        target: bundleCid,
-        appCid: resolvedAppCid ?? null,
-        viewUri: viewUri ?? null,
-        readOnly,
+    // Wait for any previous teardown+detach to finish before opening a replacement embed
+    // so toggling readOnly or updating bundleCid never temporarily doubles Daemon quota usage.
+    void cleanupDone
+      .then(() => {
+        if (generationRef.current !== myGen) return null;
+        return transportClient.embedOpen({
+          kind: "target",
+          target: bundleCid,
+          appCid: resolvedAppCid ?? null,
+          viewUri: viewUri ?? null,
+          readOnly,
+        });
       })
       .then((res) => {
+        if (!res) return;
         if (generationRef.current !== myGen) {
           if (res.available && res.ok) {
             void transportClient
@@ -504,7 +555,7 @@ export function EmbeddedDeliverableFrame({
       });
 
     return () => {
-      cleanupPrevious();
+      void cleanupPrevious();
     };
     // Note: focusMode is handled via bridge.updateControlParams effect above (no reopen).
   }, [
@@ -566,6 +617,7 @@ export function EmbeddedDeliverableFrame({
         className={`embed-iframe-container ${showIframe ? "is-visible" : "is-hidden"}`}
       >
         <iframe
+          key={`${layerId}:${bundleCid}:${resolvedAppCid ?? ""}:${viewUri ?? ""}:${String(readOnly)}`}
           ref={iframeRef}
           title={`${layerName} Embedded App`}
           className="embed-iframe"

@@ -934,7 +934,7 @@ describe(
       expect(badMimePreview.thumbnail).toBeNull();
       expect(badMimePreview.degradedReason).toBe("THUMBNAIL_MIME_UNSUPPORTED");
 
-      // get_focus_context has NO activeSlide
+      // get_focus_context has NO activeSlide, and set_focus stays ephemeral (never dirties session)
       const focusRes = await session.query("get_focus_context", {});
       expect(
         Object.prototype.hasOwnProperty.call(
@@ -942,6 +942,24 @@ describe(
           "activeSlide",
         ),
       ).toBe(false);
+      expect(session.state().meta.dirty).toBe(false);
+      expect(session.state().meta.revision).toBe(0);
+      await session.query("set_focus", {
+        focus: {
+          layerId: "l3-delivery",
+          pane: "rule",
+          focusMode: false,
+        },
+      });
+      expect(session.state().meta.dirty).toBe(false);
+      expect(session.state().meta.revision).toBe(0);
+      const updatedFocus = (await session.query("get_focus_context", {}))
+        .structuredContent as { focus: { layerId: string; pane: string } };
+      expect(updatedFocus.focus).toEqual({
+        layerId: "l3-delivery",
+        pane: "rule",
+        focusMode: false,
+      });
 
       // embed_open degrades gracefully via MCP tool
       const embedOpenRes = await session.query("embed_open", {
@@ -1058,7 +1076,7 @@ describe(
         "supervisor_authorized",
       );
 
-      await session.apply("set_focus", {
+      await session.query("set_focus", {
         focus: {
           layerId: "l2-architecture",
           pane: "deliverable",

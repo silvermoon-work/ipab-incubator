@@ -19,6 +19,7 @@ import {
   resolveLayerAppCid,
   towerModelSchema,
   type DeliverableInspection,
+  type FocusState,
   type TowerModel,
 } from "../shared/model.js";
 import {
@@ -244,6 +245,7 @@ export function createTowerEditor(
   const now = options.now ?? (() => new Date());
 
   let loadedTowerCid: string | undefined;
+  let sessionFocus: FocusState | undefined;
   let inlineAppsCache: Record<string, string> = {};
   const knownSlotsByLayer = new Map<string, Set<string>>();
   const stagedInlineFiles = new Map<
@@ -277,6 +279,7 @@ export function createTowerEditor(
     type: baseCodec.type,
     async load(bundle, ctx) {
       loadedTowerCid = bundle.cid;
+      sessionFocus = undefined;
       for (const filePath of bundle.files) {
         const match =
           /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/bundles\/([^/]+)\//.exec(
@@ -508,11 +511,12 @@ export function createTowerEditor(
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
           const reduced = reduceTowerState(model, inspections);
-          const focus = model.project.focus ?? {
-            layerId: model.blueprint.layers[0]?.id,
-            pane: "deliverable" as const,
-            focusMode: false,
-          };
+          const focus = sessionFocus ??
+            model.project.focus ?? {
+              layerId: model.blueprint.layers[0]?.id,
+              pane: "deliverable" as const,
+              focusMode: false,
+            };
           const activeLayer = reduced.layers.find(
             (item) => item.layerId === focus.layerId,
           );
@@ -525,6 +529,18 @@ export function createTowerEditor(
             activeLayer: activeLayer ?? null,
             activeInspection,
             nextAction: reduced.nextAction,
+          });
+        },
+      },
+      set_focus: {
+        description:
+          "Update the ephemeral workbench focus state (layerId, pane, focusMode) without mutating or dirtying the persisted Tower document.",
+        input: setFocusInputSchema,
+        execute: (model, input) => {
+          sessionFocus = input.focus;
+          return okResult({
+            hash: hashTowerModel(model),
+            focus: sessionFocus,
           });
         },
       },
@@ -590,7 +606,7 @@ export function createTowerEditor(
       },
       embed_events: {
         description:
-          "Long-poll control events and snapshot updates from an active Embedded App Session owned by this Tower session.",
+          "Poll control events and snapshot updates from an active Embedded App Session owned by this Tower session (short-bounded to avoid head-of-line blocking Open SDK's query queue).",
         input: embedEventsInputSchema,
         execute: async (_model, input, ctx) => {
           const req = {
@@ -598,9 +614,7 @@ export function createTowerEditor(
             ...(input.afterSeq !== undefined
               ? { afterSeq: input.afterSeq }
               : {}),
-            ...(input.timeoutMs !== undefined
-              ? { timeoutMs: input.timeoutMs }
-              : {}),
+            timeoutMs: Math.min(input.timeoutMs ?? 1, 1),
           };
           const response = await embedBridge.events(req, ctx.signal);
           return okResult({ ...response });
@@ -969,22 +983,6 @@ export function createTowerEditor(
           return {
             model: next,
             result: okResult(snapshot),
-          };
-        },
-      },
-      set_focus: {
-        description:
-          "Update the shared workbench focus state (layerId, pane, focusMode).",
-        input: setFocusInputSchema,
-        apply(prev, input) {
-          const next = structuredClone(prev);
-          next.project.focus = input.focus;
-          return {
-            model: next,
-            result: okResult({
-              hash: hashTowerModel(next),
-              focus: next.project.focus,
-            }),
           };
         },
       },

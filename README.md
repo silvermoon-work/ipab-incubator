@@ -36,8 +36,8 @@ pnpm check
 
 The workspace catalog pins the published `rc` channel: CLI (including Daemon)
 `0.1.0-rc.25`, Bundle and Bundle Builder `0.1.0-rc.15`, IPFS Store
-`0.1.0-rc.10`, Open SDK `0.1.0-rc.7`, App SDK `0.1.0-rc.2`, Web App SDK
-`0.1.0-rc.3`, and MCP Apps SDK `0.1.0-rc.4`. The registry's `latest` tag still
+`0.1.0-rc.10`, Open SDK `0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK
+`0.1.0-rc.3`, and MCP Apps SDK `0.1.0-rc.6`. The registry's `latest` tag still
 identifies placeholder `0.0.0` packages; do not use it to update these
 dependencies.
 
