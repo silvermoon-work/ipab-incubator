@@ -1,16 +1,15 @@
 import {
   CONSENSUS_LEVEL_LABEL,
   CONSENSUS_RANK,
-  hashDeliverableContent,
   hashLayerPrompt,
-  validateDeliverableContent,
+  shortCid,
   type BlueprintLayer,
+  type ConsensusEvent,
   type ConsensusLevel,
-  type ConsensusRecord,
-  type DeliverableType,
-  type EvaluationRecord,
-  type FeedbackItem,
-  type LayerDeliverable,
+  type DeliverableInspection,
+  type LayerDeliverableMeta,
+  type LayerEvaluationRecord,
+  type LayerFeedbackItem,
   type TowerModel,
 } from "./model.js";
 
@@ -23,6 +22,7 @@ export type LayerReducedStatus =
 
 export type SignalCode =
   | "missing_content"
+  | "bundle_unreachable"
   | "type_mismatch"
   | "prompt_changed"
   | "base_changed"
@@ -40,8 +40,8 @@ export interface BaseLinkStatus {
   readonly layerId: string;
   readonly layerName: string;
   readonly status: "aligned" | "changed" | "missing_lower" | "removed_lower";
-  readonly recordedHash?: string;
-  readonly currentHash?: string;
+  readonly recordedCid?: string;
+  readonly currentCid?: string;
 }
 
 export interface ReducedLayerState {
@@ -52,27 +52,29 @@ export interface ReducedLayerState {
   readonly statusLabel: string;
   readonly signals: readonly ReducedSignal[];
   readonly currentPromptHash: string;
-  readonly currentDeliverableHash?: string;
+  readonly currentDeliverableCid?: string;
   readonly achievedLevel?: ConsensusLevel;
-  readonly consensusRecord?: ConsensusRecord;
+  readonly latestConsensus?: ConsensusEvent;
+  readonly consensusHistory: readonly ConsensusEvent[];
   readonly promptDiff?: {
     readonly previous: string;
     readonly current: string;
   };
   readonly baseLinks: readonly BaseLinkStatus[];
-  readonly evaluation?: EvaluationRecord;
-  readonly openFeedback: readonly FeedbackItem[];
+  readonly evaluation?: LayerEvaluationRecord;
+  readonly openFeedback: readonly LayerFeedbackItem[];
   readonly canConfirmConsensus: boolean;
   readonly confirmActionLabel: string;
 }
 
 export interface OrphanedDeliverable {
   readonly layerId: string;
-  readonly deliverableType: DeliverableType;
+  readonly bundleCid?: string;
   readonly title: string;
-  readonly updatedAt: string;
-  readonly contentHash: string;
-  readonly deliverable: LayerDeliverable;
+  readonly updatedAt?: string;
+  readonly consensusCount: number;
+  readonly meta: LayerDeliverableMeta;
+  readonly inspection?: DeliverableInspection;
 }
 
 export interface ReducedTowerState {
@@ -88,70 +90,110 @@ export interface ReducedTowerState {
   };
 }
 
+export function resolveAuthoritativeCid(
+  meta: LayerDeliverableMeta | undefined,
+  inspection: DeliverableInspection | undefined,
+): string | undefined {
+  return inspection?.bundleCid ?? meta?.bundleCid;
+}
+
 export function currentLowerBaseSnapshots(
   model: TowerModel,
   layerIndex: number,
+  inspections: Readonly<Record<string, DeliverableInspection>> = {},
 ): Record<string, string> {
   const snapshots: Record<string, string> = {};
   for (let i = 0; i < layerIndex; i++) {
     const lower = model.blueprint.layers[i]!;
-    const deliverable = model.deliverables[lower.id];
-    if (deliverable && deliverable.content.trim()) {
-      snapshots[lower.id] = hashDeliverableContent(deliverable);
+    const cid = resolveAuthoritativeCid(
+      model.deliverables[lower.id],
+      inspections[lower.id],
+    );
+    if (cid) {
+      snapshots[lower.id] = cid;
     }
   }
   return snapshots;
 }
 
+function basesAlignedWithCurrent(
+  baseSnapshots: Readonly<Record<string, string>>,
+  currentLowerCids: Readonly<Record<string, string>>,
+  activeLowerIds: ReadonlySet<string>,
+): boolean {
+  for (const lowerId of activeLowerIds) {
+    const current = currentLowerCids[lowerId];
+    const recorded = baseSnapshots[lowerId];
+    if (!current || recorded !== current) {
+      return false;
+    }
+  }
+  for (const recordedId of Object.keys(baseSnapshots)) {
+    if (!activeLowerIds.has(recordedId)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function evaluateBaseLinks(
   model: TowerModel,
   layerIndex: number,
-  deliverable: LayerDeliverable | undefined,
-  consensus: ConsensusRecord | undefined,
+  inspections: Readonly<Record<string, DeliverableInspection>>,
+  meta: LayerDeliverableMeta | undefined,
+  referenceConsensus: ConsensusEvent | undefined,
 ): {
   readonly links: BaseLinkStatus[];
-  readonly driftedNames: string[];
+  readonly driftedDetails: string[];
   readonly removedIds: string[];
+  readonly currentLowerCids: Record<string, string>;
+  readonly activeLowerIds: Set<string>;
 } {
   const links: BaseLinkStatus[] = [];
-  const driftedNames: string[] = [];
+  const driftedDetails: string[] = [];
   const removedIds: string[] = [];
-  const referenceMap = consensus?.baseSnapshots ?? deliverable?.baseRefs ?? {};
+  const referenceMap =
+    referenceConsensus?.baseSnapshots ?? meta?.baseRefs ?? {};
   const activeLowerIds = new Set<string>();
+  const currentLowerCids: Record<string, string> = {};
 
   for (let i = 0; i < layerIndex; i++) {
     const lower = model.blueprint.layers[i]!;
     activeLowerIds.add(lower.id);
-    const lowerDeliverable = model.deliverables[lower.id];
-    const currentHash =
-      lowerDeliverable && lowerDeliverable.content.trim()
-        ? hashDeliverableContent(lowerDeliverable)
-        : undefined;
-    const recordedHash =
-      referenceMap[lower.id] ?? deliverable?.baseRefs[lower.id];
+    const currentCid = resolveAuthoritativeCid(
+      model.deliverables[lower.id],
+      inspections[lower.id],
+    );
+    if (currentCid) {
+      currentLowerCids[lower.id] = currentCid;
+    }
+    const recordedCid = referenceMap[lower.id] ?? meta?.baseRefs[lower.id];
 
-    if (!currentHash) {
+    if (!currentCid) {
       links.push({
         layerId: lower.id,
         layerName: lower.name,
         status: "missing_lower",
-        ...(recordedHash ? { recordedHash } : {}),
+        ...(recordedCid ? { recordedCid } : {}),
       });
-      if (recordedHash || consensus) {
-        driftedNames.push(`L${i + 1} ${lower.name}`);
+      if (recordedCid || referenceConsensus) {
+        driftedDetails.push(`L${i + 1} ${lower.name}（缺失）`);
       }
       continue;
     }
 
-    if (!recordedHash || recordedHash !== currentHash) {
+    if (!recordedCid || recordedCid !== currentCid) {
       links.push({
         layerId: lower.id,
         layerName: lower.name,
         status: "changed",
-        ...(recordedHash ? { recordedHash } : {}),
-        currentHash,
+        ...(recordedCid ? { recordedCid } : {}),
+        currentCid,
       });
-      driftedNames.push(`L${i + 1} ${lower.name}`);
+      const changeNote = recordedCid
+        ? `L${i + 1} ${lower.name}（${shortCid(recordedCid)} → ${shortCid(currentCid)}）`
+        : `L${i + 1} ${lower.name}（${shortCid(currentCid)}）`;
+      driftedDetails.push(changeNote);
       continue;
     }
 
@@ -159,24 +201,30 @@ function evaluateBaseLinks(
       layerId: lower.id,
       layerName: lower.name,
       status: "aligned",
-      recordedHash,
-      currentHash,
+      recordedCid,
+      currentCid,
     });
   }
 
-  for (const [recordedId, recordedHash] of Object.entries(referenceMap)) {
+  for (const [recordedId, recordedCid] of Object.entries(referenceMap)) {
     if (!activeLowerIds.has(recordedId)) {
       removedIds.push(recordedId);
       links.push({
         layerId: recordedId,
         layerName: recordedId,
         status: "removed_lower",
-        recordedHash,
+        recordedCid,
       });
     }
   }
 
-  return { links, driftedNames, removedIds };
+  return {
+    links,
+    driftedDetails,
+    removedIds,
+    currentLowerCids,
+    activeLowerIds,
+  };
 }
 
 function confirmLabelFor(layer: BlueprintLayer, needsReeval: boolean): string {
@@ -186,37 +234,52 @@ function confirmLabelFor(layer: BlueprintLayer, needsReeval: boolean): string {
   return needsReeval ? "重确认" : "确认共识";
 }
 
-export function reduceTowerState(model: TowerModel): ReducedTowerState {
+export function reduceTowerState(
+  model: TowerModel,
+  inspections: Readonly<Record<string, DeliverableInspection>> = {},
+): ReducedTowerState {
   const activeLayerIds = new Set(
     model.blueprint.layers.map((layer) => layer.id),
   );
   const reducedLayers: ReducedLayerState[] = model.blueprint.layers.map(
     (layer, index) => {
-      const deliverable = model.deliverables[layer.id];
-      const consensus = model.project.state.consensus[layer.id];
+      const meta = model.deliverables[layer.id];
+      const inspection = inspections[layer.id];
       const currentPromptHash = hashLayerPrompt(layer);
-      const currentDeliverableHash = deliverable
-        ? hashDeliverableContent(deliverable)
-        : undefined;
-      const openFeedback = model.project.state.feedback.filter(
-        (item) => item.layerId === layer.id && !item.resolved,
+      const currentDeliverableCid = resolveAuthoritativeCid(meta, inspection);
+      const consensusHistory = meta?.consensusEvents ?? [];
+      const latestConsensus = consensusHistory.at(-1);
+      const openFeedback = (meta?.feedback ?? []).filter(
+        (item) => !item.resolved,
       );
-      const rawEval = model.project.state.evaluations[layer.id];
+      const rawEval = meta?.evaluation;
       const evaluation =
         rawEval &&
-        rawEval.deliverableHash === currentDeliverableHash &&
+        rawEval.deliverableCid === currentDeliverableCid &&
         rawEval.promptHash === currentPromptHash
           ? rawEval
           : undefined;
 
+      const consensusMatchesCurrentDeliverable =
+        latestConsensus !== undefined &&
+        latestConsensus.deliverableCid === currentDeliverableCid;
+
       const {
         links: baseLinks,
-        driftedNames,
+        driftedDetails,
         removedIds,
-      } = evaluateBaseLinks(model, index, deliverable, consensus);
+        currentLowerCids,
+        activeLowerIds,
+      } = evaluateBaseLinks(
+        model,
+        index,
+        inspections,
+        meta,
+        consensusMatchesCurrentDeliverable ? latestConsensus : undefined,
+      );
 
-      // 1. Precondition 1: content exists
-      if (!deliverable || !deliverable.content.trim()) {
+      // 1. Precondition 1: deliverable exists & is reachable
+      if (!currentDeliverableCid) {
         return {
           layerId: layer.id,
           index,
@@ -228,11 +291,12 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
               code: "missing_content",
               label: "缺内容",
               detail:
-                "本层尚未产出交付物，可由 Supervisor 生成或手动填入初始输入。",
+                "本层尚未绑定交付物 Bundle CID，可由 Supervisor 写入或手动绑定。",
             },
           ],
           currentPromptHash,
-          ...(consensus ? { consensusRecord: consensus } : {}),
+          ...(latestConsensus ? { latestConsensus } : {}),
+          consensusHistory,
           baseLinks,
           openFeedback,
           canConfirmConsensus: false,
@@ -240,14 +304,39 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         };
       }
 
-      const deliverableHash = hashDeliverableContent(deliverable);
+      if (inspection && !inspection.reachable) {
+        return {
+          layerId: layer.id,
+          index,
+          layer,
+          status: "invalid",
+          statusLabel: "Bundle 不可达",
+          signals: [
+            {
+              code: "bundle_unreachable",
+              label: "Bundle 不可达",
+              detail:
+                inspection.error ??
+                `无法从当前存储读取 Bundle ${shortCid(currentDeliverableCid)}，请等待同步后刷新检视。`,
+            },
+          ],
+          currentPromptHash,
+          currentDeliverableCid,
+          ...(latestConsensus ? { latestConsensus } : {}),
+          consensusHistory,
+          baseLinks,
+          openFeedback,
+          canConfirmConsensus: false,
+          confirmActionLabel: confirmLabelFor(layer, false),
+        };
+      }
 
-      // 2. Precondition 2: deliverable type compliance
-      const validation = validateDeliverableContent(
-        deliverable,
-        layer.deliverableType,
-      );
-      if (!validation.valid) {
+      // 2. Precondition 2: exact Schema CID compliance (null = open exploration layer)
+      const actualSchemaCid = inspection?.actualSchemaCid;
+      if (
+        layer.expectedSchemaCid !== null &&
+        actualSchemaCid !== layer.expectedSchemaCid
+      ) {
         return {
           layerId: layer.id,
           index,
@@ -258,12 +347,15 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
             {
               code: "type_mismatch",
               label: "类型不合规",
-              detail: validation.error ?? "交付物不符合当前蓝图类型定义。",
+              detail: actualSchemaCid
+                ? `实际 Schema CID（${shortCid(actualSchemaCid)}）与蓝图期望（${shortCid(layer.expectedSchemaCid)}）不一致。`
+                : `尚未获取到该 Bundle 的精确 Schema CID，无法满足蓝图期望（${shortCid(layer.expectedSchemaCid)}）。`,
             },
           ],
           currentPromptHash,
-          currentDeliverableHash: deliverableHash,
-          ...(consensus ? { consensusRecord: consensus } : {}),
+          currentDeliverableCid,
+          ...(latestConsensus ? { latestConsensus } : {}),
+          consensusHistory,
           baseLinks,
           openFeedback,
           canConfirmConsensus: false,
@@ -271,26 +363,51 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         };
       }
 
+      // Compute matching events for current deliverable + prompt + bases
+      const currentVersionEvents = consensusHistory.filter(
+        (event) =>
+          event.deliverableCid === currentDeliverableCid &&
+          event.promptHash === currentPromptHash &&
+          basesAlignedWithCurrent(
+            event.baseSnapshots,
+            currentLowerCids,
+            activeLowerIds,
+          ),
+      );
+      let effectiveLevel: ConsensusLevel | undefined;
+      for (const event of currentVersionEvents) {
+        if (
+          !effectiveLevel ||
+          CONSENSUS_RANK[event.achievedLevel] > CONSENSUS_RANK[effectiveLevel]
+        ) {
+          effectiveLevel = event.achievedLevel;
+        }
+      }
+
       // 3. Precondition 3: premise validity & re-evaluation signals
       const signals: ReducedSignal[] = [];
       let promptDiff: { previous: string; current: string } | undefined;
 
-      if (consensus && consensus.promptHash !== currentPromptHash) {
+      if (
+        consensusMatchesCurrentDeliverable &&
+        latestConsensus.promptHash !== currentPromptHash
+      ) {
         signals.push({
           code: "prompt_changed",
           label: "Prompt 已变",
-          detail: "本层 Prompt / 规则已调整，需评估旧产物是否仍满足新要求。",
+          detail:
+            "本层 Prompt 或期望 Schema 已调整，需评估旧产物是否仍满足新要求。",
         });
         promptDiff = {
-          previous: consensus.promptSnapshot,
+          previous: latestConsensus.promptSnapshot,
           current: layer.prompt,
         };
       }
 
-      if (driftedNames.length > 0 || removedIds.length > 0) {
+      if (driftedDetails.length > 0 || removedIds.length > 0) {
         const parts: string[] = [];
-        if (driftedNames.length > 0) {
-          parts.push(`依赖下层已更新或未对齐：${driftedNames.join("、")}`);
+        if (driftedDetails.length > 0) {
+          parts.push(`依赖下层已更新或未对齐：${driftedDetails.join("、")}`);
         }
         if (removedIds.length > 0) {
           parts.push(`曾依赖的下层已移除：${removedIds.join("、")}`);
@@ -310,9 +427,6 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         });
       }
 
-      const contentChangedSinceConsensus =
-        !consensus || consensus.deliverableHash !== deliverableHash;
-
       if (signals.length > 0) {
         return {
           layerId: layer.id,
@@ -322,8 +436,10 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
           statusLabel: "待重估",
           signals,
           currentPromptHash,
-          currentDeliverableHash: deliverableHash,
-          ...(consensus ? { consensusRecord: consensus } : {}),
+          currentDeliverableCid,
+          ...(effectiveLevel ? { achievedLevel: effectiveLevel } : {}),
+          ...(latestConsensus ? { latestConsensus } : {}),
+          consensusHistory,
           ...(promptDiff ? { promptDiff } : {}),
           baseLinks,
           ...(evaluation ? { evaluation } : {}),
@@ -333,19 +449,17 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         };
       }
 
-      // 4. Precondition 4: downward-closed consensus level check
-      const effectiveLevel: ConsensusLevel | undefined =
-        contentChangedSinceConsensus ? undefined : consensus.achievedLevel;
+      // 4. Precondition 4: downward-closed consensus level progression
       const requiredRank = CONSENSUS_RANK[layer.consensusLevel];
       const currentRank = effectiveLevel ? CONSENSUS_RANK[effectiveLevel] : 0;
 
       if (currentRank < requiredRank) {
         const awaitingSignals: ReducedSignal[] = [];
-        if (contentChangedSinceConsensus && consensus) {
+        if (latestConsensus && !consensusMatchesCurrentDeliverable) {
           awaitingSignals.push({
             code: "content_changed",
             label: "产物已更新",
-            detail: "本层交付物已更新，需要重新完成水位确认。",
+            detail: "本层交付物 Bundle CID 已更新，需要重新完成水位确认。",
           });
         }
         awaitingSignals.push({
@@ -364,9 +478,10 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
           statusLabel: `待 ${CONSENSUS_LEVEL_LABEL[layer.consensusLevel]} 确认`,
           signals: awaitingSignals,
           currentPromptHash,
-          currentDeliverableHash: deliverableHash,
+          currentDeliverableCid,
           ...(effectiveLevel ? { achievedLevel: effectiveLevel } : {}),
-          ...(consensus ? { consensusRecord: consensus } : {}),
+          ...(latestConsensus ? { latestConsensus } : {}),
+          consensusHistory,
           baseLinks,
           ...(evaluation ? { evaluation } : {}),
           openFeedback,
@@ -383,9 +498,10 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
         statusLabel: "已共识",
         signals: [],
         currentPromptHash,
-        currentDeliverableHash: deliverableHash,
+        currentDeliverableCid,
         ...(effectiveLevel ? { achievedLevel: effectiveLevel } : {}),
-        ...(consensus ? { consensusRecord: consensus } : {}),
+        ...(latestConsensus ? { latestConsensus } : {}),
+        consensusHistory,
         baseLinks,
         openFeedback,
         canConfirmConsensus: false,
@@ -398,14 +514,23 @@ export function reduceTowerState(model: TowerModel): ReducedTowerState {
     model.deliverables,
   )
     .filter(([layerId]) => !activeLayerIds.has(layerId))
-    .map(([layerId, deliverable]) => ({
-      layerId,
-      deliverableType: deliverable.deliverableType,
-      title: deliverable.title,
-      updatedAt: deliverable.updatedAt,
-      contentHash: hashDeliverableContent(deliverable),
-      deliverable,
-    }));
+    .map(([layerId, meta]) => {
+      const inspection = inspections[layerId];
+      const bundleCid = resolveAuthoritativeCid(meta, inspection);
+      return {
+        layerId,
+        ...(bundleCid ? { bundleCid } : {}),
+        title:
+          inspection?.preview?.title ??
+          inspection?.title ??
+          meta.title ??
+          layerId,
+        ...(meta.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+        consensusCount: meta.consensusEvents.length,
+        meta,
+        ...(inspection ? { inspection } : {}),
+      };
+    });
 
   const consensusCount = reducedLayers.filter(
     (item) => item.status === "consensus",

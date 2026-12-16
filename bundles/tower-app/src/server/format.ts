@@ -1,24 +1,55 @@
 import {
+  createCardPreviewPatch,
   readOpenFile,
   type BundleCodec,
   type OpenBundleReader,
-  type OpenFilePatch,
+  type OpenSavePatch,
 } from "@ipab/open-sdk/editor";
 import typeDefinition from "../../schemas/tower-project.json" with { type: "json" };
 import {
   blueprintSchema,
-  deliverableSchema,
+  extractSlotFromActivePath,
+  layerDeliverableMetaSchema,
+  nextVersionSlot,
   towerModelSchema,
   towerProjectEntrySchema,
-  type LayerDeliverable,
+  type DeliverableInspection,
+  type LayerDeliverableMeta,
   type TowerModel,
 } from "../shared/model.js";
+import { reduceTowerState } from "../shared/reducer.js";
+import { encodeYaml, parseYaml } from "../shared/yaml.js";
+import {
+  DEFAULT_INLINE_MAX_BYTES,
+  DEFAULT_INLINE_MAX_FILES,
+  type BundleInspector,
+} from "./inspector.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const DELIVERABLE_PATH_RE =
-  /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/deliverable\.json$/;
+export const DEFAULT_TOWER_PREVIEW_PATH = ".bundle-preview.yaml";
+const DELIVERABLE_META_PATH_RE =
+  /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/meta\.yaml$/;
 
-async function readJsonFile(
+export interface TowerCodecOptions {
+  readonly inspector?: BundleInspector;
+  readonly now?: () => Date;
+  readonly maxInlineFiles?: number;
+  readonly maxInlineBytes?: number;
+  readonly getStagedInlineFiles?: (
+    activeBundlePath: string,
+    bundleCid: string,
+  ) => Readonly<Record<string, Uint8Array>> | undefined;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+async function readYamlFile(
   bundle: OpenBundleReader,
   path: string,
   signal?: AbortSignal,
@@ -28,59 +59,295 @@ async function readJsonFile(
   }
   const stream = await bundle.readFile(path, signal ? { signal } : {});
   const bytes = await readOpenFile(stream, MAX_FILE_BYTES, signal);
-  return JSON.parse(
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-  ) as unknown;
+  return parseYaml(bytes);
 }
 
-function encodeJson(value: unknown, label: string): Uint8Array {
-  const bytes = new TextEncoder().encode(`${JSON.stringify(value, null, 2)}\n`);
-  if (bytes.length > MAX_FILE_BYTES) {
+async function tryReadBytes(
+  bundle: OpenBundleReader,
+  path: string,
+  signal?: AbortSignal,
+): Promise<Uint8Array | null> {
+  if (!bundle.files.includes(path)) return null;
+  const stream = await bundle.readFile(path, signal ? { signal } : {});
+  return readOpenFile(stream, MAX_FILE_BYTES, signal);
+}
+
+function encodeBoundedYaml(value: unknown, label: string): Uint8Array {
+  const bytes = encodeYaml(value);
+  if (bytes.byteLength > MAX_FILE_BYTES) {
     throw new Error(`Encoded ${label} exceeds 2 MiB budget.`);
   }
   return bytes;
 }
 
-export const towerCodec: BundleCodec<TowerModel> = {
-  type: typeDefinition,
-  async load(bundle, { signal }): Promise<TowerModel> {
-    const project = towerProjectEntrySchema.parse(
-      await readJsonFile(bundle, bundle.manifest.entry, signal),
-    );
-    const blueprint = blueprintSchema.parse(
-      await readJsonFile(bundle, project.blueprintPath, signal),
-    );
-    const deliverables: Record<string, LayerDeliverable> = {};
-    for (const filePath of bundle.files) {
-      const match = DELIVERABLE_PATH_RE.exec(filePath);
-      if (!match) continue;
-      const folderLayerId = match[1]!;
-      const deliverable = deliverableSchema.parse(
-        await readJsonFile(bundle, filePath, signal),
+function scanExistingSlots(
+  bundleFiles: readonly string[],
+  layerId: string,
+  extraPaths: readonly (string | undefined)[],
+): string[] {
+  const prefix = `deliverables/${layerId}/bundles/`;
+  const slots = new Set<string>();
+  for (const filePath of bundleFiles) {
+    if (!filePath.startsWith(prefix)) continue;
+    const rest = filePath.slice(prefix.length);
+    const slash = rest.indexOf("/");
+    const slot = slash >= 0 ? rest.slice(0, slash) : rest;
+    if (slot) slots.add(slot);
+  }
+  for (const path of extraPaths) {
+    const slot = extractSlotFromActivePath(path);
+    if (slot) slots.add(slot);
+  }
+  return [...slots];
+}
+
+function buildPreviewDescription(
+  model: TowerModel,
+  inspections: Readonly<Record<string, DeliverableInspection>>,
+): string {
+  const reduced = reduceTowerState(model, inspections);
+  const progress = `${String(reduced.consensusCount)}/${String(reduced.totalCount)} 层已共识`;
+  const reeval =
+    reduced.reevaluationCount > 0
+      ? ` · ${String(reduced.reevaluationCount)} 层待重估`
+      : "";
+  const summary = `${progress}${reeval} · ${reduced.nextAction.summary}`;
+  return summary.length > 1000 ? `${summary.slice(0, 997)}...` : summary;
+}
+
+export function createTowerCodec(
+  options: TowerCodecOptions = {},
+): BundleCodec<TowerModel, OpenSavePatch> {
+  const now = options.now ?? (() => new Date());
+  const maxInlineFiles = options.maxInlineFiles ?? DEFAULT_INLINE_MAX_FILES;
+  const maxInlineBytes = options.maxInlineBytes ?? DEFAULT_INLINE_MAX_BYTES;
+
+  return {
+    type: typeDefinition,
+    async load(bundle, { signal }): Promise<TowerModel> {
+      const project = towerProjectEntrySchema.parse(
+        await readYamlFile(bundle, bundle.manifest.entry, signal),
       );
-      if (deliverable.layerId !== folderLayerId) {
-        throw new Error(
-          `Deliverable path ${filePath} does not match layerId ${deliverable.layerId}.`,
+      const blueprint = blueprintSchema.parse(
+        await readYamlFile(bundle, project.blueprintPath, signal),
+      );
+      const deliverables: Record<string, LayerDeliverableMeta> = {};
+      for (const filePath of bundle.files) {
+        const match = DELIVERABLE_META_PATH_RE.exec(filePath);
+        if (!match) continue;
+        const folderLayerId = match[1]!;
+        const meta = layerDeliverableMetaSchema.parse(
+          await readYamlFile(bundle, filePath, signal),
         );
+        if (meta.layerId !== folderLayerId) {
+          throw new Error(
+            `Deliverable path ${filePath} does not match layerId ${meta.layerId}.`,
+          );
+        }
+        deliverables[folderLayerId] = meta;
       }
-      deliverables[folderLayerId] = deliverable;
-    }
-    return towerModelSchema.parse({ project, blueprint, deliverables });
-  },
-  save(model, { bundle }): OpenFilePatch {
-    const patch: Record<string, Uint8Array> = {
-      [bundle.manifest.entry]: encodeJson(model.project, "tower.json"),
-      [model.project.blueprintPath]: encodeJson(
+      return towerModelSchema.parse({ project, blueprint, deliverables });
+    },
+
+    async save(model, { bundle, signal }): Promise<OpenSavePatch> {
+      signal?.throwIfAborted();
+      const files: Record<string, Uint8Array> = {};
+
+      const entryBytes = encodeBoundedYaml(model.project, "tower.yaml");
+      const existingEntry = await tryReadBytes(
+        bundle,
+        bundle.manifest.entry,
+        signal,
+      );
+      if (!existingEntry || !bytesEqual(existingEntry, entryBytes)) {
+        files[bundle.manifest.entry] = entryBytes;
+      }
+
+      const bpBytes = encodeBoundedYaml(
         model.blueprint,
         model.project.blueprintPath,
-      ),
-    };
-    for (const [layerId, deliverable] of Object.entries(model.deliverables)) {
-      patch[`deliverables/${layerId}/deliverable.json`] = encodeJson(
-        deliverable,
-        `deliverable ${layerId}`,
       );
-    }
-    return patch;
-  },
-};
+      const existingBp = await tryReadBytes(
+        bundle,
+        model.project.blueprintPath,
+        signal,
+      );
+      if (!existingBp || !bytesEqual(existingBp, bpBytes)) {
+        files[model.project.blueprintPath] = bpBytes;
+      }
+
+      const savedDeliverables: Record<string, LayerDeliverableMeta> = {};
+      for (const [layerId, rawMeta] of Object.entries(model.deliverables)) {
+        const metaPath = `deliverables/${layerId}/meta.yaml`;
+        const existingMetaBytes = await tryReadBytes(bundle, metaPath, signal);
+        let prevMeta: LayerDeliverableMeta | null = null;
+        if (existingMetaBytes) {
+          try {
+            prevMeta = layerDeliverableMetaSchema.parse(
+              parseYaml(existingMetaBytes),
+            );
+          } catch {
+            prevMeta = null;
+          }
+        }
+
+        let nextMeta: LayerDeliverableMeta = rawMeta;
+        let inlinedNewFiles = false;
+        const slotPrefix = rawMeta.activeBundlePath
+          ? `${rawMeta.activeBundlePath}/`
+          : null;
+        const slotAlreadyInBundle =
+          slotPrefix !== null &&
+          bundle.files.some((filePath) => filePath.startsWith(slotPrefix));
+        const slotUnchanged =
+          prevMeta !== null &&
+          rawMeta.activeBundlePath === prevMeta.activeBundlePath &&
+          rawMeta.bundleCid === prevMeta.bundleCid;
+
+        if (
+          rawMeta.inlined &&
+          rawMeta.activeBundlePath &&
+          rawMeta.bundleCid &&
+          !slotAlreadyInBundle &&
+          !slotUnchanged
+        ) {
+          const staged = options.getStagedInlineFiles?.(
+            rawMeta.activeBundlePath,
+            rawMeta.bundleCid,
+          );
+          if (staged) {
+            for (const [relPath, fileBytes] of Object.entries(staged)) {
+              files[`${rawMeta.activeBundlePath}/${relPath}`] = fileBytes;
+            }
+            inlinedNewFiles = true;
+          } else if (options.inspector?.hasSource) {
+            const collected =
+              await options.inspector.collectBundleFilesForInlining(
+                rawMeta.bundleCid,
+                {
+                  maxFiles: maxInlineFiles,
+                  maxTotalBytes: maxInlineBytes,
+                  ...(signal ? { signal } : {}),
+                },
+              );
+            if (collected.ok) {
+              for (const [relPath, fileBytes] of Object.entries(
+                collected.files,
+              )) {
+                files[`${rawMeta.activeBundlePath}/${relPath}`] = fileBytes;
+              }
+              inlinedNewFiles = true;
+            }
+          }
+        } else {
+          const bundleCidChanged =
+            rawMeta.bundleCid !== undefined &&
+            rawMeta.bundleCid !== prevMeta?.bundleCid;
+          const needsInline =
+            rawMeta.bundleCid !== undefined &&
+            options.inspector?.hasSource === true &&
+            (bundleCidChanged ||
+              (!rawMeta.activeBundlePath &&
+                (rawMeta.inlined || prevMeta === null)));
+
+          if (needsInline && rawMeta.bundleCid) {
+            const collected =
+              await options.inspector.collectBundleFilesForInlining(
+                rawMeta.bundleCid,
+                {
+                  maxFiles: maxInlineFiles,
+                  maxTotalBytes: maxInlineBytes,
+                  ...(signal ? { signal } : {}),
+                },
+              );
+            if (collected.ok) {
+              const existingSlots = scanExistingSlots(bundle.files, layerId, [
+                prevMeta?.activeBundlePath,
+                rawMeta.activeBundlePath,
+              ]);
+              const slot = nextVersionSlot(existingSlots, now());
+              const slotPath = `deliverables/${layerId}/bundles/${slot}`;
+              for (const [relPath, fileBytes] of Object.entries(
+                collected.files,
+              )) {
+                files[`${slotPath}/${relPath}`] = fileBytes;
+              }
+              nextMeta = {
+                ...rawMeta,
+                activeBundlePath: slotPath,
+                inlined: true,
+              };
+              inlinedNewFiles = true;
+            } else {
+              const { activeBundlePath: _drop, ...withoutActive } = rawMeta;
+              void _drop;
+              nextMeta = {
+                ...withoutActive,
+                inlined: false,
+              };
+            }
+          }
+        }
+
+        savedDeliverables[layerId] = nextMeta;
+        const encodedMeta = encodeBoundedYaml(
+          nextMeta,
+          `deliverable meta ${layerId}`,
+        );
+        if (
+          inlinedNewFiles ||
+          !existingMetaBytes ||
+          !bytesEqual(existingMetaBytes, encodedMeta)
+        ) {
+          files[metaPath] = encodedMeta;
+        }
+      }
+
+      const savedModel: TowerModel = {
+        project: model.project,
+        blueprint: model.blueprint,
+        deliverables: savedDeliverables,
+      };
+
+      const inspections: Record<string, DeliverableInspection> = {};
+      if (options.inspector?.hasSource) {
+        const inlineApps = await options.inspector.resolveInlineAppCids(
+          bundle.cid,
+          signal,
+        );
+        for (const layer of savedModel.blueprint.layers) {
+          const meta = savedModel.deliverables[layer.id];
+          if (!meta?.bundleCid) continue;
+          const inspected = await options.inspector.inspectLayer(layer, meta, {
+            ...(inlineApps[layer.id]
+              ? { inlineAppCid: inlineApps[layer.id] }
+              : {}),
+            ...(signal ? { signal } : {}),
+          });
+          if (inspected) {
+            inspections[layer.id] = inspected;
+          }
+        }
+      }
+
+      const targetPreviewPath =
+        bundle.manifest.preview ?? DEFAULT_TOWER_PREVIEW_PATH;
+      const previewPatch = createCardPreviewPatch({
+        previewPath: targetPreviewPath,
+        preview: {
+          title: model.project.title,
+          description: buildPreviewDescription(savedModel, inspections),
+          layout: "compact",
+        },
+      });
+      Object.assign(files, previewPatch);
+
+      return bundle.manifest.preview === undefined
+        ? { files, previewPath: targetPreviewPath }
+        : { files };
+    },
+  };
+}
+
+export const towerCodec: BundleCodec<TowerModel, OpenSavePatch> =
+  createTowerCodec();

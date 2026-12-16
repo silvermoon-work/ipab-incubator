@@ -1,6 +1,14 @@
 {
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "dependsOn": [
+        "^build",
+        "@ipab/open-note#build",
+        "@ipab/uml-editor#build",
+        "@ipab/weekly-draft-editor#build"
+      ]
+    },
     "test": { "dependsOn": ["build"] },
     "test-coverage": { "dependsOn": ["build"] }
   }

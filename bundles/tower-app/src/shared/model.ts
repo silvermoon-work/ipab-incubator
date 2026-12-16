@@ -1,13 +1,5 @@
 import { z } from "zod";
 
-export const deliverableTypeSchema = z.enum([
-  "markdown",
-  "slides",
-  "json",
-  "text",
-]);
-export type DeliverableType = z.infer<typeof deliverableTypeSchema>;
-
 export const consensusLevelSchema = z.enum([
   "supervisor",
   "director",
@@ -22,68 +14,58 @@ export const layerIdSchema = z
     "Layer id must use lowercase letters, digits, hyphens, or underscores.",
   );
 
-export const slideColumnSchema = z
-  .object({
-    heading: z.string().min(1).max(120),
-    points: z.array(z.string().min(1).max(400)).min(1).max(8),
-  })
-  .strict();
+export const VERSION_SLOT_RE = /^v(\d{4})-\d{8}-\d{6}z$/;
 
-export const slideMetricSchema = z
-  .object({
-    label: z.string().min(1).max(80),
-    value: z.string().min(1).max(60),
-    note: z.string().max(200).optional(),
-  })
-  .strict();
+export function nextVersionSlot(
+  existingSlots: readonly string[],
+  date: Date = new Date(),
+): string {
+  let maxSeq = 0;
+  for (const slot of existingSlots) {
+    const match = VERSION_SLOT_RE.exec(slot);
+    if (!match) continue;
+    const seq = Number.parseInt(match[1]!, 10);
+    if (Number.isFinite(seq) && seq > maxSeq) {
+      maxSeq = seq;
+    }
+  }
+  const nextSeq = String(maxSeq + 1).padStart(4, "0");
+  const yyyy = String(date.getUTCFullYear()).padStart(4, "0");
+  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(date.getUTCDate()).padStart(2, "0");
+  const hh = String(date.getUTCHours()).padStart(2, "0");
+  const mi = String(date.getUTCMinutes()).padStart(2, "0");
+  const ss = String(date.getUTCSeconds()).padStart(2, "0");
+  return `v${nextSeq}-${yyyy}${mm}${dd}-${hh}${mi}${ss}z`;
+}
 
-export const slideQuoteSchema = z
-  .object({
-    text: z.string().min(1).max(600),
-    attribution: z.string().max(160).optional(),
-  })
-  .strict();
+export function extractSlotFromActivePath(
+  activeBundlePath?: string,
+): string | undefined {
+  if (!activeBundlePath) return undefined;
+  const parts = activeBundlePath.split("/").filter(Boolean);
+  const last = parts.at(-1);
+  return last && VERSION_SLOT_RE.test(last) ? last : undefined;
+}
 
-export const slideSchema = z
+export const layerEmbedHintsSchema = z
   .object({
-    id: z.string().min(1).max(64),
-    layout: z.enum([
-      "cover",
-      "section",
-      "bullets",
-      "two-column",
-      "metrics",
-      "quote",
-    ]),
-    kicker: z.string().max(80).optional(),
-    title: z.string().min(1).max(200),
-    subtitle: z.string().max(320).optional(),
-    bullets: z.array(z.string().min(1).max(400)).max(10).optional(),
-    columns: z.array(slideColumnSchema).max(3).optional(),
-    metrics: z.array(slideMetricSchema).max(4).optional(),
-    quote: slideQuoteSchema.optional(),
-    notes: z.string().max(2000).optional(),
+    appCid: z.string().min(1).optional(),
+    viewUri: z.string().min(1).optional(),
+    defaultReadOnly: z.boolean().optional(),
   })
   .strict();
-export type SlideItem = z.infer<typeof slideSchema>;
-
-export const slidesDeckSchema = z
-  .object({
-    title: z.string().min(1).max(200),
-    subtitle: z.string().max(320).optional(),
-    theme: z.enum(["ivory", "slate", "midnight", "sand"]).optional(),
-    slides: z.array(slideSchema).min(1).max(60),
-  })
-  .strict();
-export type SlidesDeck = z.infer<typeof slidesDeckSchema>;
+export type LayerEmbedHints = z.infer<typeof layerEmbedHintsSchema>;
 
 export const blueprintLayerSchema = z
   .object({
     id: layerIdSchema,
     name: z.string().min(1).max(120),
-    deliverableType: deliverableTypeSchema,
+    expectedSchemaCid: z.string().min(1).nullable(),
+    typeLabel: z.string().min(1).max(120),
     prompt: z.string().min(1).max(12000),
     consensusLevel: consensusLevelSchema,
+    embed: layerEmbedHintsSchema.optional(),
   })
   .strict();
 export type BlueprintLayer = z.infer<typeof blueprintLayerSchema>;
@@ -91,7 +73,7 @@ export type BlueprintLayer = z.infer<typeof blueprintLayerSchema>;
 export const blueprintSchema = z
   .object({
     kind: z.literal("tower-blueprint"),
-    version: z.literal(1),
+    version: z.literal(2),
     title: z.string().min(1).max(200),
     description: z.string().max(2000).optional(),
     layers: z
@@ -107,69 +89,77 @@ export const blueprintSchema = z
   .strict();
 export type TowerBlueprint = z.infer<typeof blueprintSchema>;
 
-export const deliverableSchema = z
+export const consensusEventSchema = z
   .object({
-    kind: z.literal("tower-deliverable"),
-    version: z.literal(1),
-    layerId: layerIdSchema,
-    deliverableType: deliverableTypeSchema,
-    title: z.string().min(1).max(200),
-    content: z.string().max(500_000),
-    baseRefs: z.record(z.string(), z.string()),
-    updatedAt: z.string().min(1),
-    updatedBy: z.enum(["director", "supervisor", "worker"]),
-  })
-  .strict();
-export type LayerDeliverable = z.infer<typeof deliverableSchema>;
-
-export const consensusRecordSchema = z
-  .object({
+    at: z.string().min(1),
+    deliverableCid: z.string().min(1),
+    bundleSlot: z.string().min(1).optional(),
+    schemaCid: z.string().min(1),
     achievedLevel: consensusLevelSchema,
-    deliverableHash: z.string().min(1),
-    promptHash: z.string().min(1),
-    promptSnapshot: z.string(),
-    baseSnapshots: z.record(z.string(), z.string()),
-    confirmedAt: z.string().min(1),
     confirmedBy: z.enum([
       "supervisor",
       "director",
       "director_proxy_stakeholder",
     ]),
+    promptHash: z.string().min(1),
+    promptSnapshot: z.string(),
+    baseSnapshots: z.record(z.string(), z.string()),
     note: z.string().max(2000).optional(),
   })
   .strict();
-export type ConsensusRecord = z.infer<typeof consensusRecordSchema>;
+export type ConsensusEvent = z.infer<typeof consensusEventSchema>;
 
-export const feedbackItemSchema = z
+export const layerFeedbackItemSchema = z
   .object({
     id: z.string().min(1),
-    layerId: layerIdSchema,
     message: z.string().min(1).max(4000),
-    slideIndex: z.number().int().nonnegative().optional(),
+    anchor: z.string().min(1).max(200).optional(),
     createdAt: z.string().min(1),
     resolved: z.boolean(),
     resolvedAt: z.string().optional(),
   })
   .strict();
-export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
+export type LayerFeedbackItem = z.infer<typeof layerFeedbackItemSchema>;
 
-export const evaluationRecordSchema = z
+export const layerEvaluationRecordSchema = z
   .object({
     recommendation: z.enum(["reconfirm", "revise"]),
     summary: z.string().min(1).max(4000),
     evaluatedAt: z.string().min(1),
-    deliverableHash: z.string().min(1),
+    deliverableCid: z.string().min(1),
     promptHash: z.string().min(1),
   })
   .strict();
-export type EvaluationRecord = z.infer<typeof evaluationRecordSchema>;
+export type LayerEvaluationRecord = z.infer<typeof layerEvaluationRecordSchema>;
+
+export const layerDeliverableMetaSchema = z
+  .object({
+    kind: z.literal("tower-layer-meta"),
+    version: z.literal(2),
+    layerId: layerIdSchema,
+    activeBundlePath: z.string().min(1).optional(),
+    bundleCid: z.string().min(1).optional(),
+    inlined: z.boolean(),
+    targetUri: z.string().min(1).optional(),
+    swarm: z.string().min(1).optional(),
+    title: z.string().min(1).max(200).optional(),
+    baseRefs: z.record(z.string(), z.string()),
+    updatedAt: z.string().min(1).optional(),
+    updatedBy: z
+      .enum(["director", "supervisor", "worker", "embedded_app"])
+      .optional(),
+    consensusEvents: z.array(consensusEventSchema),
+    feedback: z.array(layerFeedbackItemSchema),
+    evaluation: layerEvaluationRecordSchema.optional(),
+  })
+  .strict();
+export type LayerDeliverableMeta = z.infer<typeof layerDeliverableMetaSchema>;
 
 export const focusStateSchema = z
   .object({
-    layerId: z.string().optional(),
+    layerId: z.string().min(1).max(64).optional(),
     pane: z.enum(["deliverable", "rule"]),
     focusMode: z.boolean(),
-    slideIndex: z.number().int().nonnegative().optional(),
   })
   .strict();
 export type FocusState = z.infer<typeof focusStateSchema>;
@@ -183,34 +173,74 @@ export const blueprintChangeSchema = z
   .strict();
 export type BlueprintChange = z.infer<typeof blueprintChangeSchema>;
 
-export const towerStateSchema = z
+export const towerProjectEntrySchema = z
   .object({
-    consensus: z.record(z.string(), consensusRecordSchema),
-    feedback: z.array(feedbackItemSchema),
-    evaluations: z.record(z.string(), evaluationRecordSchema),
+    kind: z.literal("tower-project"),
+    version: z.literal(2),
+    title: z.string().min(1).max(200),
+    description: z.string().max(2000).optional(),
+    blueprintPath: z.literal("blueprint/blueprint.yaml"),
     focus: focusStateSchema.optional(),
     lastBlueprintChange: blueprintChangeSchema.optional(),
   })
   .strict();
-export type TowerState = z.infer<typeof towerStateSchema>;
+export type TowerProjectEntry = z.infer<typeof towerProjectEntrySchema>;
 
-export const towerProjectEntrySchema = z
+export const deliverablePreviewThumbnailSchema = z
   .object({
-    kind: z.literal("tower-project"),
-    version: z.literal(1),
-    title: z.string().min(1).max(200),
-    description: z.string().max(2000).optional(),
-    blueprintPath: z.literal("blueprint/blueprint.json"),
-    state: towerStateSchema,
+    path: z.string().min(1),
+    mimeType: z.enum(["image/png", "image/jpeg", "image/webp", "image/avif"]),
+    bytes: z.number().int().nonnegative(),
+    alt: z.string(),
+    width: z.number().int().positive().nullable(),
+    height: z.number().int().positive().nullable(),
+    dataUrl: z.string().min(1).optional(),
   })
   .strict();
-export type TowerProjectEntry = z.infer<typeof towerProjectEntrySchema>;
+export type DeliverablePreviewThumbnail = z.infer<
+  typeof deliverablePreviewThumbnailSchema
+>;
+
+export const deliverablePreviewCardSchema = z
+  .object({
+    cid: z.string().min(1),
+    schemaCid: z.string().min(1),
+    contentType: z.string().min(1),
+    title: z.string(),
+    description: z.string(),
+    layout: z.enum(["compact", "large"]),
+    thumbnail: deliverablePreviewThumbnailSchema.nullable(),
+    source: z.enum(["preview-file", "manifest-fallback"]),
+    degradedReason: z.string().nullable(),
+  })
+  .strict();
+export type DeliverablePreviewCard = z.infer<
+  typeof deliverablePreviewCardSchema
+>;
+
+export const deliverableInspectionSchema = z
+  .object({
+    bundleCid: z.string().min(1),
+    reachable: z.boolean(),
+    actualSchemaCid: z.string().min(1).optional(),
+    contentType: z.string().min(1).optional(),
+    title: z.string().optional(),
+    description: z.string().optional(),
+    preview: deliverablePreviewCardSchema.optional(),
+    files: z.array(z.string()),
+    inlinedAppCid: z.string().min(1).optional(),
+    resolvedAppCid: z.string().min(1).optional(),
+    appSource: z.enum(["inline", "blueprint", "swarm_default"]),
+    error: z.string().optional(),
+  })
+  .strict();
+export type DeliverableInspection = z.infer<typeof deliverableInspectionSchema>;
 
 export const towerModelSchema = z
   .object({
     project: towerProjectEntrySchema,
     blueprint: blueprintSchema,
-    deliverables: z.record(z.string(), deliverableSchema),
+    deliverables: z.record(z.string(), layerDeliverableMetaSchema),
   })
   .strict();
 export type TowerModel = z.infer<typeof towerModelSchema>;
@@ -220,14 +250,6 @@ export const CONSENSUS_RANK: Readonly<Record<ConsensusLevel, number>> = {
   director: 2,
   stakeholder: 3,
 };
-
-export const DELIVERABLE_TYPE_LABEL: Readonly<Record<DeliverableType, string>> =
-  {
-    markdown: "Markdown",
-    slides: "Slides",
-    json: "JSON",
-    text: "Text",
-  };
 
 export const CONSENSUS_LEVEL_SHORT: Readonly<Record<ConsensusLevel, string>> = {
   supervisor: "Sup",
@@ -240,6 +262,35 @@ export const CONSENSUS_LEVEL_LABEL: Readonly<Record<ConsensusLevel, string>> = {
   director: "Director",
   stakeholder: "Stakeholder",
 };
+
+export function resolveLayerAppCid(
+  layer: Pick<BlueprintLayer, "embed">,
+  inlineAppCid?: string,
+): {
+  readonly appCid?: string;
+  readonly source: "inline" | "blueprint" | "swarm_default";
+} {
+  if (inlineAppCid) {
+    return { appCid: inlineAppCid, source: "inline" };
+  }
+  const configured = layer.embed?.appCid?.trim();
+  if (configured) {
+    return { appCid: configured, source: "blueprint" };
+  }
+  return { source: "swarm_default" };
+}
+
+export function createEmptyLayerMeta(layerId: string): LayerDeliverableMeta {
+  return {
+    kind: "tower-layer-meta",
+    version: 2,
+    layerId,
+    inlined: false,
+    baseRefs: {},
+    consensusEvents: [],
+    feedback: [],
+  };
+}
 
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -351,70 +402,24 @@ export function shortHash(hash: string): string {
   return clean.slice(0, 8);
 }
 
-export function hashLayerPrompt(
-  layer: Pick<BlueprintLayer, "deliverableType" | "prompt">,
-): string {
-  return hashCanonical({
-    deliverableType: layer.deliverableType,
-    prompt: layer.prompt.trim(),
-  });
+export function shortCid(cid: string): string {
+  if (cid.length <= 18) return cid;
+  return `${cid.slice(0, 10)}…${cid.slice(-6)}`;
 }
 
-export function hashDeliverableContent(
-  deliverable: Pick<LayerDeliverable, "deliverableType" | "title" | "content">,
+/**
+ * Only hashes expectedSchemaCid and trimmed prompt; changing name, typeLabel,
+ * or embed hints never invalidates existing consensus.
+ */
+export function hashLayerPrompt(
+  layer: Pick<BlueprintLayer, "expectedSchemaCid" | "prompt">,
 ): string {
   return hashCanonical({
-    deliverableType: deliverable.deliverableType,
-    title: deliverable.title,
-    content: deliverable.content,
+    expectedSchemaCid: layer.expectedSchemaCid,
+    prompt: layer.prompt.trim(),
   });
 }
 
 export function hashTowerModel(model: TowerModel): string {
   return hashCanonical(model);
-}
-
-export interface DeliverableValidationResult {
-  readonly valid: boolean;
-  readonly error?: string;
-  readonly parsedSlides?: SlidesDeck;
-}
-
-export function validateDeliverableContent(
-  deliverable: Pick<LayerDeliverable, "deliverableType" | "content">,
-  expectedType: DeliverableType,
-): DeliverableValidationResult {
-  if (deliverable.deliverableType !== expectedType) {
-    return {
-      valid: false,
-      error: `当前产物类型为 ${DELIVERABLE_TYPE_LABEL[deliverable.deliverableType]}，但蓝图要求 ${DELIVERABLE_TYPE_LABEL[expectedType]}。`,
-    };
-  }
-  if (!deliverable.content.trim()) {
-    return { valid: false, error: "交付物内容为空。" };
-  }
-  if (expectedType === "slides") {
-    try {
-      const parsed: unknown = JSON.parse(deliverable.content);
-      const deck = slidesDeckSchema.parse(parsed);
-      return { valid: true, parsedSlides: deck };
-    } catch (error) {
-      return {
-        valid: false,
-        error: `Slides JSON 格式不合规：${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
-  }
-  if (expectedType === "json") {
-    try {
-      JSON.parse(deliverable.content);
-      return { valid: true };
-    } catch (error) {
-      return {
-        valid: false,
-        error: `JSON 无法解析：${error instanceof Error ? error.message : String(error)}`,
-      };
-    }
-  }
-  return { valid: true };
 }

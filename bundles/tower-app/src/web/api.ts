@@ -1,4 +1,13 @@
 import type {
+  EmbedDetachRequest,
+  EmbedDetachResult,
+  EmbedEventsRequest,
+  EmbedEventsResponse,
+  EmbedRpcRequest,
+  EmbedRpcResponse,
+  EmbedSessionOpenRequest,
+} from "@ipab/mcp-apps-sdk/view";
+import type {
   CallToolResult,
   EditorViewRuntime,
   McpAppModelContextParams,
@@ -6,14 +15,15 @@ import type {
   OpenSessionMeta,
   OpenSessionViewState,
 } from "@ipab/open-sdk/editor/view";
+import type { EmbedOpenResult } from "../server/embed-bridge.js";
 import {
   hashTowerModel,
-  validateDeliverableContent,
   type BlueprintLayer,
   type ConsensusLevel,
-  type DeliverableType,
+  type DeliverableInspection,
+  type DeliverablePreviewCard,
   type FocusState,
-  type LayerDeliverable,
+  type LayerDeliverableMeta,
   type TowerBlueprint,
   type TowerModel,
   type TowerProjectEntry,
@@ -24,22 +34,36 @@ export interface TowerSnapshot {
   readonly hash: string;
   readonly project: TowerProjectEntry;
   readonly blueprint: TowerBlueprint;
-  readonly deliverables: Readonly<Record<string, LayerDeliverable>>;
+  readonly deliverables: Readonly<Record<string, LayerDeliverableMeta>>;
+  readonly inspections: Readonly<Record<string, DeliverableInspection>>;
   readonly reduced: ReducedTowerState;
+  readonly embedAvailable: boolean;
+  readonly appCid: string | null;
   readonly meta: OpenSessionMeta;
 }
 
-export interface TowerClient {
+export interface TowerEmbedTransportClient {
+  embedOpen(request: EmbedSessionOpenRequest): Promise<EmbedOpenResult>;
+  embedRpc(request: EmbedRpcRequest): Promise<EmbedRpcResponse>;
+  embedEvents(request: EmbedEventsRequest): Promise<EmbedEventsResponse>;
+  embedDetach(request: EmbedDetachRequest): Promise<EmbedDetachResult>;
+}
+
+export interface TowerClient extends TowerEmbedTransportClient {
   readonly initial: TowerSnapshot;
   subscribe(listener: (snapshot: TowerSnapshot) => void): () => void;
+  refreshSnapshot(): Promise<TowerSnapshot>;
+  readLayerPreview(bundleCid: string): Promise<DeliverablePreviewCard | null>;
   putDeliverable(input: {
     expectedModelHash: string;
     layerId: string;
-    deliverableType: DeliverableType;
-    title: string;
-    content: string;
-    updatedBy: "director" | "supervisor" | "worker";
+    bundleCid: string;
+    targetUri?: string;
+    swarm?: string;
+    title?: string;
+    updatedBy: "director" | "supervisor" | "worker" | "embedded_app";
   }): Promise<TowerSnapshot>;
+  refreshDeliverables(input?: { layerId?: string }): Promise<TowerSnapshot>;
   confirmConsensus(input: {
     expectedModelHash: string;
     layerId: string;
@@ -59,27 +83,48 @@ export interface TowerClient {
     expectedModelHash: string;
     layerId: string;
     message: string;
-    slideIndex?: number;
+    anchor?: string;
   }): Promise<TowerSnapshot>;
   resolveFeedback(input: {
     expectedModelHash: string;
+    layerId?: string;
     feedbackId: string;
   }): Promise<TowerSnapshot>;
   setFocus(input: { focus: FocusState }): Promise<TowerSnapshot>;
-  publishFocusContext(model: TowerModel, focus: FocusState): void;
+  publishFocusContext(snapshot: TowerSnapshot, focus: FocusState): void;
   save(): Promise<OpenSaveResult>;
   closeSession(): Promise<void>;
 }
 
+interface ServerSnapshotPayload {
+  readonly hash: string;
+  readonly project: TowerProjectEntry;
+  readonly blueprint: TowerBlueprint;
+  readonly deliverables: Readonly<Record<string, LayerDeliverableMeta>>;
+  readonly inspections: Readonly<Record<string, DeliverableInspection>>;
+  readonly reduced: ReducedTowerState;
+  readonly embedAvailable: boolean;
+  readonly appCid: string | null;
+}
+
 export function snapshotFromViewState(
   state: OpenSessionViewState<TowerModel>,
+  extras?: {
+    readonly inspections?: Readonly<Record<string, DeliverableInspection>>;
+    readonly embedAvailable?: boolean;
+    readonly appCid?: string | null;
+  },
 ): TowerSnapshot {
+  const inspections = extras?.inspections ?? {};
   return {
     hash: hashTowerModel(state.model),
     project: state.model.project,
     blueprint: state.model.blueprint,
     deliverables: state.model.deliverables,
-    reduced: reduceTowerState(state.model),
+    inspections,
+    reduced: reduceTowerState(state.model, inspections),
+    embedAvailable: extras?.embedAvailable ?? false,
+    appCid: extras?.appCid ?? null,
     meta: state.meta,
   };
 }
@@ -94,72 +139,88 @@ function assertToolOk(result: CallToolResult, fallback: string): void {
   throw new Error(text || fallback);
 }
 
+function extractServerSnapshot(
+  result: CallToolResult,
+  meta: OpenSessionMeta,
+): TowerSnapshot | null {
+  const sc = result.structuredContent as
+    Partial<ServerSnapshotPayload> | undefined;
+  if (
+    !sc ||
+    typeof sc.hash !== "string" ||
+    !sc.project ||
+    !sc.blueprint ||
+    !sc.deliverables ||
+    !sc.reduced
+  ) {
+    return null;
+  }
+  return {
+    hash: sc.hash,
+    project: sc.project,
+    blueprint: sc.blueprint,
+    deliverables: sc.deliverables,
+    inspections: sc.inspections ?? {},
+    reduced: sc.reduced,
+    embedAvailable: Boolean(sc.embedAvailable),
+    appCid: sc.appCid ?? null,
+    meta,
+  };
+}
+
 export function buildFocusModelContext(
-  model: TowerModel,
+  snapshot: TowerSnapshot,
   focus: FocusState,
 ): McpAppModelContextParams {
-  const reduced = reduceTowerState(model);
-  const layer = reduced.layers.find((item) => item.layerId === focus.layerId);
-  const deliverable = focus.layerId
-    ? model.deliverables[focus.layerId]
+  const layer = snapshot.reduced.layers.find(
+    (item) => item.layerId === focus.layerId,
+  );
+  const inspection = focus.layerId
+    ? snapshot.inspections[focus.layerId]
     : undefined;
-  let slidePosition = "";
-  let activeSlideId: string | undefined;
-  let activeSlideTitle: string | undefined;
-  if (
-    layer &&
-    focus.pane === "deliverable" &&
-    deliverable &&
-    deliverable.deliverableType === "slides" &&
-    focus.slideIndex !== undefined
-  ) {
-    const check = validateDeliverableContent(deliverable, "slides");
-    const parsedSlides = check.parsedSlides;
-    if (check.valid && parsedSlides) {
-      const slide = parsedSlides.slides[focus.slideIndex];
-      if (slide) {
-        activeSlideId = slide.id;
-        activeSlideTitle = slide.title;
-        slidePosition = `${focus.slideIndex + 1}/${parsedSlides.slides.length}`;
-      }
-    }
-  }
   const paneLabel = focus.pane === "rule" ? "规则面" : "交付物面";
   const summary = layer
-    ? `L${layer.index + 1}${slidePosition ? ` · ${slidePosition} 页` : ""} ${layer.layer.name}｜${layer.statusLabel} · ${paneLabel}${focus.focusMode ? " · 聚焦预览" : ""}`
+    ? `L${String(layer.index + 1)} ${layer.layer.name}｜${layer.statusLabel} · ${paneLabel}${focus.focusMode ? " · 聚焦预览" : ""}`
     : "共识之塔｜未选中有效层";
   const conversationHint = !layer
     ? "解释当前塔的下一步建议"
     : focus.pane === "rule"
-      ? "解释当前层规则；比较本层规则与已有交付物"
-      : activeSlideId
-        ? "解释当前页；按以下意见修改当前页备注：……"
-        : "解释当前层状态；对照规则审阅当前交付物";
+      ? "解释当前层精确 Schema 契约与规则；对比已有交付物"
+      : "解释当前层交付物状态；对照蓝图规则审阅或提出修改建议";
   const details = [
     summary,
-    `项目：${model.project.title}`,
-    ...(layer ? [`当前层 ID：${layer.layerId}`] : []),
-    ...(activeSlideId
-      ? [`当前页：${activeSlideTitle}（${activeSlideId}）`]
+    `项目：${snapshot.project.title}`,
+    ...(layer
+      ? [
+          `当前层 ID：${layer.layerId}`,
+          `期望 Schema CID：${layer.layer.expectedSchemaCid ?? "开放探索层（不限）"}`,
+          ...(inspection?.actualSchemaCid
+            ? [`实际 Schema CID：${inspection.actualSchemaCid}`]
+            : []),
+          ...(layer.currentDeliverableCid
+            ? [`当前 Bundle CID：${layer.currentDeliverableCid}`]
+            : []),
+        ]
       : []),
-    `下一步建议（非当前选择）：${reduced.nextAction.summary}`,
+    `下一步建议（非当前选择）：${snapshot.reduced.nextAction.summary}`,
     `对话示例：${conversationHint}`,
     "修改蓝图或确认共识仍需 Director 明确授权。",
   ].join("\n");
+
   return {
     content: [{ type: "text", text: details }],
     structuredContent: {
-      projectTitle: model.project.title,
+      projectTitle: snapshot.project.title,
       layerId: focus.layerId ?? null,
       layerIndex: layer?.index ?? null,
       layerName: layer?.layer.name ?? null,
       layerStatus: layer?.status ?? null,
+      expectedSchemaCid: layer?.layer.expectedSchemaCid ?? null,
+      actualSchemaCid: inspection?.actualSchemaCid ?? null,
+      bundleCid: layer?.currentDeliverableCid ?? null,
       pane: focus.pane,
       focusMode: focus.focusMode,
-      slideIndex: focus.slideIndex ?? null,
-      activeSlideId: activeSlideId ?? null,
-      activeSlideTitle: activeSlideTitle ?? null,
-      nextAction: reduced.nextAction,
+      nextAction: snapshot.reduced.nextAction,
     },
   };
 }
@@ -167,34 +228,103 @@ export function buildFocusModelContext(
 export function createRuntimeTowerClient(
   runtime: EditorViewRuntime<TowerModel>,
 ): TowerClient {
+  let cachedExtras: {
+    inspections: Readonly<Record<string, DeliverableInspection>>;
+    embedAvailable: boolean;
+    appCid: string | null;
+  } = {
+    inspections: {},
+    embedAvailable: false,
+    appCid: null,
+  };
+
+  const rememberExtras = (snap: TowerSnapshot): TowerSnapshot => {
+    cachedExtras = {
+      inspections: snap.inspections,
+      embedAvailable: snap.embedAvailable,
+      appCid: snap.appCid,
+    };
+    return snap;
+  };
+
+  const queryTower = async (): Promise<TowerSnapshot> => {
+    const result = await runtime.query("read_tower", {});
+    assertToolOk(result, "Query read_tower failed.");
+    const parsed = extractServerSnapshot(result, runtime.current.meta);
+    if (parsed) {
+      return rememberExtras(parsed);
+    }
+    return snapshotFromViewState(runtime.current, cachedExtras);
+  };
+
   const applyOp = async (
     name: string,
     args: Record<string, unknown>,
   ): Promise<TowerSnapshot> => {
     const result = await runtime.apply(name, args);
     assertToolOk(result, `Operator ${name} failed.`);
-    return snapshotFromViewState(runtime.current);
+    const parsed = extractServerSnapshot(result, runtime.current.meta);
+    if (parsed) {
+      return rememberExtras(parsed);
+    }
+    return snapshotFromViewState(runtime.current, cachedExtras);
+  };
+
+  const queryRaw = async <T>(
+    name: string,
+    args: Record<string, unknown>,
+  ): Promise<T> => {
+    const result = await runtime.query(name, args);
+    assertToolOk(result, `Query ${name} failed.`);
+    return result.structuredContent as T;
   };
 
   return {
     get initial() {
-      return snapshotFromViewState(runtime.current);
+      return snapshotFromViewState(runtime.current, cachedExtras);
     },
     subscribe(listener) {
       return runtime.subscribe((next) => {
-        listener(snapshotFromViewState(next));
+        listener(snapshotFromViewState(next, cachedExtras));
+        if (next.meta.status === "open") {
+          void queryTower()
+            .then((fresh) => {
+              listener(fresh);
+            })
+            .catch(() => {
+              // Ignore transient refresh failure; local view state is already shown.
+            });
+        }
       });
     },
+    refreshSnapshot: queryTower,
+    async readLayerPreview(bundleCid) {
+      const payload = await queryRaw<{
+        preview?: DeliverablePreviewCard | null;
+      }>("read_layer_preview", { bundleCid });
+      return payload.preview ?? null;
+    },
+    embedOpen: (request) =>
+      queryRaw<EmbedOpenResult>("embed_open", { ...request }),
+    embedRpc: (request) =>
+      queryRaw<EmbedRpcResponse>("embed_rpc", { ...request }),
+    embedEvents: (request) =>
+      queryRaw<EmbedEventsResponse>("embed_events", { ...request }),
+    embedDetach: (request) =>
+      queryRaw<EmbedDetachResult>("embed_detach", { ...request }),
     putDeliverable: (input) => applyOp("put_deliverable", input),
+    refreshDeliverables: (input) =>
+      applyOp("refresh_deliverables", input ?? {}),
     confirmConsensus: (input) => applyOp("confirm_consensus", input),
     updateBlueprint: (input) => applyOp("update_blueprint", input),
     addFeedback: (input) => applyOp("add_feedback", input),
     resolveFeedback: (input) => applyOp("resolve_feedback", input),
     setFocus: (input) => applyOp("set_focus", input),
-    publishFocusContext(model, focus) {
-      void runtime.scheduleModelContext(buildFocusModelContext(model, focus), {
-        debounceMs: 120,
-      });
+    publishFocusContext(snapshot, focus) {
+      void runtime.scheduleModelContext(
+        buildFocusModelContext(snapshot, focus),
+        { debounceMs: 120 },
+      );
     },
     save: () => runtime.save(),
     closeSession: async () => {

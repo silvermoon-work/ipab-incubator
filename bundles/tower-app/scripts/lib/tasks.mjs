@@ -1,18 +1,19 @@
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as buildNode } from "esbuild";
 import { build as buildWeb } from "vite";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
+const bundlesDir = resolve(root, "..");
 const require = createRequire(import.meta.url);
 
 export function run(entry, args) {
@@ -60,42 +61,8 @@ export async function prebuild() {
   });
 }
 
-function writeSampleDir(dir, sample) {
-  mkdirSync(join(dir, "blueprint"), { recursive: true });
-  writeFileSync(
-    join(dir, ".bundle.yaml"),
-    [
-      `title: ${JSON.stringify(sample.project.title)}`,
-      `description: ${JSON.stringify(sample.project.description ?? sample.project.title)}`,
-      "entry: tower.json",
-      "type: .bundle-type.yaml",
-      "",
-    ].join("\n"),
-    "utf8",
-  );
-  copyFileSync(
-    join(root, "schemas", "tower-project.json"),
-    join(dir, ".bundle-type.yaml"),
-  );
-  writeFileSync(
-    join(dir, "tower.json"),
-    `${JSON.stringify(sample.project, null, 2)}\n`,
-    "utf8",
-  );
-  writeFileSync(
-    join(dir, "blueprint", "blueprint.json"),
-    `${JSON.stringify(sample.blueprint, null, 2)}\n`,
-    "utf8",
-  );
-  for (const [layerId, deliverable] of Object.entries(sample.deliverables)) {
-    const layerDir = join(dir, "deliverables", layerId);
-    mkdirSync(layerDir, { recursive: true });
-    writeFileSync(
-      join(layerDir, "deliverable.json"),
-      `${JSON.stringify(deliverable, null, 2)}\n`,
-      "utf8",
-    );
-  }
+function readJson(filePath) {
+  return JSON.parse(readFileSync(filePath, "utf8"));
 }
 
 export async function buildApp() {
@@ -115,15 +82,8 @@ export async function buildApp() {
     const { prepareApp } = await import("@ipab/cli/devtools");
     await prepareApp(root, { replace: true });
 
-    const { createSlidesTowerDemo, createSlidesTowerReevalDemo } = await import(
-      pathToFileURL(samplesPath).href
-    );
-    const demoDir = join(work, "slides-tower-demo");
-    const reevalDir = join(work, "slides-tower-reeval");
-    writeSampleDir(demoDir, createSlidesTowerDemo());
-    writeSampleDir(reevalDir, createSlidesTowerReevalDemo());
-
     const samplesDir = join(root, "dist", "samples");
+    rmSync(samplesDir, { recursive: true, force: true });
     mkdirSync(samplesDir, { recursive: true });
 
     const cli = join(
@@ -131,38 +91,79 @@ export async function buildApp() {
       "dist",
       "main.js",
     );
-    for (const [command, input, output] of [
+    const assemble = spawnSync(
+      process.execPath,
       [
-        ["bundle", "assemble"],
+        cli,
+        "--state-dir",
+        join(work, "state"),
+        "bundle",
+        "assemble",
         join(root, "dist", "prepared-app"),
+        "--output",
         join(root, "dist", "app.car"),
+        "--no-import",
+        "--replace",
       ],
-      [["bundle", "build"], demoDir, join(samplesDir, "slides-tower-demo.car")],
-      [
-        ["bundle", "build"],
-        reevalDir,
-        join(samplesDir, "slides-tower-reeval.car"),
-      ],
-    ]) {
-      const result = spawnSync(
-        process.execPath,
-        [
-          cli,
-          "--state-dir",
-          join(work, "state"),
-          ...command,
-          input,
-          "--output",
-          output,
-          "--no-import",
-          "--replace",
-        ],
-        { stdio: "inherit", shell: false },
-      );
-      if (result.error) throw result.error;
-      if (result.status !== 0)
-        throw new Error(`Bundle build failed (${result.status})`);
+      { stdio: "inherit", shell: false },
+    );
+    if (assemble.error) throw assemble.error;
+    if (assemble.status !== 0) {
+      throw new Error(`App CAR assemble failed (${assemble.status})`);
     }
+
+    const { buildHeteroSampleSuite } = await import(
+      pathToFileURL(samplesPath).href
+    );
+    const suite = await buildHeteroSampleSuite({
+      towerSchema: readJson(join(root, "schemas", "tower-project.json")),
+      noteSchema: readJson(
+        join(bundlesDir, "open-note", "schemas", "note.json"),
+      ),
+      umlSchema: readJson(
+        join(bundlesDir, "uml-editor", "schemas", "uml-studio.json"),
+      ),
+      weeklySchema: readJson(
+        join(bundlesDir, "weekly-draft-editor", "schemas", "contribution.json"),
+      ),
+      umlSampleCarBytes: readFileSync(
+        join(bundlesDir, "uml-editor", "dist", "samples", "order-checkout.car"),
+      ),
+      openNoteAppCarBytes: readFileSync(
+        join(bundlesDir, "open-note", "dist", "app.car"),
+      ),
+      umlEditorAppCarBytes: readFileSync(
+        join(bundlesDir, "uml-editor", "dist", "app.car"),
+      ),
+      weeklyDraftAppCarBytes: readFileSync(
+        join(bundlesDir, "weekly-draft-editor", "dist", "app.car"),
+      ),
+    });
+
+    writeFileSync(
+      join(samplesDir, "l1-brief-note.car"),
+      suite.l1BriefNote.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "l1-brief-note-v2.car"),
+      suite.l1BriefNoteV2.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "l2-architecture-uml.car"),
+      suite.l2ArchitectureUml.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "l3-delivery-draft.car"),
+      suite.l3DeliveryDraft.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "tower-hetero-demo.car"),
+      suite.towerHeteroDemo.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "tower-hetero-reeval.car"),
+      suite.towerHeteroReeval.carBytes,
+    );
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

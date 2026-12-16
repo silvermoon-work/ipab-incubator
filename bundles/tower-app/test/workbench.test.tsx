@@ -1,121 +1,519 @@
 // @vitest-environment jsdom
 import type {
+  CreateEmbeddedSessionHostBridgeOptions,
+  EmbedDegradedReason,
+  EmbedDetachRequest,
+  EmbedErrorCode,
+  EmbedEventsRequest,
+  EmbeddedSessionHostBridge,
+  EmbedMcpAppSessionHandle,
+  EmbedRpcRequest,
+  EmbedRpcResponse,
+  EmbedSessionOpenRequest,
+} from "@ipab/mcp-apps-sdk/view";
+import type {
   EditorViewRuntime,
-  OpenSaveResult,
   OpenSessionMeta,
   OpenSessionViewState,
 } from "@ipab/open-sdk/editor/view";
-import { act, createElement } from "react";
+import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EmbedOpenResult } from "../src/server/embed-bridge.js";
 import {
-  hashDeliverableContent,
+  createEmptyLayerMeta,
   hashLayerPrompt,
   hashTowerModel,
+  type BlueprintLayer,
+  type ConsensusLevel,
+  type DeliverableInspection,
+  type DeliverablePreviewCard,
   type FocusState,
   type TowerModel,
 } from "../src/shared/model.js";
+import { reduceTowerState } from "../src/shared/reducer.js";
 import {
-  currentLowerBaseSnapshots,
-  reduceTowerState,
-} from "../src/shared/reducer.js";
-import { createSlidesTowerReevalDemo } from "../src/shared/samples.js";
+  createHeteroTowerDemoModel,
+  createHeteroTowerReevalModel,
+  SLOT_V1,
+} from "../src/shared/samples.js";
 import {
   buildFocusModelContext,
   createRuntimeTowerClient,
   type TowerClient,
   type TowerSnapshot,
 } from "../src/web/api.js";
+import {
+  describeDegradedReason,
+  describeEmbedError,
+  EmbeddedDeliverableFrame,
+  type HostBridgeFactory,
+} from "../src/web/EmbeddedDeliverableFrame.js";
 import { mountTowerWorkbench, startTowerWorkbench } from "../src/web/main.js";
 import { Workbench } from "../src/web/Workbench.js";
 
 (
-  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
-function createMockClient(initial: TowerModel) {
-  const model: TowerModel = structuredClone(initial);
-  const focusCalls: FocusState[] = [];
-  const publishedContexts: FocusState[] = [];
-  const listeners = new Set<(snapshot: TowerSnapshot) => void>();
-  let meta: OpenSessionMeta = {
-    revision: 0,
-    confirmedCid: "bafy-initial-cid",
-    dirty: false,
-    readOnly: false,
-    status: "open",
-    target: null,
-    pendingDraft: null,
+const SCHEMA_NOTE = "bafyreib-note-schema-01";
+const SCHEMA_UML = "bafyreib-uml-schema-02";
+const SCHEMA_WEEKLY = "bafyreib-weekly-schema-03";
+const PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+const DEFAULT_META: OpenSessionMeta = {
+  revision: 1,
+  confirmedCid: "bafy-tower-v2-init",
+  dirty: false,
+  readOnly: false,
+  status: "open",
+  target: null,
+  pendingDraft: null,
+};
+
+function makeMcpHandle(
+  embedId: string,
+  childSessionId: string,
+  frameUrl: string,
+  embedShellUrl: string,
+  readOnly = false,
+): EmbedMcpAppSessionHandle {
+  return {
+    embedId,
+    childSessionId,
+    attachMode: "ephemeral_spawn",
+    status: "active",
+    readOnly,
+    uiKind: "mcp-app",
+    viewUri: "ui://child/view",
+    frameUrl,
+    embedShellUrl,
+    webUrl: `http://127.0.0.1:4123/s/${childSessionId}`,
+    prefersBorder: true,
+  };
+}
+
+function setInputValue(
+  el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+  value: string,
+) {
+  const proto =
+    el instanceof HTMLTextAreaElement
+      ? HTMLTextAreaElement.prototype
+      : el instanceof HTMLSelectElement
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
+  descriptor?.set?.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+function makeMockBridgeFactory() {
+  const calls: Array<{
+    readonly options: CreateEmbeddedSessionHostBridgeOptions;
+    readonly updateControlParams: ReturnType<typeof vi.fn>;
+    readonly dispose: ReturnType<typeof vi.fn>;
+  }> = [];
+
+  const factory: HostBridgeFactory = (options) => {
+    if (options.iframe && options.handle.uiKind === "mcp-app") {
+      options.iframe.src = options.handle.frameUrl;
+    }
+    const updateControlParams = vi.fn();
+    const dispose = vi.fn();
+    calls.push({ options, updateControlParams, dispose });
+    return {
+      state: { phase: "opening", generation: options.generation ?? 1 },
+      controlParams: {
+        displayMode: "inline",
+        theme: "system",
+        readOnly: options.handle.readOnly,
+        sizing: {
+          mode: "auto-height",
+          width: { kind: "fill" },
+          minHeight: 460,
+          maxHeight: 1600,
+          initialHeight: 560,
+        },
+      },
+      hostContext: {
+        theme: "light",
+        displayMode: "inline",
+        containerDimensions: { width: 800, maxHeight: 1600 },
+        ipab: { embedded: true, readOnly: options.handle.readOnly },
+      },
+      updateControlParams,
+      dispose,
+    } satisfies EmbeddedSessionHostBridge;
   };
 
-  const toSnapshot = (): TowerSnapshot => ({
+  return { factory, calls };
+}
+
+function makeMockClient(options?: {
+  readonly model?: TowerModel;
+  readonly inspections?: Record<string, DeliverableInspection>;
+  readonly previewCards?: Record<string, DeliverablePreviewCard | null>;
+  readonly embedAvailable?: boolean;
+  readonly appCid?: string | null;
+  readonly embedOpenImpl?: (
+    req: EmbedSessionOpenRequest,
+  ) => Promise<EmbedOpenResult>;
+}) {
+  let model =
+    options?.model ??
+    createHeteroTowerReevalModel({
+      noteSchemaCid: SCHEMA_NOTE,
+      umlSchemaCid: SCHEMA_UML,
+      weeklySchemaCid: SCHEMA_WEEKLY,
+      l1BundleCid: "bafy-l1-v1",
+      l1V2BundleCid: "bafy-l1-v2",
+      l2BundleCid: "bafy-l2-uml",
+      l3BundleCid: "bafy-l3-weekly",
+    });
+
+  const inspections: Record<string, DeliverableInspection> =
+    options?.inspections ?? {
+      "l1-brief": {
+        bundleCid: model.deliverables["l1-brief"]?.bundleCid ?? "bafy-l1-v2",
+        reachable: true,
+        actualSchemaCid: SCHEMA_NOTE,
+        contentType: "application/json",
+        title: "L1 Brief Note",
+        description: "Note summary",
+        files: [".bundle.yaml", "note.json"],
+        inlinedAppCid: "bafy-app-note",
+        resolvedAppCid: "bafy-app-note",
+        appSource: "inline",
+      },
+      "l2-architecture": {
+        bundleCid: "bafy-l2-uml",
+        reachable: true,
+        actualSchemaCid: SCHEMA_UML,
+        contentType: "application/json",
+        title: "L2 Architecture UML",
+        description: "Multi-diagram UML",
+        preview: {
+          cid: "bafy-l2-uml",
+          schemaCid: SCHEMA_UML,
+          contentType: "application/json",
+          title: "Order Checkout UML",
+          description: "2 UML diagrams (state, sequence)",
+          layout: "large",
+          thumbnail: {
+            path: "preview/thumbnail.png",
+            mimeType: "image/png",
+            bytes: 120,
+            alt: "UML preview",
+            width: 640,
+            height: 360,
+          },
+          source: "preview-file",
+          degradedReason: null,
+        },
+        files: [
+          ".bundle.yaml",
+          ".bundle-preview.yaml",
+          "preview/thumbnail.png",
+        ],
+        inlinedAppCid: "bafy-app-uml",
+        resolvedAppCid: "bafy-app-uml",
+        appSource: "inline",
+      },
+      "l3-delivery": {
+        bundleCid: "bafy-l3-weekly",
+        reachable: true,
+        actualSchemaCid: SCHEMA_WEEKLY,
+        contentType: "application/json",
+        title: "L3 Weekly Draft",
+        description: "Release notes draft",
+        files: [".bundle.yaml", "contribution.json"],
+        inlinedAppCid: "bafy-app-weekly",
+        resolvedAppCid: "bafy-app-weekly",
+        appSource: "inline",
+      },
+    };
+
+  const previewCards: Record<string, DeliverablePreviewCard | null> =
+    options?.previewCards ?? {
+      "bafy-l2-uml": {
+        cid: "bafy-l2-uml",
+        schemaCid: SCHEMA_UML,
+        contentType: "application/json",
+        title: "Order Checkout UML",
+        description: "2 UML diagrams (state, sequence)",
+        layout: "large",
+        thumbnail: {
+          path: "preview/thumbnail.png",
+          mimeType: "image/png",
+          bytes: 120,
+          alt: "UML preview",
+          width: 640,
+          height: 360,
+          dataUrl: PNG_DATA_URL,
+        },
+        source: "preview-file",
+        degradedReason: null,
+      },
+    };
+
+  let meta: OpenSessionMeta = { ...DEFAULT_META };
+  const embedAvailable = options?.embedAvailable ?? true;
+  const appCid = options?.appCid ?? "bafybei-tower-app-test";
+  const listeners = new Set<(snap: TowerSnapshot) => void>();
+
+  const buildSnap = (): TowerSnapshot => ({
     hash: hashTowerModel(model),
-    project: structuredClone(model.project),
-    blueprint: structuredClone(model.blueprint),
-    deliverables: structuredClone(model.deliverables),
-    reduced: reduceTowerState(model),
-    meta: { ...meta },
+    project: model.project,
+    blueprint: model.blueprint,
+    deliverables: model.deliverables,
+    inspections,
+    reduced: reduceTowerState(model, inspections),
+    embedAvailable,
+    appCid,
+    meta,
   });
 
-  const bump = () => {
-    meta = { ...meta, revision: meta.revision + 1, dirty: true };
-    const snap = toSnapshot();
-    for (const listener of listeners) listener(snap);
-    return snap;
-  };
+  const embedOpen = vi.fn(
+    options?.embedOpenImpl ??
+      ((req: EmbedSessionOpenRequest): Promise<EmbedOpenResult> => {
+        if (!embedAvailable) {
+          return Promise.resolve({
+            available: false,
+            reason: "capability_not_granted",
+            appCid,
+            message: `请配置 IPAB_SESSION_EMBED_ALLOWLIST=${appCid}`,
+          });
+        }
+        const target = req.kind === "target" ? req.target : req.sessionId;
+        return Promise.resolve({
+          available: true,
+          ok: true,
+          handle: makeMcpHandle(
+            `embed-${target}`,
+            `child-${target}`,
+            `http://127.0.0.1:4123/ui/r/${target}/?viewGrant=tok-${target}`,
+            `http://127.0.0.1:4123/embed/embed-${target}`,
+            Boolean(req.readOnly),
+          ),
+        });
+      }),
+  );
 
-  const confirmConsensusMock = vi.fn<TowerClient["confirmConsensus"]>(
-    (input) => {
-      const idx = model.blueprint.layers.findIndex(
+  const embedRpc = vi.fn((req: EmbedRpcRequest): Promise<EmbedRpcResponse> =>
+    Promise.resolve({
+      embedId: req.embedId,
+      payload: {
+        jsonrpc: "2.0",
+        id: 1,
+        result: { ok: true },
+      },
+    }),
+  );
+
+  const embedEvents = vi.fn((req: EmbedEventsRequest) =>
+    Promise.resolve({
+      embedId: req.embedId,
+      seq: 1,
+      snapshot: {
+        sessionId: "child",
+        mode: "open" as const,
+        status: "active" as const,
+        target: null,
+        bundleCid: null,
+        appCid: null,
+        readOnly: false,
+        confirmedCid: null,
+        dirty: false,
+        pendingDraft: null,
+        webUrl: null,
+        viewUri: null,
+        preferredViewUri: null,
+        views: [],
+        updatedAt: "2026-12-15T06:00:00.000Z",
+      },
+      events: [],
+    }),
+  );
+
+  const embedDetach = vi.fn((req: EmbedDetachRequest) =>
+    Promise.resolve({
+      embedId: req.embedId,
+      childSessionId: "child",
+      outcome: { kind: "detached" as const },
+    }),
+  );
+
+  const putDeliverable = vi.fn(
+    (input: {
+      expectedModelHash: string;
+      layerId: string;
+      bundleCid: string;
+      targetUri?: string;
+      swarm?: string;
+      title?: string;
+      updatedBy: "director" | "supervisor" | "worker" | "embedded_app";
+    }) => {
+      const next = structuredClone(model);
+      const prev =
+        next.deliverables[input.layerId] ?? createEmptyLayerMeta(input.layerId);
+      next.deliverables[input.layerId] = {
+        ...prev,
+        bundleCid: input.bundleCid,
+        inlined: false,
+        ...(input.title ? { title: input.title } : {}),
+        updatedBy: input.updatedBy,
+        updatedAt: "2026-12-15T07:00:00.000Z",
+      };
+      const layer = next.blueprint.layers.find((l) => l.id === input.layerId);
+      inspections[input.layerId] = {
+        ...(inspections[input.layerId] ?? {
+          reachable: true,
+          files: [".bundle.yaml"],
+          appSource: "inline" as const,
+        }),
+        bundleCid: input.bundleCid,
+        actualSchemaCid: layer?.expectedSchemaCid ?? SCHEMA_NOTE,
+      };
+      model = next;
+      return Promise.resolve(buildSnap());
+    },
+  );
+
+  const confirmConsensus = vi.fn(
+    (input: {
+      expectedModelHash: string;
+      layerId: string;
+      level?: ConsensusLevel;
+      note?: string;
+      resolveOpenFeedback?: boolean;
+    }) => {
+      const next = structuredClone(model);
+      const idx = next.blueprint.layers.findIndex(
         (l) => l.id === input.layerId,
       );
-      const layer = model.blueprint.layers[idx]!;
-      const deliv = model.deliverables[layer.id]!;
-      const baseSnapshots = currentLowerBaseSnapshots(model, idx);
-      deliv.baseRefs = baseSnapshots;
-      model.project.state.consensus[layer.id] = {
+      const layer = next.blueprint.layers[idx]!;
+      const metaEntry =
+        next.deliverables[layer.id] ?? createEmptyLayerMeta(layer.id);
+      const baseSnapshots: Record<string, string> = {};
+      for (let i = 0; i < idx; i++) {
+        const lower = next.blueprint.layers[i]!;
+        const lowerCid =
+          inspections[lower.id]?.bundleCid ??
+          next.deliverables[lower.id]?.bundleCid;
+        if (lowerCid) baseSnapshots[lower.id] = lowerCid;
+      }
+      metaEntry.consensusEvents.push({
+        at: "2026-12-15T07:10:00.000Z",
+        deliverableCid: metaEntry.bundleCid ?? "bafy-unknown",
+        schemaCid: layer.expectedSchemaCid ?? SCHEMA_NOTE,
         achievedLevel: input.level ?? layer.consensusLevel,
-        deliverableHash: hashDeliverableContent(deliv),
+        confirmedBy:
+          (input.level ?? layer.consensusLevel) === "stakeholder"
+            ? "director_proxy_stakeholder"
+            : "director",
         promptHash: hashLayerPrompt(layer),
         promptSnapshot: layer.prompt,
         baseSnapshots,
-        confirmedAt: "2026-12-14T12:00:00.000Z",
-        confirmedBy: "director",
-      };
-      delete model.project.state.evaluations[layer.id];
-      return Promise.resolve(bump());
+      });
+      if (input.resolveOpenFeedback) {
+        for (const fb of metaEntry.feedback) fb.resolved = true;
+      }
+      delete metaEntry.evaluation;
+      next.deliverables[layer.id] = metaEntry;
+      model = next;
+      return Promise.resolve(buildSnap());
     },
   );
-  const setFocusMock = vi.fn<TowerClient["setFocus"]>((input) => {
-    focusCalls.push(input.focus);
-    model.project.state.focus = input.focus;
-    return Promise.resolve(toSnapshot());
+
+  const updateBlueprint = vi.fn(
+    (input: {
+      expectedModelHash: string;
+      title?: string;
+      description?: string;
+      layers: BlueprintLayer[];
+      actor?: "director" | "supervisor_authorized";
+      changeSummary: string;
+    }) => {
+      const next = structuredClone(model);
+      next.blueprint.layers = input.layers;
+      next.project.lastBlueprintChange = {
+        actor: input.actor ?? "director",
+        summary: input.changeSummary,
+        at: "2026-12-15T07:15:00.000Z",
+      };
+      model = next;
+      return Promise.resolve(buildSnap());
+    },
+  );
+
+  const addFeedback = vi.fn(
+    (input: {
+      expectedModelHash: string;
+      layerId: string;
+      message: string;
+      anchor?: string;
+    }) => {
+      const next = structuredClone(model);
+      const metaEntry =
+        next.deliverables[input.layerId] ?? createEmptyLayerMeta(input.layerId);
+      metaEntry.feedback.push({
+        id: `fb-${String(metaEntry.feedback.length + 1)}`,
+        message: input.message,
+        ...(input.anchor ? { anchor: input.anchor } : {}),
+        createdAt: "2026-12-15T07:20:00.000Z",
+        resolved: false,
+      });
+      next.deliverables[input.layerId] = metaEntry;
+      model = next;
+      return Promise.resolve(buildSnap());
+    },
+  );
+
+  const resolveFeedback = vi.fn(
+    (input: {
+      expectedModelHash: string;
+      layerId?: string;
+      feedbackId: string;
+    }) => {
+      const next = structuredClone(model);
+      for (const m of Object.values(next.deliverables)) {
+        const target = m.feedback.find((f) => f.id === input.feedbackId);
+        if (target) target.resolved = true;
+      }
+      model = next;
+      return Promise.resolve(buildSnap());
+    },
+  );
+
+  const setFocus = vi.fn((input: { focus: FocusState }) => {
+    const next = structuredClone(model);
+    next.project.focus = input.focus;
+    model = next;
+    return Promise.resolve(buildSnap());
   });
-  const saveMock = vi.fn<TowerClient["save"]>(() => {
-    meta = {
-      ...meta,
-      dirty: false,
-      confirmedCid: "bafy-saved-1",
-    };
-    const snap = toSnapshot();
-    for (const listener of listeners) listener(snap);
+
+  const save = vi.fn(() => {
+    meta = { ...meta, confirmedCid: "bafy-tower-saved-new", revision: 2 };
     return Promise.resolve({
-      status: "saved",
-      bundleCid: "bafy-saved-1",
-      revision: meta.revision,
+      status: "saved" as const,
+      bundleCid: "bafy-tower-saved-new",
+      revision: 2,
       uri: null,
     });
   });
-  const closeSessionMock = vi.fn<TowerClient["closeSession"]>(() => {
+
+  const closeSession = vi.fn(() => {
     meta = { ...meta, status: "closed" };
-    const snap = toSnapshot();
-    for (const listener of listeners) listener(snap);
+    for (const l of listeners) l(buildSnap());
     return Promise.resolve();
   });
 
   const client: TowerClient = {
     get initial() {
-      return toSnapshot();
+      return buildSnap();
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -123,883 +521,925 @@ function createMockClient(initial: TowerModel) {
         listeners.delete(listener);
       };
     },
-    putDeliverable: vi.fn<TowerClient["putDeliverable"]>((input) => {
-      const idx = model.blueprint.layers.findIndex(
-        (l) => l.id === input.layerId,
-      );
-      model.deliverables[input.layerId] = {
-        kind: "tower-deliverable",
-        version: 1,
-        layerId: input.layerId,
-        deliverableType: input.deliverableType,
-        title: input.title,
-        content: input.content,
-        baseRefs: currentLowerBaseSnapshots(model, idx),
-        updatedAt: "2026-12-14T12:00:00.000Z",
-        updatedBy: input.updatedBy,
-      };
-      return Promise.resolve(bump());
-    }),
-    confirmConsensus: confirmConsensusMock,
-    updateBlueprint: vi.fn<TowerClient["updateBlueprint"]>((input) => {
-      model.blueprint.layers = input.layers;
-      model.project.state.lastBlueprintChange = {
-        actor: input.actor ?? "director",
-        summary: input.changeSummary,
-        at: "2026-12-14T12:00:00.000Z",
-      };
-      return Promise.resolve(bump());
-    }),
-    addFeedback: vi.fn<TowerClient["addFeedback"]>((input) => {
-      model.project.state.feedback.push({
-        id: `fb-${model.project.state.feedback.length + 1}`,
-        layerId: input.layerId,
-        message: input.message,
-        ...(input.slideIndex !== undefined
-          ? { slideIndex: input.slideIndex }
-          : {}),
-        createdAt: "2026-12-14T12:00:00.000Z",
-        resolved: false,
-      });
-      return Promise.resolve(bump());
-    }),
-    resolveFeedback: vi.fn<TowerClient["resolveFeedback"]>((input) => {
-      const item = model.project.state.feedback.find(
-        (fb) => fb.id === input.feedbackId,
-      );
-      if (item) item.resolved = true;
-      return Promise.resolve(bump());
-    }),
-    setFocus: setFocusMock,
-    publishFocusContext: vi.fn<TowerClient["publishFocusContext"]>(
-      (_model, focus) => {
-        publishedContexts.push(focus);
-      },
+    refreshSnapshot: vi.fn(() => Promise.resolve(buildSnap())),
+    readLayerPreview: vi.fn((cid: string) =>
+      Promise.resolve(previewCards[cid] ?? null),
     ),
-    save: saveMock,
-    closeSession: closeSessionMock,
+    embedOpen,
+    embedRpc,
+    embedEvents,
+    embedDetach,
+    putDeliverable,
+    refreshDeliverables: vi.fn(() => Promise.resolve(buildSnap())),
+    confirmConsensus,
+    updateBlueprint,
+    addFeedback,
+    resolveFeedback,
+    setFocus,
+    publishFocusContext: vi.fn(),
+    save,
+    closeSession,
   };
 
   return {
     client,
-    focusCalls,
-    publishedContexts,
-    mocks: {
-      confirmConsensus: confirmConsensusMock,
-      setFocus: setFocusMock,
-      save: saveMock,
-      closeSession: closeSessionMock,
-    },
+    embedOpen,
+    embedRpc,
+    embedEvents,
+    embedDetach,
+    putDeliverable,
+    confirmConsensus,
+    updateBlueprint,
+    addFeedback,
+    resolveFeedback,
+    save,
+    closeSession,
   };
 }
 
-describe("Tower focus model context", { tags: ["unit"] }, () => {
-  it("puts the selected layer first and distinguishes it from the next action", () => {
-    const model = createSlidesTowerReevalDemo();
-    const context = buildFocusModelContext(model, {
-      layerId: "idea-brief",
-      pane: "deliverable",
-      focusMode: false,
-      slideIndex: 0,
-    });
+let container: HTMLDivElement;
+let root: Root | null = null;
 
-    expect(context.content?.[0]?.text).toMatch(
-      /^L1 想法与受众定位｜已共识 · 交付物面\n/,
-    );
-    expect(context.content?.[0]?.text).toContain(
-      "下一步建议（非当前选择）：L2 逐页叙事大纲",
-    );
-    expect(context.content?.[0]?.text).toContain("对照规则审阅当前交付物");
-    expect(context.structuredContent).toMatchObject({
-      projectTitle: model.project.title,
-      layerId: "idea-brief",
-      layerIndex: 0,
-      layerName: "想法与受众定位",
-      layerStatus: "consensus",
-      pane: "deliverable",
-      focusMode: false,
-      slideIndex: 0,
-      activeSlideId: null,
-      activeSlideTitle: null,
-      nextAction: { layerId: "story-outline" },
-    });
-  });
-
-  it("front-loads the visible slide position and includes its precise locator", () => {
-    const context = buildFocusModelContext(createSlidesTowerReevalDemo(), {
-      layerId: "deck-slides",
-      pane: "deliverable",
-      focusMode: true,
-      slideIndex: 4,
-    });
-
-    expect(context.content?.[0]?.text).toMatch(
-      /^L3 · 5\/6 页 演示文稿 Slides｜待重估 · 交付物面 · 聚焦预览\n/,
-    );
-    expect(context.content?.[0]?.text).toContain("s5-workbench");
-    expect(context.content?.[0]?.text).toContain("解释当前页");
-    expect(context.content?.[0]?.text).toContain(
-      "修改蓝图或确认共识仍需 Director 明确授权",
-    );
-    expect(context.structuredContent).toMatchObject({
-      slideIndex: 4,
-      activeSlideId: "s5-workbench",
-      activeSlideTitle: "一个 Project Bundle，双端实时共享真相",
-    });
-  });
-
-  it("does not describe a remembered slide as visible on the rule pane", () => {
-    const context = buildFocusModelContext(createSlidesTowerReevalDemo(), {
-      layerId: "deck-slides",
-      pane: "rule",
-      focusMode: false,
-      slideIndex: 4,
-    });
-
-    expect(context.content?.[0]?.text).toMatch(
-      /^L3 演示文稿 Slides｜待重估 · 规则面\n/,
-    );
-    expect(context.content?.[0]?.text).toContain("解释当前层规则");
-    expect(context.content?.[0]?.text).not.toContain("s5-workbench");
-    expect(context.structuredContent).toMatchObject({
-      pane: "rule",
-      slideIndex: 4,
-      activeSlideId: null,
-      activeSlideTitle: null,
-    });
-  });
-
-  it("does not invent a slide or selected layer for stale focus", () => {
-    const model = createSlidesTowerReevalDemo();
-    const outsideDeck = buildFocusModelContext(model, {
-      layerId: "deck-slides",
-      pane: "deliverable",
-      focusMode: false,
-      slideIndex: 99,
-    });
-    expect(outsideDeck.content?.[0]?.text).not.toContain("100/6");
-    expect(outsideDeck.structuredContent).toMatchObject({
-      activeSlideId: null,
-      activeSlideTitle: null,
-    });
-
-    const removedLayer = buildFocusModelContext(model, {
-      layerId: "removed-layer",
-      pane: "deliverable",
-      focusMode: false,
-    });
-    expect(removedLayer.content?.[0]?.text).toMatch(
-      /^共识之塔｜未选中有效层\n/,
-    );
-    expect(removedLayer.content?.[0]?.text).toContain("解释当前塔的下一步建议");
-    expect(removedLayer.structuredContent).toMatchObject({
-      layerName: null,
-      layerIndex: null,
-      activeSlideId: null,
-    });
-  });
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
 });
 
-describe("Director Workbench UI", { tags: ["unit"] }, () => {
-  let root: Root | null = null;
-  let container: HTMLDivElement | null = null;
-
-  afterEach(async () => {
-    if (root) {
-      await act(async () => {
-        root?.unmount();
-        await Promise.resolve();
-      });
-    }
-    container?.remove();
+afterEach(() => {
+  if (root) {
+    act(() => {
+      root?.unmount();
+    });
     root = null;
-    container = null;
-  });
-
-  async function renderWorkbench(client: TowerClient) {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(createElement(Workbench, { client }));
-      await Promise.resolve();
-    });
-    return container;
   }
-
-  function findButton(rootEl: HTMLElement, text: string): HTMLButtonElement {
-    const found = [...rootEl.querySelectorAll("button")].find((btn) =>
-      btn.textContent.includes(text),
-    );
-    if (!found) throw new Error(`Button not found: ${text}`);
-    return found;
-  }
-
-  async function clickButton(btn: HTMLButtonElement) {
-    await act(async () => {
-      btn.click();
-      await Promise.resolve();
-    });
-  }
-
-  it("renders inverted tower spine, shows re-evaluation & Slides preview, and syncs Focus Mode + Model Context", async () => {
-    const { client, focusCalls, publishedContexts } = createMockClient(
-      createSlidesTowerReevalDemo(),
-    );
-    const el = await renderWorkbench(client);
-
-    // Inverted tower order L1 -> L2 -> L3
-    const layerIndices = [...el.querySelectorAll(".layer-index")].map(
-      (n) => n.textContent,
-    );
-    expect(layerIndices).toEqual(["L1", "L2", "L3"]);
-    expect(el.textContent).toContain("2 层待重估");
-    expect(el.textContent).toContain("Supervisor 重估建议");
-
-    // Reconfirm L2 directly -> reduces reevaluationCount to 1
-    await clickButton(findButton(el, "重确认"));
-    expect(el.textContent).toContain("1 层待重估");
-
-    // Select L3 (Slides) and inspect interactive slide stage
-    await clickButton(findButton(el, "演示文稿 Slides"));
-    expect(el.querySelector(".slide-stage")).not.toBeNull();
-    expect(el.textContent).toContain("第 1 / 6 页");
-
-    // Navigate to next slide -> syncs slideIndex=1 to both focus state and MCP model context
-    await clickButton(findButton(el, "下一页"));
-    expect(el.textContent).toContain("第 2 / 6 页");
-    expect(focusCalls.at(-1)?.slideIndex).toBe(1);
-    expect(publishedContexts.at(-1)?.slideIndex).toBe(1);
-
-    // Enter Focus Mode -> hides tower spine & syncs focusMode=true
-    await clickButton(findButton(el, "聚焦预览"));
-    expect(el.querySelector(".tower-spine")).toBeNull();
-    expect(focusCalls.at(-1)?.focusMode).toBe(true);
-
-    // Exit Focus Mode & switch to Rule Pane
-    await clickButton(findButton(el, "退出聚焦"));
-    expect(el.querySelector(".tower-spine")).not.toBeNull();
-
-    await clickButton(findButton(el, "规则面"));
-    expect(el.textContent).toContain("规则面（Blueprint）");
-    expect(el.textContent).toContain("Supervisor 经授权代改");
-
-    // Trigger atomic Save and verify CID badge
-    await clickButton(findButton(el, "保存"));
-    expect(el.textContent).toContain("bafy-saved-1");
-  });
-
-  it("supports deleting a layer into the orphaned drawer and reattaching it", async () => {
-    const { client } = createMockClient(createSlidesTowerReevalDemo());
-    const el = await renderWorkbench(client);
-
-    const deleteButtons = [
-      ...el.querySelectorAll<HTMLButtonElement>('button[title^="删除本层"]'),
-    ];
-    expect(deleteButtons).toHaveLength(3);
-
-    await clickButton(deleteButtons[1]!);
-    expect(el.textContent).toContain("历史 / 未归属产物（1）");
-
-    await clickButton(findButton(el, "历史 / 未归属产物（1）"));
-    await clickButton(findButton(el, "6 页叙事大纲"));
-    await clickButton(findButton(el, "挂回塔尾"));
-    expect(el.textContent).toContain("历史 / 未归属产物（0）");
-  });
-
-  it("supports inline deliverable edit, inserting layers, and feedback cycle", async () => {
-    const { client } = createMockClient(createSlidesTowerReevalDemo());
-    const el = await renderWorkbench(client);
-
-    const setValue = (
-      node: HTMLInputElement | HTMLTextAreaElement,
-      value: string,
-    ) => {
-      const proto =
-        node instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, "value");
-      if (desc && typeof desc.set === "function") {
-        desc.set.bind(node)(value);
-      }
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-    };
-
-    // Open feedback box on L2 and submit a comment
-    await clickButton(findButton(el, "留意见"));
-    const fbInput = el.querySelector<HTMLTextAreaElement>(
-      ".feedback-compose textarea",
-    )!;
-    await act(async () => {
-      setValue(fbInput, "补充第 5 页关于自用 MVP 的说明");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "提交意见"));
-    expect(el.textContent).toContain("补充第 5 页关于自用 MVP 的说明");
-
-    await clickButton(findButton(el, "已解决"));
-    expect(el.textContent).not.toContain("补充第 5 页关于自用 MVP 的说明");
-
-    // Inline edit deliverable content
-    await clickButton(findButton(el, "编辑内容"));
-    const editorArea = el.querySelector<HTMLTextAreaElement>(".code-textarea")!;
-    await act(async () => {
-      setValue(editorArea, "# 精简版 6 页叙事大纲\n适配 12 分钟节奏。");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "保存内容"));
-    expect(el.textContent).toContain("精简版 6 页叙事大纲");
-
-    // Insert a new layer at the end of the tower
-    await clickButton(findButton(el, "+ 增层"));
-    const insertName =
-      el.querySelector<HTMLInputElement>(".insert-form input")!;
-    const insertPrompt = el.querySelector<HTMLTextAreaElement>(
-      ".insert-form textarea",
-    )!;
-    await act(async () => {
-      setValue(insertName, "演讲逐字稿");
-      setValue(insertPrompt, "根据 Slides 产出 12 分钟口语化逐字稿。");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "插入"));
-    expect(el.querySelectorAll(".layer-index")).toHaveLength(4);
-    expect(el.textContent).toContain("本层尚未生成交付物");
-
-    // Empty layer manual fill -> cancel then submit
-    await clickButton(findButton(el, "填入内容"));
-    await clickButton(findButton(el, "取消"));
-    await clickButton(findButton(el, "填入内容"));
-    const titleInput = el.querySelector<HTMLInputElement>(
-      ".deliverable-editor input",
-    )!;
-    const contentArea = el.querySelector<HTMLTextAreaElement>(
-      ".deliverable-editor textarea",
-    )!;
-    await act(async () => {
-      setValue(titleInput, "首版逐字稿");
-      setValue(contentArea, "大家好，今天介绍共识之塔。");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "保存内容"));
-    expect(el.textContent).toContain("首版逐字稿");
-  });
-
-  it("covers RulePane edits, SlidesPreview layouts/keys/notes, signal diff, focus navigation, layer reorder, and save/close branches", async () => {
-    const { client, mocks } = createMockClient(createSlidesTowerReevalDemo());
-    const el = await renderWorkbench(client);
-
-    const setValue = (
-      node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-      value: string,
-    ) => {
-      const proto =
-        node instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : node instanceof HTMLSelectElement
-            ? HTMLSelectElement.prototype
-            : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, "value");
-      if (desc && typeof desc.set === "function") {
-        desc.set.bind(node)(value);
-      }
-      node.dispatchEvent(
-        new Event(node instanceof HTMLSelectElement ? "change" : "input", {
-          bubbles: true,
-        }),
-      );
-    };
-
-    // Select L3 (Slides), expand Prompt Diff signal detail
-    await clickButton(findButton(el, "演示文稿 Slides"));
-    await clickButton(findButton(el, "Prompt 已变 ▾"));
-    expect(el.textContent).toContain("上次共识时的 Prompt");
-
-    // Browse all 6 Slides layouts (cover, bullets, two-column, metrics, quote) via thumbnails, buttons & keyboard
-    const thumbs = [...el.querySelectorAll<HTMLButtonElement>(".slide-thumb")];
-    expect(thumbs).toHaveLength(6);
-    for (const thumb of thumbs) {
-      await clickButton(thumb);
-    }
-    expect(el.querySelector(".slide-quote")).not.toBeNull();
-
-    // Navigate back with 上一页 and keyboard ArrowLeft / ArrowRight
-    await clickButton(findButton(el, "上一页"));
-    expect(el.textContent).toContain("第 5 / 6 页");
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-      await Promise.resolve();
-    });
-    expect(el.textContent).toContain("第 4 / 6 页");
-    expect(el.querySelector(".slide-metrics")).not.toBeNull();
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
-      await Promise.resolve();
-    });
-    expect(el.textContent).toContain("第 5 / 6 页");
-
-    // Toggle speaker notes
-    await clickButton(findButton(el, "隐藏备注"));
-    expect(el.querySelector(".slide-notes")).toBeNull();
-    await clickButton(findButton(el, "显示备注"));
-    expect(el.querySelector(".slide-notes")).not.toBeNull();
-
-    // Focus mode: layer up/down & inline feedback submit via Enter
-    await clickButton(findButton(el, "聚焦预览"));
-    await clickButton(findButton(el, "留意见"));
-    const focusFbInput = el.querySelector<HTMLInputElement>(
-      ".focus-feedback-drawer input",
-    )!;
-    await act(async () => {
-      // Arrow key inside input must not change slide
-      focusFbInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
-      );
-      setValue(focusFbInput, "第 5 页补一句自用约束");
-      await Promise.resolve();
-    });
-    await act(async () => {
-      focusFbInput.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "上一层"));
-    expect(el.textContent).toContain("L2 · 逐页叙事大纲");
-    await clickButton(findButton(el, "下一层"));
-    expect(el.textContent).toContain("L3 · 演示文稿 Slides");
-    await clickButton(findButton(el, "退出聚焦"));
-
-    // Move L3 up and back down
-    const moveUpButtons = [
-      ...el.querySelectorAll<HTMLButtonElement>('button[title="上移"]'),
-    ];
-    await clickButton(moveUpButtons[2]!);
-    const moveDownButtons = [
-      ...el.querySelectorAll<HTMLButtonElement>('button[title="下移"]'),
-    ];
-    await clickButton(moveDownButtons[1]!);
-
-    // Edit RulePane (name, type, level, prompt) and submit
-    await clickButton(findButton(el, "规则面"));
-    const nameInput = el.querySelector<HTMLInputElement>(
-      ".rule-grid input:not([readonly])",
-    )!;
-    const selects = [
-      ...el.querySelectorAll<HTMLSelectElement>(".rule-grid select"),
-    ];
-    const promptArea = el.querySelector<HTMLTextAreaElement>(
-      ".rule-pane textarea",
-    )!;
-    await act(async () => {
-      setValue(nameInput, "演示文稿 JSON");
-      setValue(selects[0]!, "json");
-      setValue(selects[1]!, "stakeholder");
-      setValue(promptArea, "输出合法 JSON 结构。");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "保存规则"));
-    expect(el.textContent).toContain("Director 修改");
-
-    // Switch back to Deliverable Pane -> renders valid JSON preview
-    await clickButton(findButton(el, "交付物面"));
-    expect(el.querySelector(".raw-preview")).not.toBeNull();
-
-    // Save unchanged, conflict, and error branches
-    mocks.save.mockResolvedValueOnce({
-      status: "unchanged",
-      bundleCid: "bafy-same",
-      revision: 1,
-      uri: null,
-    });
-    await clickButton(findButton(el, "保存"));
-    expect(el.textContent).toContain("当前没有未保存的变更");
-
-    mocks.save.mockResolvedValueOnce({
-      status: "conflict",
-      uri: "ipab://local/test",
-      baseCid: "bafy-base",
-      localCid: "bafy-local",
-      remoteCid: "bafy-remote",
-      revision: 2,
-    });
-    await clickButton(findButton(el, "保存"));
-    expect(el.textContent).toContain("保存冲突");
-
-    mocks.save.mockRejectedValueOnce(new Error("网络断开"));
-    await clickButton(findButton(el, "保存"));
-    expect(el.textContent).toContain("网络断开");
-
-    // Close session: cancel confirm first, then confirm
-    const confirmSpy = vi
-      .spyOn(window, "confirm")
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(true);
-    await clickButton(findButton(el, "关闭会话"));
-    expect(mocks.closeSession).not.toHaveBeenCalled();
-    await clickButton(findButton(el, "关闭会话"));
-    expect(mocks.closeSession).toHaveBeenCalledTimes(1);
-    confirmSpy.mockRestore();
-  });
-
-  it("renders invalid deliverable callout and text deliverable preview", async () => {
-    const model = createSlidesTowerReevalDemo();
-    model.blueprint.layers[0]!.deliverableType = "text";
-    model.blueprint.layers[1]!.deliverableType = "json";
-    model.deliverables["story-outline"]!.content = "{broken";
-    const { client } = createMockClient(model);
-    const el = await renderWorkbench(client);
-
-    // L2 starts selected (nextAction) and is invalid JSON
-    expect(el.textContent).toContain("交付物与蓝图类型不合规");
-
-    // Switch to L1 (text type) -> raw-preview
-    await clickButton(findButton(el, "想法与受众定位"));
-    expect(el.querySelector(".raw-preview")).not.toBeNull();
-  });
-
-  it("covers minimal slides, empty slides/json templates, focus confirm, insert form selects, and external updates/errors", async () => {
-    const model = createSlidesTowerReevalDemo();
-    delete model.project.state.focus;
-    delete model.project.state.lastBlueprintChange;
-    // Minimal 1-slide deck without theme/kicker/subtitle/notes/attribution
-    model.deliverables["deck-slides"]!.content = JSON.stringify({
-      title: "极简 deck",
-      slides: [
-        {
-          id: "min-1",
-          layout: "quote",
-          title: "极简页",
-          quote: { text: "少即是多" },
-        },
-      ],
-    });
-    // Empty slides layer & empty json layer to exercise template defaults
-    model.blueprint.layers.push(
-      {
-        id: "empty-slides",
-        name: "空 Slides",
-        deliverableType: "slides",
-        prompt: "生成 Slides",
-        consensusLevel: "director",
-      },
-      {
-        id: "empty-json",
-        name: "空 JSON",
-        deliverableType: "json",
-        prompt: "生成 JSON",
-        consensusLevel: "supervisor",
-      },
-    );
-
-    const { client, mocks } = createMockClient(model);
-    const el = await renderWorkbench(client);
-
-    const setValue = (
-      node: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
-      value: string,
-    ) => {
-      const proto =
-        node instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : node instanceof HTMLSelectElement
-            ? HTMLSelectElement.prototype
-            : HTMLInputElement.prototype;
-      const desc = Object.getOwnPropertyDescriptor(proto, "value");
-      if (desc && typeof desc.set === "function") {
-        desc.set.bind(node)(value);
-      }
-      node.dispatchEvent(
-        new Event(node instanceof HTMLSelectElement ? "change" : "input", {
-          bubbles: true,
-        }),
-      );
-    };
-
-    // Empty orphan drawer message
-    await clickButton(findButton(el, "历史 / 未归属产物（0）"));
-    expect(el.textContent).toContain("删层后的旧交付物会自动保留在这里");
-
-    // Minimal slide boundary navigation (PageUp / PageDown on 1-slide deck)
-    await clickButton(findButton(el, "演示文稿 Slides"));
-    expect(el.querySelector(".slide-notes")).toBeNull();
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
-      await Promise.resolve();
-    });
-
-    // Focus mode markdown & confirm button in focus mode
-    await clickButton(findButton(el, "逐页叙事大纲"));
-    await clickButton(findButton(el, "聚焦预览"));
-    expect(el.querySelector(".markdown-preview.is-focused")).not.toBeNull();
-    await clickButton(findButton(el, "重确认"));
-    await clickButton(findButton(el, "退出聚焦"));
-
-    // Feedback box cancel button
-    await clickButton(findButton(el, "留意见"));
-    await clickButton(findButton(el, "取消"));
-    expect(el.querySelector(".feedback-compose")).toBeNull();
-
-    // Empty slides & json template defaults + blank title fallback
-    await clickButton(findButton(el, "空 Slides"));
-    await clickButton(findButton(el, "聚焦预览"));
-    await clickButton(findButton(el, "填入内容"));
-    const slideTitleInput = el.querySelector<HTMLInputElement>(
-      ".deliverable-editor input",
-    )!;
-    await act(async () => {
-      setValue(slideTitleInput, "   ");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "保存内容"));
-    expect(el.textContent).toContain("空 Slides");
-    await clickButton(findButton(el, "退出聚焦"));
-
-    await clickButton(findButton(el, "空 JSON"));
-    await clickButton(findButton(el, "填入内容"));
-    expect(
-      el.querySelector<HTMLTextAreaElement>(".deliverable-editor textarea")
-        ?.value,
-    ).toContain("{}");
-    await clickButton(findButton(el, "取消"));
-
-    // RulePane without lastBlueprintChange & single-field edit
-    await clickButton(findButton(el, "规则面"));
-    expect(el.textContent).not.toContain("最近蓝图变更");
-    const rulePrompt = el.querySelector<HTMLTextAreaElement>(
-      ".rule-pane textarea",
-    )!;
-    await act(async () => {
-      setValue(rulePrompt, "仅更新 Prompt 文本");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "保存规则"));
-
-    // Insert form via inline "+" button, select type/level, then cancel
-    const inlineAddBtns = [
-      ...el.querySelectorAll<HTMLButtonElement>(
-        'button[title="在此层下方插入新层"]',
-      ),
-    ];
-    await clickButton(inlineAddBtns[0]!);
-    const insertSelects = [
-      ...el.querySelectorAll<HTMLSelectElement>(".insert-form select"),
-    ];
-    await act(async () => {
-      setValue(insertSelects[0]!, "slides");
-      setValue(insertSelects[1]!, "stakeholder");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "取消"));
-
-    // Orphan inspect -> 返回主线
-    const deleteBtns = [
-      ...el.querySelectorAll<HTMLButtonElement>('button[title^="删除本层"]'),
-    ];
-    await clickButton(deleteBtns[0]!);
-    await clickButton(findButton(el, "演讲定位与受众定义"));
-    await clickButton(findButton(el, "返回主线"));
-    expect(el.querySelector(".pane-tabs")).not.toBeNull();
-
-    // runAction error banner (Error & non-Error) + closeSession error banner
-    mocks.confirmConsensus
-      .mockRejectedValueOnce(new Error("共识冲突"))
-      .mockRejectedValueOnce("未知异常");
-    await clickButton(findButton(el, "演示文稿 Slides"));
-    await clickButton(findButton(el, "重确认"));
-    expect(el.textContent).toContain("共识冲突");
-    await clickButton(findButton(el, "重确认"));
-    expect(el.textContent).toContain("未知异常");
-
-    // Duplicate layer name triggers makeLayerId collision suffix (-2)
-    await clickButton(findButton(el, "+ 增层"));
-    const dupName1 = el.querySelector<HTMLInputElement>(".insert-form input")!;
-    const dupPrompt1 = el.querySelector<HTMLTextAreaElement>(
-      ".insert-form textarea",
-    )!;
-    await act(async () => {
-      setValue(dupName1, "中文新层");
-      setValue(dupPrompt1, "规则 1");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "插入"));
-    await clickButton(findButton(el, "+ 增层"));
-    const dupName2 = el.querySelector<HTMLInputElement>(".insert-form input")!;
-    const dupPrompt2 = el.querySelector<HTMLTextAreaElement>(
-      ".insert-form textarea",
-    )!;
-    await act(async () => {
-      setValue(dupName2, "中文新层");
-      setValue(dupPrompt2, "规则 2");
-      await Promise.resolve();
-    });
-    await clickButton(findButton(el, "插入"));
-    expect(
-      client.initial.blueprint.layers.some((layer) => layer.id === "layer-2"),
-    ).toBe(true);
-
-    mocks.closeSession
-      .mockRejectedValueOnce(new Error("关闭失败"))
-      .mockRejectedValueOnce("非错误对象");
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    await clickButton(findButton(el, "关闭会话"));
-    expect(el.textContent).toContain("关闭失败");
-    await clickButton(findButton(el, "关闭会话"));
-    expect(el.textContent).toContain("非错误对象");
-    confirmSpy.mockRestore();
-
-    // setFocus failure is swallowed (best-effort)
-    mocks.setFocus.mockRejectedValueOnce(new Error("focus fail"));
-    await clickButton(findButton(el, "逐页叙事大纲"));
-
-    // save non-Error rejection
-    mocks.save.mockRejectedValueOnce("保存异常");
-    await clickButton(findButton(el, "保存"));
-    expect(el.textContent).toContain("保存异常");
-  });
-
-  it("wraps EditorViewRuntime in createRuntimeTowerClient and mounts via main.tsx", async () => {
-    const model = createSlidesTowerReevalDemo();
-    const listeners = new Set<
-      (state: OpenSessionViewState<TowerModel>) => void
-    >();
-    const currentState: OpenSessionViewState<TowerModel> = {
-      model,
-      meta: {
-        revision: 0,
-        confirmedCid: "bafy-init",
-        dirty: false,
-        readOnly: false,
-        status: "open",
-        target: null,
-        pendingDraft: null,
-      },
-    };
-    const apply = vi.fn<EditorViewRuntime<TowerModel>["apply"]>(() =>
-      Promise.resolve({ content: [] }),
-    );
-    const scheduleModelContext = vi.fn<
-      EditorViewRuntime<TowerModel>["scheduleModelContext"]
-    >(() => Promise.resolve());
-    const save = vi.fn<EditorViewRuntime<TowerModel>["save"]>(() =>
-      Promise.resolve<OpenSaveResult>({
-        status: "saved",
-        bundleCid: "bafy-next",
-        revision: 1,
-        uri: null,
-      }),
-    );
-    const close = vi.fn<EditorViewRuntime<TowerModel>["close"]>(() =>
-      Promise.resolve(),
-    );
-
-    const runtime: EditorViewRuntime<TowerModel> = {
-      get current() {
-        return currentState;
-      },
-      hostContext: {},
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-      subscribeHostContext: () => () => undefined,
-      scheduleModelContext,
-      query: () => Promise.resolve({ content: [] }),
-      apply,
-      save,
-      close,
-    };
-
-    const client = createRuntimeTowerClient(runtime);
-    expect(client.initial.project.title).toBe(model.project.title);
-
-    const received: TowerSnapshot[] = [];
-    const unsub = client.subscribe((snap) => received.push(snap));
-    for (const listener of listeners) listener(currentState);
-    expect(received).toHaveLength(1);
-    unsub();
-
-    await client.putDeliverable({
-      expectedModelHash: client.initial.hash,
-      layerId: "idea-brief",
-      deliverableType: "markdown",
-      title: "t",
-      content: "c",
-      updatedBy: "director",
-    });
-    await client.confirmConsensus({
-      expectedModelHash: client.initial.hash,
-      layerId: "idea-brief",
-    });
-    await client.updateBlueprint({
-      expectedModelHash: client.initial.hash,
-      layers: model.blueprint.layers,
-      changeSummary: "sync",
-    });
-    await client.addFeedback({
-      expectedModelHash: client.initial.hash,
-      layerId: "idea-brief",
-      message: "ok",
-    });
-    await client.resolveFeedback({
-      expectedModelHash: client.initial.hash,
-      feedbackId: "fb-1",
-    });
-    await client.setFocus({
-      focus: { layerId: "idea-brief", pane: "deliverable", focusMode: false },
-    });
-    client.publishFocusContext(model, {
-      layerId: "idea-brief",
-      pane: "deliverable",
-      focusMode: false,
-    });
-    expect(scheduleModelContext).toHaveBeenCalledTimes(1);
-    expect((await client.save()).status).toBe("saved");
-    await client.closeSession();
-    expect(close).toHaveBeenCalledTimes(1);
-
-    // Error propagation from runtime.apply
-    apply.mockResolvedValueOnce({
-      isError: true,
-      content: [{ type: "text", text: "Hash conflict" }],
-    });
-    await expect(
-      client.resolveFeedback({
-        expectedModelHash: "bad",
-        feedbackId: "fb-1",
-      }),
-    ).rejects.toThrow("Hash conflict");
-
-    apply.mockResolvedValueOnce({ isError: true, content: [] });
-    await expect(
-      client.resolveFeedback({
-        expectedModelHash: "bad",
-        feedbackId: "fb-1",
-      }),
-    ).rejects.toThrow(/Operator resolve_feedback failed/);
-
-    // mountTowerWorkbench & startTowerWorkbench missing root guard
-    const mountEl = document.createElement("div");
-    document.body.appendChild(mountEl);
-    let unmount: (() => void) | undefined;
-    await act(async () => {
-      unmount = mountTowerWorkbench(mountEl, runtime);
-      await Promise.resolve();
-    });
-    expect(mountEl.textContent).toContain("倒塔脊柱");
-    await act(async () => {
-      unmount?.();
-      await Promise.resolve();
-    });
-    mountEl.remove();
-
-    const emptyDoc = document.implementation.createHTMLDocument("empty");
-    await expect(startTowerWorkbench(emptyDoc)).rejects.toThrow(
-      /Missing #tower-root/,
-    );
-  });
+  container.remove();
 });
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe(
+  "TC-07: EmbeddedDeliverableFrame Mode A mount, fast-switch race guard, focus hot-switch, and readOnly toggle",
+  { tags: ["mock"] },
+  () => {
+    it("mounts frameUrl (never embedShellUrl), discards out-of-order stale opens, hot-switches focusMode, and reopens on readOnly toggle", async () => {
+      let resolveL2!: (val: EmbedOpenResult) => void;
+      let resolveL3!: (val: EmbedOpenResult) => void;
+
+      const embedOpen = vi.fn(
+        (req: EmbedSessionOpenRequest): Promise<EmbedOpenResult> => {
+          const target = req.kind === "target" ? req.target : "";
+          if (target === "bafy-d1") {
+            return Promise.resolve({
+              available: true,
+              ok: true,
+              handle: makeMcpHandle(
+                "embed-1",
+                "child-1",
+                "http://127.0.0.1:4123/ui/r/cidA1/?viewGrant=g1",
+                "http://127.0.0.1:4123/embed/e1",
+                Boolean(req.readOnly),
+              ),
+            });
+          }
+          if (target === "bafy-d2") {
+            return new Promise((r) => {
+              resolveL2 = r;
+            });
+          }
+          return new Promise((r) => {
+            resolveL3 = r;
+          });
+        },
+      );
+      const embedDetach = vi.fn((req: EmbedDetachRequest) =>
+        Promise.resolve({
+          embedId: req.embedId,
+          childSessionId: "child",
+          outcome: { kind: "detached" as const },
+        }),
+      );
+      const transportClient = {
+        embedOpen,
+        embedRpc: vi.fn((req: EmbedRpcRequest): Promise<EmbedRpcResponse> =>
+          Promise.resolve({
+            embedId: req.embedId,
+            payload: { jsonrpc: "2.0", id: 1, result: {} },
+          }),
+        ),
+        embedEvents: vi.fn((req: EmbedEventsRequest) =>
+          Promise.resolve({
+            embedId: req.embedId,
+            seq: 1,
+            snapshot: {
+              sessionId: "c",
+              mode: "open" as const,
+              status: "active" as const,
+              target: null,
+              bundleCid: null,
+              appCid: null,
+              readOnly: false,
+              confirmedCid: null,
+              dirty: false,
+              pendingDraft: null,
+              webUrl: null,
+              viewUri: null,
+              preferredViewUri: null,
+              views: [],
+              updatedAt: "2026-12-15T06:00:00.000Z",
+            },
+            events: [],
+          }),
+        ),
+        embedDetach,
+      };
+
+      const bridgeMock = makeMockBridgeFactory();
+      const onSaved = vi.fn();
+      const onToggleReadOnly = vi.fn();
+
+      root = createRoot(container);
+      const renderFrame = async (props: {
+        layerId: string;
+        bundleCid: string;
+        appCid: string;
+        focusMode: boolean;
+        readOnly: boolean;
+      }) => {
+        act(() => {
+          root!.render(
+            <EmbeddedDeliverableFrame
+              layerId={props.layerId}
+              layerName={props.layerId}
+              bundleCid={props.bundleCid}
+              expectedSchemaCid={SCHEMA_NOTE}
+              inspection={{
+                bundleCid: props.bundleCid,
+                reachable: true,
+                actualSchemaCid: SCHEMA_NOTE,
+                files: [".bundle.yaml"],
+                resolvedAppCid: props.appCid,
+                appSource: "inline",
+              }}
+              readOnly={props.readOnly}
+              focusMode={props.focusMode}
+              embedAvailable={true}
+              towerAppCid="bafy-tower"
+              transportClient={transportClient}
+              onDeliverableSaved={onSaved}
+              onToggleReadOnly={onToggleReadOnly}
+              createHostBridge={bridgeMock.factory}
+            />,
+          );
+        });
+        await flushMicrotasks();
+      };
+
+      // 1. Mount L1 -> strictly Mode A frameUrl, inline + auto-height
+      await renderFrame({
+        layerId: "L1",
+        bundleCid: "bafy-d1",
+        appCid: "bafy-a1",
+        focusMode: false,
+        readOnly: true,
+      });
+      expect(bridgeMock.calls).toHaveLength(1);
+      const iframe = container.querySelector<HTMLIFrameElement>(
+        '[data-testid="embedded-app-iframe"]',
+      )!;
+      expect(iframe.src).toBe("http://127.0.0.1:4123/ui/r/cidA1/?viewGrant=g1");
+      expect(iframe.src).not.toContain("/embed/e1");
+      expect(bridgeMock.calls[0]!.options.controlParams).toMatchObject({
+        displayMode: "inline",
+        sizing: {
+          mode: "auto-height",
+          minHeight: 460,
+          maxHeight: 1600,
+          initialHeight: 560,
+        },
+      });
+
+      // Trigger onReady, onStateChange, onError, onClosed callbacks on active bridge
+      act(() => {
+        bridgeMock.calls[0]!.options.onReady?.({
+          embedId: "embed-1",
+          childSessionId: "child-1",
+          viewUri: "ui://child/view",
+        });
+      });
+      expect(
+        container
+          .querySelector('[data-testid="embedded-deliverable-frame"]')
+          ?.getAttribute("data-embed-phase"),
+      ).toBe("ready");
+
+      // 2. Rapidly switch L1 -> L2 -> L3, resolve L3 BEFORE stale L2
+      await renderFrame({
+        layerId: "L2",
+        bundleCid: "bafy-d2",
+        appCid: "bafy-a2",
+        focusMode: false,
+        readOnly: true,
+      });
+      expect(bridgeMock.calls[0]!.dispose).toHaveBeenCalledTimes(1);
+      expect(embedDetach).toHaveBeenCalledWith({
+        embedId: "embed-1",
+        dirtyPolicy: "negotiate-close",
+      });
+
+      await renderFrame({
+        layerId: "L3",
+        bundleCid: "bafy-d3",
+        appCid: "bafy-a3",
+        focusMode: false,
+        readOnly: true,
+      });
+
+      resolveL3({
+        available: true,
+        ok: true,
+        handle: makeMcpHandle(
+          "embed-3",
+          "child-3",
+          "http://127.0.0.1:4123/ui/r/cidA3/?viewGrant=g3",
+          "http://127.0.0.1:4123/embed/e3",
+          true,
+        ),
+      });
+      await flushMicrotasks();
+
+      resolveL2({
+        available: true,
+        ok: true,
+        handle: makeMcpHandle(
+          "embed-2-stale",
+          "child-2",
+          "http://127.0.0.1:4123/ui/r/cidA2/?viewGrant=g2",
+          "http://127.0.0.1:4123/embed/e2",
+          true,
+        ),
+      });
+      await flushMicrotasks();
+
+      expect(embedDetach).toHaveBeenCalledWith({
+        embedId: "embed-2-stale",
+        dirtyPolicy: "negotiate-close",
+      });
+      expect(bridgeMock.calls).toHaveLength(2);
+      expect(iframe.src).toBe("http://127.0.0.1:4123/ui/r/cidA3/?viewGrant=g3");
+
+      // 3. Hot-switch focusMode false -> true WITHOUT reopening
+      const openCountBeforeFocus = embedOpen.mock.calls.length;
+      await renderFrame({
+        layerId: "L3",
+        bundleCid: "bafy-d3",
+        appCid: "bafy-a3",
+        focusMode: true,
+        readOnly: true,
+      });
+      expect(embedOpen.mock.calls.length).toBe(openCountBeforeFocus);
+      const lastControlCall = bridgeMock.calls[1]!.updateControlParams.mock
+        .calls[0]?.[0] as
+        { displayMode?: string; sizing?: { mode?: string } } | undefined;
+      expect(lastControlCall?.displayMode).toBe("fullscreen");
+      expect(lastControlCall?.sizing?.mode).toBe("fixed");
+
+      // 4. Toggle readOnly true -> false reopens child session with readOnly: false
+      const toggleBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="toggle-embed-readonly"]',
+      )!;
+      act(() => {
+        toggleBtn.click();
+      });
+      expect(onToggleReadOnly).toHaveBeenCalledWith(false);
+      await renderFrame({
+        layerId: "L3",
+        bundleCid: "bafy-d3",
+        appCid: "bafy-a3",
+        focusMode: true,
+        readOnly: false,
+      });
+      resolveL3({
+        available: true,
+        ok: true,
+        handle: makeMcpHandle(
+          "embed-3-rw",
+          "child-3-rw",
+          "http://127.0.0.1:4123/ui/r/cidA3/?viewGrant=g3rw",
+          "http://127.0.0.1:4123/embed/e3rw",
+          false,
+        ),
+      });
+      await flushMicrotasks();
+      expect(embedOpen).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          kind: "target",
+          target: "bafy-d3",
+          readOnly: false,
+        }),
+      );
+
+      // Trigger degraded & crashed & error transitions on active bridge
+      const activeBridgeOpts = bridgeMock.calls.at(-1)!.options;
+      act(() => {
+        activeBridgeOpts.onStateChange?.({
+          phase: "degraded",
+          generation: 4,
+          handle: activeBridgeOpts.handle,
+          reason: {
+            kind: "blocked-by-host-csp",
+            violatedDirective: "frame-src",
+            blockedUri: "http://127.0.0.1:4123/ui/r/x",
+          },
+        });
+      });
+      expect(
+        container
+          .querySelector('[data-testid="embed-fallback-panel"]')
+          ?.getAttribute("data-fallback-code"),
+      ).toBe("blocked-by-host-csp");
+
+      act(() => {
+        activeBridgeOpts.onClosed?.({
+          embedId: "embed-3",
+          childSessionId: "child-3",
+          status: "crashed",
+          reason: {
+            code: "app_exit_nonzero",
+            source: "app_exit",
+            observedAt: "2026-12-15T07:00:00.000Z",
+          },
+        });
+      });
+      expect(
+        container
+          .querySelector('[data-testid="embed-fallback-panel"]')
+          ?.getAttribute("data-fallback-code"),
+      ).toBe("child-crashed");
+
+      act(() => {
+        activeBridgeOpts.onError?.({
+          code: "EMBED_QUOTA_EXCEEDED",
+          message: "too many embeds",
+        });
+      });
+      expect(
+        container
+          .querySelector('[data-testid="embed-fallback-panel"]')
+          ?.getAttribute("data-fallback-code"),
+      ).toBe("EMBED_QUOTA_EXCEEDED");
+    });
+  },
+);
+
+describe(
+  "TC-08: Bare CID embed save dual-path delegation and cascading re-evaluation",
+  { tags: ["mock"] },
+  () => {
+    it("passes bare bundleCid (never targetUri), captures save via RPC + deduplicates onStatusChanged, and triggers fallback retainedBundleCid", async () => {
+      const baseModel = createHeteroTowerDemoModel({
+        noteSchemaCid: SCHEMA_NOTE,
+        umlSchemaCid: SCHEMA_UML,
+        weeklySchemaCid: SCHEMA_WEEKLY,
+        l1BundleCid: "bafy-d1",
+        l2BundleCid: "bafy-l2-uml",
+        l3BundleCid: "bafy-l3-weekly",
+      });
+      baseModel.project.focus = {
+        layerId: "l1-brief",
+        pane: "deliverable",
+        focusMode: false,
+      };
+      baseModel.deliverables["l1-brief"]!.targetUri =
+        "swarm://local/notes/brief";
+
+      const mock = makeMockClient({ model: baseModel });
+      mock.embedRpc.mockImplementation((req): Promise<EmbedRpcResponse> => {
+        if (
+          req.payload.method === "tools/call" &&
+          (req.payload.params?.["name"] === "save" ||
+            req.payload.params?.["name"] === "open_save")
+        ) {
+          return Promise.resolve({
+            embedId: req.embedId,
+            payload: {
+              jsonrpc: "2.0",
+              id: 10,
+              result: {
+                structuredContent: {
+                  status: "saved",
+                  bundleCid: "bafy-d2-from-rpc",
+                  uri: null,
+                },
+              },
+            },
+          });
+        }
+        return Promise.resolve({
+          embedId: req.embedId,
+          payload: { jsonrpc: "2.0", id: 1, result: {} },
+        });
+      });
+
+      const bridgeMock = makeMockBridgeFactory();
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <Workbench
+            client={mock.client}
+            createHostBridge={bridgeMock.factory}
+          />,
+        );
+      });
+      await flushMicrotasks();
+
+      // 1. Bare CID iron law: embedOpen receives bafy-d1, NEVER targetUri
+      expect(mock.embedOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "target",
+          target: "bafy-d1",
+        }),
+      );
+      expect(JSON.stringify(mock.embedOpen.mock.calls)).not.toContain(
+        "swarm://local/notes/brief",
+      );
+
+      const firstBridgeOpts = bridgeMock.calls[0]!.options;
+      // 2. Primary path: transport.rpc intercepts tools/call save -> triggers putDeliverable
+      await act(async () => {
+        await firstBridgeOpts.transport.rpc({
+          embedId: "embed-bafy-d1",
+          payload: {
+            jsonrpc: "2.0",
+            id: 10,
+            method: "tools/call",
+            params: { name: "save" },
+          },
+        });
+      });
+      await flushMicrotasks();
+      expect(mock.putDeliverable).toHaveBeenCalledTimes(1);
+      expect(mock.putDeliverable).toHaveBeenCalledWith(
+        expect.objectContaining({
+          layerId: "l1-brief",
+          bundleCid: "bafy-d2-from-rpc",
+          updatedBy: "embedded_app",
+        }),
+      );
+
+      // 3. Deduplication: subsequent onStatusChanged with SAME CID bafy-d2-from-rpc is ignored
+      const latestBridgeOpts = bridgeMock.calls.at(-1)!.options;
+      act(() => {
+        latestBridgeOpts.onStatusChanged?.({
+          sessionId: "child",
+          mode: "open",
+          status: "active",
+          target: "bafy-d2-from-rpc",
+          bundleCid: "bafy-d2-from-rpc",
+          appCid: "bafy-app-note",
+          readOnly: false,
+          confirmedCid: "bafy-d2-from-rpc",
+          retainedBundleCid: "bafy-d2-from-rpc",
+          dirty: false,
+          pendingDraft: null,
+          webUrl: null,
+          viewUri: null,
+          preferredViewUri: null,
+          views: [],
+          updatedAt: "2026-12-15T07:01:00.000Z",
+        });
+      });
+      await flushMicrotasks();
+      expect(mock.putDeliverable).toHaveBeenCalledTimes(1);
+
+      // 4. Fallback path: external agent triggers save -> onStatusChanged delivers retainedBundleCid bafy-d3-agent
+      act(() => {
+        latestBridgeOpts.onStatusChanged?.({
+          sessionId: "child",
+          mode: "open",
+          status: "active",
+          target: "bafy-d2-from-rpc",
+          bundleCid: "bafy-d2-from-rpc",
+          appCid: "bafy-app-note",
+          readOnly: false,
+          confirmedCid: "bafy-d3-agent",
+          retainedBundleCid: "bafy-d3-agent",
+          dirty: false,
+          pendingDraft: null,
+          webUrl: null,
+          viewUri: null,
+          preferredViewUri: null,
+          views: [],
+          updatedAt: "2026-12-15T07:02:00.000Z",
+        });
+      });
+      await flushMicrotasks();
+      expect(mock.putDeliverable).toHaveBeenCalledTimes(2);
+      expect(mock.putDeliverable).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          layerId: "l1-brief",
+          bundleCid: "bafy-d3-agent",
+          updatedBy: "embedded_app",
+        }),
+      );
+
+      const l2Card = container.querySelector(
+        '[data-testid="spine-layer-l2-architecture"]',
+      )!;
+      expect(l2Card.textContent).toContain("下层已更新");
+    });
+  },
+);
+
+describe(
+  "TC-09: Card Preview reuse in 3 places, consensus history timeline, unified fallback views, and Workbench workflows",
+  { tags: ["mock"] },
+  () => {
+    it("renders spine thumbnail, orphan drawer preview & reattach, consensus history timeline, capability_not_granted allowlist hint, rule editing, feedback, bind CID, and focus mode", async () => {
+      const model = createHeteroTowerReevalModel({
+        noteSchemaCid: SCHEMA_NOTE,
+        umlSchemaCid: SCHEMA_UML,
+        weeklySchemaCid: SCHEMA_WEEKLY,
+        l1BundleCid: "bafy-l1-v1",
+        l1V2BundleCid: "bafy-l1-v2",
+        l2BundleCid: "bafy-l2-uml",
+        l3BundleCid: "bafy-l3-weekly",
+      });
+      model.deliverables["l-orphan"] = {
+        ...createEmptyLayerMeta("l-orphan"),
+        activeBundlePath: `deliverables/l-orphan/bundles/${SLOT_V1}`,
+        bundleCid: "bafy-l2-uml",
+        inlined: true,
+        title: "已删除架构草案",
+        consensusEvents: [
+          ...model.deliverables["l2-architecture"]!.consensusEvents,
+        ],
+      };
+
+      const mock = makeMockClient({
+        model,
+        embedAvailable: false,
+        appCid: "bafybei-tower-allowlist-demo",
+      });
+
+      root = createRoot(container);
+      act(() => {
+        root!.render(<Workbench client={mock.client} />);
+      });
+      await flushMicrotasks();
+
+      // 1. Spine shows Card Preview thumbnail + inline badge for L2
+      const spineThumb = container.querySelector<HTMLImageElement>(
+        '[data-testid="spine-thumb-l2-architecture"]',
+      );
+      expect(spineThumb?.src).toBe(PNG_DATA_URL);
+      expect(
+        container.querySelector('[data-testid="spine-layer-l2-architecture"]')
+          ?.textContent,
+      ).toContain("自闭环内联");
+
+      // 2. Fallback panel shows capability_not_granted + exact IPAB_SESSION_EMBED_ALLOWLIST + Card Preview + ipab open
+      const fallbackPanel = container.querySelector(
+        '[data-testid="embed-fallback-panel"]',
+      );
+      expect(fallbackPanel?.getAttribute("data-fallback-code")).toBe(
+        "capability_not_granted",
+      );
+      expect(
+        container.querySelector('[data-testid="allowlist-instruction"]')
+          ?.textContent,
+      ).toContain("IPAB_SESSION_EMBED_ALLOWLIST=bafybei-tower-allowlist-demo");
+      expect(
+        container.querySelector<HTMLImageElement>(
+          '[data-testid="fallback-preview-thumbnail"]',
+        )?.src,
+      ).toBe(PNG_DATA_URL);
+      expect(
+        container.querySelector('[data-testid="fallback-open-command"]')
+          ?.textContent,
+      ).toContain("ipab open bafy-l2-uml");
+
+      // 3. Consensus History timeline & Signal detail expand cleanly
+      const historyBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="toggle-consensus-history"]',
+      )!;
+      expect(historyBtn.textContent).toContain("2 条");
+      act(() => {
+        historyBtn.click();
+      });
+      const historyPanel = container.querySelector(
+        '[data-testid="consensus-history-panel"]',
+      )!;
+      expect(historyPanel.textContent).toContain("2026-12-15T06:00:00.000Z");
+
+      const sigBtn =
+        container.querySelector<HTMLButtonElement>(".signal-pill-btn");
+      act(() => {
+        sigBtn?.click();
+      });
+      expect(container.querySelector(".signal-details")).not.toBeNull();
+
+      // 4. Orphan drawer displays Card Preview + 2 historical consensus events + 1-click reattach
+      const orphanToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="toggle-orphan-drawer"]',
+      )!;
+      act(() => {
+        orphanToggle.click();
+      });
+      const orphanItem = container.querySelector(
+        '[data-testid="orphan-item-l-orphan"]',
+      )!;
+      expect(orphanItem.textContent).toContain("过往共识 2 次");
+      const reattachBtn =
+        orphanItem.querySelector<HTMLButtonElement>("button")!;
+      act(() => {
+        reattachBtn.click();
+      });
+      await flushMicrotasks();
+      expect(mock.updateBlueprint).toHaveBeenCalled();
+
+      // 5. Switch back to L2, add feedback with generic anchor, resolve feedback, bind CID, confirm consensus
+      const l2SpineBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="spine-layer-l2-architecture"] .spine-card-main',
+      )!;
+      act(() => {
+        l2SpineBtn.click();
+      });
+      await flushMicrotasks();
+
+      const findBtn = (label: string) =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (b) => b.textContent.trim() === label,
+        );
+
+      act(() => {
+        findBtn("留意见")?.click();
+      });
+      const fbInputs = container.querySelectorAll<
+        HTMLInputElement | HTMLTextAreaElement
+      >(".feedback-compose input, .feedback-compose textarea");
+      act(() => {
+        setInputValue(fbInputs[0]!, "sequence-diagram");
+        setInputValue(fbInputs[1]!, "请补充降级时序箭头");
+      });
+      act(() => {
+        findBtn("提交修订意见")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.addFeedback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          layerId: "l2-architecture",
+          anchor: "sequence-diagram",
+          message: "请补充降级时序箭头",
+        }),
+      );
+
+      act(() => {
+        findBtn("已解决")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.resolveFeedback).toHaveBeenCalled();
+
+      act(() => {
+        findBtn("绑定 CID")?.click();
+      });
+      const bindInputs = container.querySelectorAll<HTMLInputElement>(
+        '[data-testid="bind-cid-drawer"] input',
+      );
+      act(() => {
+        setInputValue(bindInputs[0]!, "bafy-l2-uml-v2");
+        setInputValue(bindInputs[1]!, "UML v2");
+      });
+      act(() => {
+        findBtn("绑定到此层")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.putDeliverable).toHaveBeenCalledWith(
+        expect.objectContaining({
+          layerId: "l2-architecture",
+          bundleCid: "bafy-l2-uml-v2",
+          updatedBy: "director",
+        }),
+      );
+
+      const confirmBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="confirm-consensus-btn"]',
+      )!;
+      act(() => {
+        confirmBtn.click();
+      });
+      await flushMicrotasks();
+      expect(mock.confirmConsensus).toHaveBeenCalledWith(
+        expect.objectContaining({ layerId: "l2-architecture" }),
+      );
+
+      // 6. Insert new layer in spine & move layer
+      act(() => {
+        findBtn("+ 增层")?.click();
+      });
+      const insertFields = container.querySelectorAll<
+        HTMLInputElement | HTMLTextAreaElement
+      >(
+        '[data-testid="insert-layer-form"] input, [data-testid="insert-layer-form"] textarea',
+      );
+      act(() => {
+        setInputValue(insertFields[0]!, "Acceptance Plan");
+        setInputValue(insertFields[3]!, "Write acceptance checklist");
+      });
+      act(() => {
+        findBtn("确认添加")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.updateBlueprint).toHaveBeenCalledTimes(2);
+
+      // 7. Enter & exit Focus Mode
+      const enterFocus = container.querySelector<HTMLButtonElement>(
+        '[data-testid="enter-focus-mode"]',
+      )!;
+      act(() => {
+        enterFocus.click();
+      });
+      expect(
+        container.querySelector('[data-testid="focus-mode-shell"]'),
+      ).not.toBeNull();
+      const exitFocus = container.querySelector<HTMLButtonElement>(
+        '[data-testid="exit-focus-mode"]',
+      )!;
+      act(() => {
+        exitFocus.click();
+      });
+
+      // 8. Switch to Rule Pane, edit schema/typeLabel/embed/prompt & submit
+      const tabs = [
+        ...container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ];
+      const ruleTab = tabs.find((t) => t.textContent.includes("规则面"))!;
+      act(() => {
+        ruleTab.click();
+      });
+      const ruleForm =
+        container.querySelector<HTMLFormElement>("form.rule-pane")!;
+      const ruleInputs = ruleForm.querySelectorAll<HTMLInputElement>("input");
+      act(() => {
+        setInputValue(ruleInputs[0]!, "Updated Layer Name");
+        setInputValue(ruleInputs[3]!, "Updated Type Label");
+      });
+      act(() => {
+        ruleForm.dispatchEvent(
+          new Event("submit", { bubbles: true, cancelable: true }),
+        );
+      });
+      await flushMicrotasks();
+      expect(mock.updateBlueprint).toHaveBeenCalledTimes(3);
+
+      // 9. Save & Close
+      act(() => {
+        findBtn("保存")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.save).toHaveBeenCalled();
+
+      act(() => {
+        findBtn("关闭会话")?.click();
+      });
+      await flushMicrotasks();
+      expect(mock.closeSession).toHaveBeenCalled();
+
+      // 10. All EmbedDegradedReason & EmbedErrorCode Chinese messages
+      const reasons: EmbedDegradedReason[] = [
+        {
+          kind: "blocked-by-host-csp",
+          violatedDirective: "frame-src",
+          blockedUri: "http://127.0.0.1:4123/ui/r/x",
+        },
+        { kind: "mount-timeout", elapsedMs: 3000 },
+        { kind: "init-timeout", elapsedMs: 8000 },
+        { kind: "web-app-only", webUrl: "http://127.0.0.1:4123/s/w1" },
+        { kind: "no-ui" },
+        {
+          kind: "child-crashed",
+          status: "crashed",
+          reason: {
+            code: "app_exit_nonzero",
+            source: "app_exit",
+            observedAt: "2026-12-15T07:00:00.000Z",
+          },
+        },
+      ];
+      for (const r of reasons) {
+        const info = describeDegradedReason(r);
+        expect(info.title.length).toBeGreaterThan(4);
+        expect(info.detail.length).toBeGreaterThan(4);
+      }
+
+      const codes: EmbedErrorCode[] = [
+        "EMBED_NO_APP_BOUND",
+        "EMBED_FORBIDDEN",
+        "EMBED_CYCLE_DETECTED",
+        "EMBED_SELF_APP_FORBIDDEN",
+        "EMBED_QUOTA_EXCEEDED",
+        "EMBED_READ_ONLY",
+        "EMBED_NO_UI",
+        "EMBED_REVOKED",
+        "EMBED_SAVE_FAILED",
+      ];
+      for (const c of codes) {
+        const info = describeEmbedError(c, "fallback detail");
+        expect(info.title.length).toBeGreaterThan(4);
+        expect(info.detail.length).toBeGreaterThan(4);
+      }
+
+      // 11. buildFocusModelContext, createRuntimeTowerClient, mountTowerWorkbench, startTowerWorkbench
+      const snap = mock.client.initial;
+      const ctxPayload = buildFocusModelContext(snap, {
+        layerId: "l2-architecture",
+        pane: "deliverable",
+        focusMode: true,
+      });
+      expect(ctxPayload.structuredContent).toMatchObject({
+        layerId: "l2-architecture",
+        expectedSchemaCid: SCHEMA_UML,
+        focusMode: true,
+      });
+
+      const scheduleModelContext = vi.fn(() => Promise.resolve());
+      const mockRuntime: EditorViewRuntime<TowerModel> = {
+        current: {
+          model,
+          meta: DEFAULT_META,
+        } satisfies OpenSessionViewState<TowerModel>,
+        hostContext: {},
+        subscribe: () => () => undefined,
+        subscribeHostContext: () => () => undefined,
+        scheduleModelContext,
+        query: vi.fn(() =>
+          Promise.resolve({
+            content: [],
+            structuredContent: {
+              hash: snap.hash,
+              project: snap.project,
+              blueprint: snap.blueprint,
+              deliverables: snap.deliverables,
+              inspections: snap.inspections,
+              reduced: snap.reduced,
+              embedAvailable: false,
+              appCid: "bafy-app",
+              preview: null,
+            },
+          }),
+        ),
+        apply: vi.fn(() =>
+          Promise.resolve({
+            content: [],
+            structuredContent: {
+              hash: snap.hash,
+              project: snap.project,
+              blueprint: snap.blueprint,
+              deliverables: snap.deliverables,
+              inspections: snap.inspections,
+              reduced: snap.reduced,
+              embedAvailable: false,
+              appCid: "bafy-app",
+            },
+          }),
+        ),
+        save: vi.fn(() =>
+          Promise.resolve({
+            status: "unchanged" as const,
+            bundleCid: "bafy-tower-v2-init",
+            revision: 1,
+            uri: null,
+          }),
+        ),
+        close: vi.fn(() => Promise.resolve()),
+      };
+      const runtimeClient = createRuntimeTowerClient(mockRuntime);
+      await runtimeClient.refreshSnapshot();
+      await runtimeClient.readLayerPreview("bafy-l2-uml");
+      await runtimeClient.refreshDeliverables();
+      runtimeClient.publishFocusContext(snap, {
+        layerId: "l2-architecture",
+        pane: "rule",
+        focusMode: false,
+      });
+      expect(scheduleModelContext).toHaveBeenCalled();
+
+      const mountHost = document.createElement("div");
+      let unmount!: () => void;
+      act(() => {
+        unmount = mountTowerWorkbench(mountHost, mockRuntime);
+      });
+      act(() => {
+        unmount();
+      });
+
+      await expect(startTowerWorkbench(document)).rejects.toThrow(
+        /Missing #tower-root/,
+      );
+    });
+  },
+);

@@ -1,24 +1,38 @@
 import { randomUUID } from "node:crypto";
-import { defineEditor, type CallToolResult } from "@ipab/open-sdk/editor";
+import { getAppContext, hasAppContext } from "@ipab/app-sdk";
+import {
+  defineEditor,
+  type CallToolResult,
+  type EditorDefinition,
+} from "@ipab/open-sdk/editor";
 import { z } from "zod";
 import {
   blueprintLayerSchema,
   consensusLevelSchema,
-  deliverableTypeSchema,
+  createEmptyLayerMeta,
+  extractSlotFromActivePath,
   focusStateSchema,
-  hashDeliverableContent,
   hashLayerPrompt,
   hashTowerModel,
   layerIdSchema,
+  nextVersionSlot,
+  resolveLayerAppCid,
   towerModelSchema,
-  validateDeliverableContent,
+  type DeliverableInspection,
   type TowerModel,
 } from "../shared/model.js";
 import {
   currentLowerBaseSnapshots,
   reduceTowerState,
+  resolveAuthoritativeCid,
 } from "../shared/reducer.js";
-import { towerCodec } from "./format.js";
+import { createEmbedChannelBridge, type EmbedBridge } from "./embed-bridge.js";
+import { createTowerCodec } from "./format.js";
+import {
+  createBundleInspector,
+  stripThumbnailDataUrl,
+  type BundleInspector,
+} from "./inspector.js";
 
 export { supportedTypes } from "@ipab/open-sdk/editor";
 
@@ -26,52 +40,67 @@ export const TOWER_VIEW_URI = "ui://ipab-tower/workbench" as const;
 
 const emptyInput = z.object({}).strict();
 
-function assertHash(
-  model: Readonly<TowerModel>,
-  expectedModelHash: string,
-): void {
-  const actual = hashTowerModel(model);
-  if (actual !== expectedModelHash) {
-    throw new Error(
-      "Tower state conflict: another actor updated the tower. Reload before applying changes.",
-    );
-  }
-}
-
-function findLayerIndex(model: Readonly<TowerModel>, layerId: string): number {
-  const index = model.blueprint.layers.findIndex(
-    (layer) => layer.id === layerId,
-  );
-  if (index < 0) {
-    throw new Error(`Layer not found in active blueprint: ${layerId}`);
-  }
-  return index;
-}
-
-export function buildTowerSnapshot(model: Readonly<TowerModel>) {
-  return {
-    hash: hashTowerModel(model),
-    project: model.project,
-    blueprint: model.blueprint,
-    deliverables: model.deliverables,
-    reduced: reduceTowerState(model),
-  };
-}
-
-function okResult(structuredContent: Record<string, unknown>): CallToolResult {
-  return {
-    content: [],
-    structuredContent,
-  };
-}
-
-function snapshotResult(model: Readonly<TowerModel>): CallToolResult {
-  return okResult(buildTowerSnapshot(model));
-}
-
 export const readLayerInputSchema = z
   .object({
     layerId: layerIdSchema,
+  })
+  .strict();
+
+export const readLayerPreviewInputSchema = z
+  .object({
+    bundleCid: z.string().min(1),
+  })
+  .strict();
+
+export const embedOpenInputSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("target"),
+      target: z.string().min(1),
+      swarm: z.string().min(1).nullable().optional(),
+      appCid: z.string().min(1).nullable().optional(),
+      newSession: z.boolean().optional(),
+      viewUri: z.string().min(1).nullable().optional(),
+      readOnly: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("session"),
+      sessionId: z.string().min(1),
+      viewUri: z.string().min(1).nullable().optional(),
+      readOnly: z.boolean().optional(),
+    })
+    .strict(),
+]);
+
+export const embedRpcInputSchema = z
+  .object({
+    embedId: z.string().min(1),
+    payload: z
+      .object({
+        jsonrpc: z.literal("2.0"),
+        id: z.union([z.string(), z.number(), z.null()]).optional(),
+        method: z.string().min(1),
+        params: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict(),
+  })
+  .strict();
+
+export const embedEventsInputSchema = z
+  .object({
+    embedId: z.string().min(1),
+    afterSeq: z.number().int().nonnegative().optional(),
+    timeoutMs: z.number().int().positive().optional(),
+  })
+  .strict();
+
+export const embedDetachInputSchema = z
+  .object({
+    embedId: z.string().min(1),
+    dirtyPolicy: z.enum(["negotiate-close", "keep-detached"]).optional(),
+    graceMs: z.number().int().positive().optional(),
   })
   .strict();
 
@@ -79,13 +108,20 @@ export const putDeliverableInputSchema = z
   .object({
     expectedModelHash: z.string().min(1),
     layerId: layerIdSchema,
-    deliverableType: deliverableTypeSchema,
-    title: z.string().min(1).max(200),
-    content: z.string().max(500_000),
+    bundleCid: z.string().min(1),
+    targetUri: z.string().min(1).optional(),
+    swarm: z.string().min(1).optional(),
+    title: z.string().min(1).max(200).optional(),
     updatedBy: z
-      .enum(["director", "supervisor", "worker"])
+      .enum(["director", "supervisor", "worker", "embedded_app"])
       .default("supervisor"),
     baseRefs: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+
+export const refreshDeliverablesInputSchema = z
+  .object({
+    layerId: layerIdSchema.optional(),
   })
   .strict();
 
@@ -140,13 +176,14 @@ export const addFeedbackInputSchema = z
     expectedModelHash: z.string().min(1),
     layerId: layerIdSchema,
     message: z.string().min(1).max(4000),
-    slideIndex: z.number().int().nonnegative().optional(),
+    anchor: z.string().min(1).max(200).optional(),
   })
   .strict();
 
 export const resolveFeedbackInputSchema = z
   .object({
     expectedModelHash: z.string().min(1),
+    layerId: layerIdSchema.optional(),
     feedbackId: z.string().min(1),
   })
   .strict();
@@ -157,348 +194,811 @@ export const setFocusInputSchema = z
   })
   .strict();
 
-export const towerEditor = defineEditor({
-  name: "ipab-tower-of-consensus",
-  version: "1.0.0",
-  model: towerModelSchema,
-  codecs: [towerCodec],
-  queries: {
-    read_tower: {
-      description:
-        "Read the complete Tower Project state including Blueprint, Deliverables, State Reducing progress, re-evaluation signals, orphaned deliverables, and Director focus context.",
-      input: emptyInput,
-      viewUri: TOWER_VIEW_URI,
-      execute: (model) => snapshotResult(model),
-    },
-    read_layer: {
-      description:
-        "Read one layer's blueprint rule, deliverable content, reduced status, prompt diff, base links, Supervisor evaluation, and open Director feedback.",
-      input: readLayerInputSchema,
-      execute: (model, input) => {
-        const reduced = reduceTowerState(model);
-        const reducedLayer = reduced.layers.find(
-          (item) => item.layerId === input.layerId,
+function assertHash(
+  model: Readonly<TowerModel>,
+  expectedModelHash: string,
+): void {
+  const actual = hashTowerModel(model);
+  if (actual !== expectedModelHash) {
+    throw new Error(
+      "Tower state conflict: another actor updated the tower. Reload before applying changes.",
+    );
+  }
+}
+
+function findLayerIndex(model: Readonly<TowerModel>, layerId: string): number {
+  const index = model.blueprint.layers.findIndex(
+    (layer) => layer.id === layerId,
+  );
+  if (index < 0) {
+    throw new Error(`Layer not found in active blueprint: ${layerId}`);
+  }
+  return index;
+}
+
+function okResult(structuredContent: Record<string, unknown>): CallToolResult {
+  return {
+    content: [],
+    structuredContent,
+  };
+}
+
+export interface CreateTowerEditorOptions {
+  readonly inspector?: BundleInspector;
+  readonly embedBridge?: EmbedBridge;
+  readonly now?: () => Date;
+  readonly maxInlineFiles?: number;
+  readonly maxInlineBytes?: number;
+}
+
+export function createTowerEditor(
+  options: CreateTowerEditorOptions = {},
+): EditorDefinition<TowerModel> {
+  const defaultContextProvider = () =>
+    hasAppContext() ? getAppContext() : undefined;
+
+  const inspector =
+    options.inspector ?? createBundleInspector(defaultContextProvider);
+  const embedBridge =
+    options.embedBridge ?? createEmbedChannelBridge(defaultContextProvider);
+  const now = options.now ?? (() => new Date());
+
+  let loadedTowerCid: string | undefined;
+  let inlineAppsCache: Record<string, string> = {};
+  const knownSlotsByLayer = new Map<string, Set<string>>();
+  const stagedInlineFiles = new Map<
+    string,
+    Readonly<Record<string, Uint8Array>>
+  >();
+
+  const recordSlot = (layerId: string, slot: string) => {
+    let set = knownSlotsByLayer.get(layerId);
+    if (!set) {
+      set = new Set<string>();
+      knownSlotsByLayer.set(layerId, set);
+    }
+    set.add(slot);
+  };
+
+  const baseCodec = createTowerCodec({
+    inspector,
+    now,
+    ...(options.maxInlineFiles !== undefined
+      ? { maxInlineFiles: options.maxInlineFiles }
+      : {}),
+    ...(options.maxInlineBytes !== undefined
+      ? { maxInlineBytes: options.maxInlineBytes }
+      : {}),
+    getStagedInlineFiles: (activeBundlePath, bundleCid) =>
+      stagedInlineFiles.get(`${activeBundlePath}::${bundleCid}`),
+  });
+
+  const codec: typeof baseCodec = {
+    type: baseCodec.type,
+    async load(bundle, ctx) {
+      loadedTowerCid = bundle.cid;
+      for (const filePath of bundle.files) {
+        const match =
+          /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/bundles\/([^/]+)\//.exec(
+            filePath,
+          );
+        if (match) {
+          recordSlot(match[1]!, match[2]!);
+        }
+      }
+      if (inspector.hasSource) {
+        inlineAppsCache = await inspector.resolveInlineAppCids(
+          bundle.cid,
+          ctx.signal,
         );
-        if (!reducedLayer) {
-          const orphan = reduced.orphanedDeliverables.find(
+      } else {
+        inlineAppsCache = {};
+      }
+      return baseCodec.load(bundle, ctx);
+    },
+    save(model, ctx) {
+      if (!baseCodec.save) {
+        throw new Error("Tower codec is missing save handler.");
+      }
+      return baseCodec.save(model, ctx);
+    },
+  };
+
+  async function inspectAllLayers(
+    model: Readonly<TowerModel>,
+    opts: {
+      readonly forceLayerId?: string;
+      readonly forceAll?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<Record<string, DeliverableInspection>> {
+    const result: Record<string, DeliverableInspection> = {};
+    const layerById = new Map(
+      model.blueprint.layers.map((layer) => [layer.id, layer]),
+    );
+    const allLayerIds = new Set<string>([
+      ...model.blueprint.layers.map((l) => l.id),
+      ...Object.keys(model.deliverables),
+    ]);
+
+    for (const layerId of allLayerIds) {
+      const layer = layerById.get(layerId);
+      const meta = model.deliverables[layerId];
+      const inlineAppCid = inlineAppsCache[layerId];
+
+      if (!meta) continue;
+      const force =
+        opts.forceAll === true ||
+        (opts.forceLayerId !== undefined && opts.forceLayerId === layerId);
+
+      if (inspector.hasSource) {
+        const inspected = await inspector.inspectLayer(layer, meta, {
+          ...(loadedTowerCid ? { towerCid: loadedTowerCid } : {}),
+          ...(inlineAppCid ? { inlineAppCid } : {}),
+          force,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        });
+        if (inspected) {
+          result[layerId] = stripThumbnailDataUrl(inspected);
+        }
+      } else if (meta.bundleCid) {
+        const resolvedApp = layer
+          ? resolveLayerAppCid(layer, inlineAppCid)
+          : inlineAppCid
+            ? { appCid: inlineAppCid, source: "inline" as const }
+            : { source: "swarm_default" as const };
+        result[layerId] = {
+          bundleCid: meta.bundleCid,
+          reachable: false,
+          files: [],
+          ...(inlineAppCid ? { inlinedAppCid: inlineAppCid } : {}),
+          ...(resolvedApp.appCid ? { resolvedAppCid: resolvedApp.appCid } : {}),
+          appSource: resolvedApp.source,
+          error: "Bundle inspector has no VFS source available.",
+        };
+      }
+    }
+
+    return result;
+  }
+
+  async function buildSnapshot(
+    model: Readonly<TowerModel>,
+    opts: {
+      readonly forceLayerId?: string;
+      readonly forceAll?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+  ) {
+    const inspections = await inspectAllLayers(model, opts);
+    const reduced = reduceTowerState(model, inspections);
+    return {
+      hash: hashTowerModel(model),
+      project: model.project,
+      blueprint: model.blueprint,
+      deliverables: model.deliverables,
+      inspections,
+      reduced,
+      embedAvailable: embedBridge.isAvailable(),
+      appCid: embedBridge.getAppCid(),
+    };
+  }
+
+  async function validateLayerForConsensus(
+    model: Readonly<TowerModel>,
+    layerIndex: number,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly deliverableCid: string;
+    readonly actualSchemaCid: string;
+    readonly inspections: Record<string, DeliverableInspection>;
+  }> {
+    const layer = model.blueprint.layers[layerIndex]!;
+    const inspections = await inspectAllLayers(model, {
+      ...(signal ? { signal } : {}),
+    });
+    const meta = model.deliverables[layer.id];
+    const inspection = inspections[layer.id];
+    const deliverableCid = resolveAuthoritativeCid(meta, inspection);
+    if (!deliverableCid) {
+      throw new Error(
+        "Cannot confirm consensus for a layer without a deliverable Bundle CID.",
+      );
+    }
+    if (!inspection || !inspection.reachable) {
+      throw new Error(
+        `Cannot confirm consensus: Bundle ${deliverableCid} is unreachable.`,
+      );
+    }
+    if (!inspection.actualSchemaCid) {
+      throw new Error(
+        `Cannot confirm consensus: Bundle ${deliverableCid} has no valid Schema CID.`,
+      );
+    }
+    if (
+      layer.expectedSchemaCid !== null &&
+      inspection.actualSchemaCid !== layer.expectedSchemaCid
+    ) {
+      throw new Error(
+        `Cannot confirm consensus: type mismatch (expected ${layer.expectedSchemaCid}, got ${inspection.actualSchemaCid}).`,
+      );
+    }
+    return {
+      deliverableCid,
+      actualSchemaCid: inspection.actualSchemaCid,
+      inspections,
+    };
+  }
+
+  return defineEditor({
+    name: "ipab-tower-of-consensus",
+    version: "2.0.0",
+    model: towerModelSchema,
+    codecs: [codec],
+    queries: {
+      read_tower: {
+        description:
+          "Read the complete Tower Project v2 state including Blueprint, Layer Deliverable metadata, inspected exact Schema CIDs & Card Preview metadata (without raw thumbnail base64 bytes), State Reducing progress, orphaned deliverables, and embed capability status.",
+        input: emptyInput,
+        viewUri: TOWER_VIEW_URI,
+        execute: async (model, _input, ctx) =>
+          okResult(
+            await buildSnapshot(model, {
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            }),
+          ),
+      },
+      read_layer: {
+        description:
+          "Read one layer's blueprint rule, deliverable meta, inspection (without bulky thumbnail bytes), reduced status, prompt diff, base links, append-only consensus event history, Supervisor evaluation, and open Director feedback.",
+        input: readLayerInputSchema,
+        execute: async (model, input, ctx) => {
+          const inspections = await inspectAllLayers(model, {
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+          const reduced = reduceTowerState(model, inspections);
+          const reducedLayer = reduced.layers.find(
             (item) => item.layerId === input.layerId,
           );
-          if (orphan) {
-            return okResult({
-              hash: hashTowerModel(model),
-              orphaned: true,
-              deliverable: orphan.deliverable,
-            });
+          if (!reducedLayer) {
+            const orphan = reduced.orphanedDeliverables.find(
+              (item) => item.layerId === input.layerId,
+            );
+            if (orphan) {
+              return okResult({
+                hash: hashTowerModel(model),
+                orphaned: true,
+                meta: orphan.meta,
+                inspection: orphan.inspection ?? null,
+              });
+            }
+            throw new Error(`Unknown layerId: ${input.layerId}`);
           }
-          throw new Error(`Unknown layerId: ${input.layerId}`);
-        }
-        return okResult({
-          hash: hashTowerModel(model),
-          orphaned: false,
-          layer: reducedLayer.layer,
-          deliverable: model.deliverables[input.layerId] ?? null,
-          reduced: reducedLayer,
-          focus: model.project.state.focus ?? null,
-        });
+          return okResult({
+            hash: hashTowerModel(model),
+            orphaned: false,
+            layer: reducedLayer.layer,
+            meta: model.deliverables[input.layerId] ?? null,
+            inspection: inspections[input.layerId] ?? null,
+            reduced: reducedLayer,
+            focus: model.project.focus ?? null,
+          });
+        },
+      },
+      read_layer_preview: {
+        description:
+          "Read the validated DeliverablePreviewCard (including safe thumbnail dataUrl) for a specific deliverable Bundle CID. Intended for UI rendering so read_tower/read_layer stay compact for LLMs.",
+        input: readLayerPreviewInputSchema,
+        execute: async (_model, input, ctx) => {
+          const preview = await inspector.getPreviewCard(input.bundleCid, {
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+          return okResult({
+            bundleCid: input.bundleCid,
+            preview,
+          });
+        },
+      },
+      get_focus_context: {
+        description:
+          "Inspect what the Director is currently viewing in the workbench (active layer, inspection, pane, focusMode, and next priority action).",
+        input: emptyInput,
+        execute: async (model, _input, ctx) => {
+          const inspections = await inspectAllLayers(model, {
+            ...(ctx.signal ? { signal: ctx.signal } : {}),
+          });
+          const reduced = reduceTowerState(model, inspections);
+          const focus = model.project.focus ?? {
+            layerId: model.blueprint.layers[0]?.id,
+            pane: "deliverable" as const,
+            focusMode: false,
+          };
+          const activeLayer = reduced.layers.find(
+            (item) => item.layerId === focus.layerId,
+          );
+          const activeInspection = focus.layerId
+            ? (inspections[focus.layerId] ?? null)
+            : null;
+          return okResult({
+            hash: hashTowerModel(model),
+            focus,
+            activeLayer: activeLayer ?? null,
+            activeInspection,
+            nextAction: reduced.nextAction,
+          });
+        },
+      },
+      embed_open: {
+        description:
+          "Open an Embedded App Session over ipab.embed/v1 for a deliverable Bundle CID (or return structured capability_not_granted / error details for UI fallback).",
+        input: embedOpenInputSchema,
+        execute: async (_model, input, ctx) => {
+          const req =
+            input.kind === "target"
+              ? {
+                  kind: "target" as const,
+                  target: input.target,
+                  ...(input.swarm !== undefined ? { swarm: input.swarm } : {}),
+                  ...(input.appCid !== undefined
+                    ? { appCid: input.appCid }
+                    : {}),
+                  ...(input.newSession !== undefined
+                    ? { newSession: input.newSession }
+                    : {}),
+                  ...(input.viewUri !== undefined
+                    ? { viewUri: input.viewUri }
+                    : {}),
+                  ...(input.readOnly !== undefined
+                    ? { readOnly: input.readOnly }
+                    : {}),
+                }
+              : {
+                  kind: "session" as const,
+                  sessionId: input.sessionId,
+                  ...(input.viewUri !== undefined
+                    ? { viewUri: input.viewUri }
+                    : {}),
+                  ...(input.readOnly !== undefined
+                    ? { readOnly: input.readOnly }
+                    : {}),
+                };
+          const result = await embedBridge.open(req, ctx.signal);
+          return okResult({ ...result });
+        },
+      },
+      embed_rpc: {
+        description:
+          "Forward a JSON-RPC request to an active Embedded App Session owned by this Tower session.",
+        input: embedRpcInputSchema,
+        execute: async (_model, input, ctx) => {
+          const req = {
+            embedId: input.embedId,
+            payload: {
+              jsonrpc: "2.0" as const,
+              method: input.payload.method,
+              ...(input.payload.id !== undefined
+                ? { id: input.payload.id }
+                : {}),
+              ...(input.payload.params !== undefined
+                ? { params: input.payload.params }
+                : {}),
+            },
+          };
+          const response = await embedBridge.rpc(req, ctx.signal);
+          return okResult({ ...response });
+        },
+      },
+      embed_events: {
+        description:
+          "Long-poll control events and snapshot updates from an active Embedded App Session owned by this Tower session.",
+        input: embedEventsInputSchema,
+        execute: async (_model, input, ctx) => {
+          const req = {
+            embedId: input.embedId,
+            ...(input.afterSeq !== undefined
+              ? { afterSeq: input.afterSeq }
+              : {}),
+            ...(input.timeoutMs !== undefined
+              ? { timeoutMs: input.timeoutMs }
+              : {}),
+          };
+          const response = await embedBridge.events(req, ctx.signal);
+          return okResult({ ...response });
+        },
+      },
+      embed_detach: {
+        description:
+          "Detach an active Embedded App Session owned by this Tower session.",
+        input: embedDetachInputSchema,
+        execute: async (_model, input, ctx) => {
+          const req = {
+            embedId: input.embedId,
+            ...(input.dirtyPolicy !== undefined
+              ? { dirtyPolicy: input.dirtyPolicy }
+              : {}),
+            ...(input.graceMs !== undefined ? { graceMs: input.graceMs } : {}),
+          };
+          const response = await embedBridge.detach(req, ctx.signal);
+          return okResult({ ...response });
+        },
       },
     },
-    get_focus_context: {
-      description:
-        "Inspect what the Director is currently viewing in the workbench (active layer, pane, focusMode, and active slide when viewing a Slides deck).",
-      input: emptyInput,
-      execute: (model) => {
-        const reduced = reduceTowerState(model);
-        const focus = model.project.state.focus ?? {
-          layerId: model.blueprint.layers[0]?.id,
-          pane: "deliverable" as const,
-          focusMode: false,
-        };
-        const activeLayer = reduced.layers.find(
-          (item) => item.layerId === focus.layerId,
-        );
-        const deliverable = focus.layerId
-          ? model.deliverables[focus.layerId]
-          : undefined;
-        let activeSlide: unknown = null;
-        if (
-          deliverable &&
-          deliverable.deliverableType === "slides" &&
-          focus.slideIndex !== undefined
-        ) {
-          const check = validateDeliverableContent(deliverable, "slides");
-          if (check.valid && check.parsedSlides) {
-            activeSlide = check.parsedSlides.slides[focus.slideIndex] ?? null;
-          }
-        }
-        return okResult({
-          hash: hashTowerModel(model),
-          focus,
-          activeLayer: activeLayer ?? null,
-          activeSlide,
-          nextAction: reduced.nextAction,
-        });
-      },
-    },
-  },
-  operators: {
-    put_deliverable: {
-      description:
-        "Write or replace a layer's deliverable content. Automatically snapshots current lower-layer base hashes unless baseRefs is provided. Requires current expectedModelHash from read_tower.",
-      input: putDeliverableInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        const layerIndex = findLayerIndex(next, input.layerId);
-        const baseRefs =
-          input.baseRefs ?? currentLowerBaseSnapshots(next, layerIndex);
-        next.deliverables[input.layerId] = {
-          kind: "tower-deliverable",
-          version: 1,
-          layerId: input.layerId,
-          deliverableType: input.deliverableType,
-          title: input.title,
-          content: input.content,
-          baseRefs,
-          updatedAt: new Date().toISOString(),
-          updatedBy: input.updatedBy,
-        };
-        delete next.project.state.evaluations[input.layerId];
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
-      },
-    },
-    record_supervisor_acceptance: {
-      description:
-        "Record Supervisor-level acceptance after verifying a layer's deliverable against its Prompt and lower-layer bases. Moves Supervisor-level layers to consensus and higher-level layers to awaiting_consensus.",
-      input: recordSupervisorAcceptanceInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        const layerIndex = findLayerIndex(next, input.layerId);
-        const layer = next.blueprint.layers[layerIndex]!;
-        const deliverable = next.deliverables[layer.id];
-        if (!deliverable || !deliverable.content.trim()) {
-          throw new Error(
-            "Cannot accept an empty layer without a deliverable.",
-          );
-        }
-        const validation = validateDeliverableContent(
-          deliverable,
-          layer.deliverableType,
-        );
-        if (!validation.valid) {
-          throw new Error(
-            `Cannot accept invalid deliverable: ${validation.error ?? "type mismatch"}`,
-          );
-        }
-        const baseSnapshots = currentLowerBaseSnapshots(next, layerIndex);
-        deliverable.baseRefs = baseSnapshots;
-        next.project.state.consensus[layer.id] = {
-          achievedLevel: "supervisor",
-          deliverableHash: hashDeliverableContent(deliverable),
-          promptHash: hashLayerPrompt(layer),
-          promptSnapshot: layer.prompt,
-          baseSnapshots,
-          confirmedAt: new Date().toISOString(),
-          confirmedBy: "supervisor",
-          ...(input.note ? { note: input.note } : {}),
-        };
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
-      },
-    },
-    confirm_consensus: {
-      description:
-        "CONTROL PLANE — Confirm or re-confirm Director or Stakeholder (proxy) consensus on a valid layer. DISCIPLINE: Only call when the Director explicitly instructs or approves confirming this layer.",
-      input: confirmConsensusInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        const layerIndex = findLayerIndex(next, input.layerId);
-        const layer = next.blueprint.layers[layerIndex]!;
-        const deliverable = next.deliverables[layer.id];
-        if (!deliverable || !deliverable.content.trim()) {
-          throw new Error(
-            "Cannot confirm consensus for a layer without content.",
-          );
-        }
-        const validation = validateDeliverableContent(
-          deliverable,
-          layer.deliverableType,
-        );
-        if (!validation.valid) {
-          throw new Error(
-            `Cannot confirm consensus: ${validation.error ?? "type mismatch"}`,
-          );
-        }
-        const achievedLevel = input.level ?? layer.consensusLevel;
-        const confirmedBy =
-          achievedLevel === "stakeholder"
-            ? "director_proxy_stakeholder"
-            : achievedLevel === "supervisor"
-              ? "supervisor"
-              : "director";
-        const baseSnapshots = currentLowerBaseSnapshots(next, layerIndex);
-        deliverable.baseRefs = baseSnapshots;
-        const now = new Date().toISOString();
-        next.project.state.consensus[layer.id] = {
-          achievedLevel,
-          deliverableHash: hashDeliverableContent(deliverable),
-          promptHash: hashLayerPrompt(layer),
-          promptSnapshot: layer.prompt,
-          baseSnapshots,
-          confirmedAt: now,
-          confirmedBy,
-          ...(input.note ? { note: input.note } : {}),
-        };
-        delete next.project.state.evaluations[layer.id];
-        if (input.resolveOpenFeedback) {
-          for (const item of next.project.state.feedback) {
-            if (item.layerId === layer.id && !item.resolved) {
-              item.resolved = true;
-              item.resolvedAt = now;
+    operators: {
+      put_deliverable: {
+        description:
+          "Bind or update a layer's deliverable IPAB Content Bundle CID. Immediately inspects the target Bundle for exact Schema CID and Card Preview, snapshots lower-layer base CIDs unless baseRefs is provided, and reduces Tower state. Requires current expectedModelHash from read_tower.",
+        input: putDeliverableInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          const layerIndex = findLayerIndex(next, input.layerId);
+          const existingInspections = await inspectAllLayers(next, {
+            ...(signal ? { signal } : {}),
+          });
+          const baseRefs =
+            input.baseRefs ??
+            currentLowerBaseSnapshots(next, layerIndex, existingInspections);
+          const existingMeta =
+            next.deliverables[input.layerId] ??
+            createEmptyLayerMeta(input.layerId);
+
+          const {
+            evaluation: _clearEval,
+            activeBundlePath: prevActivePath,
+            ...restMeta
+          } = existingMeta;
+          void _clearEval;
+
+          const sameCid = existingMeta.bundleCid === input.bundleCid;
+          let nextActivePath: string | undefined = sameCid
+            ? prevActivePath
+            : undefined;
+          let nextInlined = sameCid ? existingMeta.inlined : false;
+
+          if (!sameCid && inspector.hasSource) {
+            const collected = await inspector.collectBundleFilesForInlining(
+              input.bundleCid,
+              {
+                ...(options.maxInlineFiles !== undefined
+                  ? { maxFiles: options.maxInlineFiles }
+                  : {}),
+                ...(options.maxInlineBytes !== undefined
+                  ? { maxTotalBytes: options.maxInlineBytes }
+                  : {}),
+                ...(signal ? { signal } : {}),
+              },
+            );
+            if (collected.ok) {
+              const prevSlot = extractSlotFromActivePath(prevActivePath);
+              if (prevSlot) recordSlot(input.layerId, prevSlot);
+              const existingSlots = [
+                ...(knownSlotsByLayer.get(input.layerId) ?? []),
+              ];
+              const slot = nextVersionSlot(existingSlots, now());
+              recordSlot(input.layerId, slot);
+              nextActivePath = `deliverables/${input.layerId}/bundles/${slot}`;
+              nextInlined = true;
+              stagedInlineFiles.set(
+                `${nextActivePath}::${input.bundleCid}`,
+                collected.files,
+              );
+            } else {
+              nextActivePath = undefined;
+              nextInlined = false;
             }
           }
-        }
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
+
+          next.deliverables[input.layerId] = {
+            ...restMeta,
+            kind: "tower-layer-meta",
+            version: 2,
+            layerId: input.layerId,
+            bundleCid: input.bundleCid,
+            ...(nextActivePath ? { activeBundlePath: nextActivePath } : {}),
+            inlined: nextInlined,
+            ...(input.targetUri !== undefined
+              ? { targetUri: input.targetUri }
+              : {}),
+            ...(input.swarm !== undefined ? { swarm: input.swarm } : {}),
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            baseRefs,
+            updatedAt: now().toISOString(),
+            updatedBy: input.updatedBy,
+          };
+
+          const snapshot = await buildSnapshot(next, {
+            forceLayerId: input.layerId,
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
       },
-    },
-    submit_reevaluation: {
-      description:
-        "Submit Supervisor's re-evaluation assessment (reconfirm or revise) when a layer has prompt_changed or base_changed signals, helping the Director decide whether to reconfirm or request a revision.",
-      input: submitReevaluationInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        const layerIndex = findLayerIndex(next, input.layerId);
-        const layer = next.blueprint.layers[layerIndex]!;
-        const deliverable = next.deliverables[layer.id];
-        if (!deliverable || !deliverable.content.trim()) {
-          throw new Error(
-            "Cannot evaluate a layer with no existing deliverable.",
+      refresh_deliverables: {
+        description:
+          "Force-refresh cached Bundle inspections (exact Schema CID & Card Preview) for one layer or all layers, e.g. after Swarm sync makes previously unreachable CIDs available.",
+        input: refreshDeliverablesInputSchema,
+        async apply(prev, input, { signal }) {
+          if (input.layerId) {
+            const meta = prev.deliverables[input.layerId];
+            if (meta?.bundleCid) {
+              inspector.clearCache(meta.bundleCid);
+            }
+          } else {
+            inspector.clearCache();
+          }
+          const snapshot = await buildSnapshot(prev, {
+            ...(input.layerId
+              ? { forceLayerId: input.layerId }
+              : { forceAll: true }),
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: prev,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      record_supervisor_acceptance: {
+        description:
+          "Append a Supervisor-level ConsensusEvent after verifying a layer's deliverable Bundle against its exact Schema CID, Prompt, and lower-layer bases. Never overwrites prior consensusEvents.",
+        input: recordSupervisorAcceptanceInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          const layerIndex = findLayerIndex(next, input.layerId);
+          const layer = next.blueprint.layers[layerIndex]!;
+          const { deliverableCid, actualSchemaCid, inspections } =
+            await validateLayerForConsensus(next, layerIndex, signal);
+          const meta =
+            next.deliverables[layer.id] ?? createEmptyLayerMeta(layer.id);
+          const baseSnapshots = currentLowerBaseSnapshots(
+            next,
+            layerIndex,
+            inspections,
           );
-        }
-        next.project.state.evaluations[layer.id] = {
-          recommendation: input.recommendation,
-          summary: input.summary,
-          evaluatedAt: new Date().toISOString(),
-          deliverableHash: hashDeliverableContent(deliverable),
-          promptHash: hashLayerPrompt(layer),
-        };
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
+          meta.baseRefs = baseSnapshots;
+          const slot = extractSlotFromActivePath(meta.activeBundlePath);
+          meta.consensusEvents.push({
+            at: now().toISOString(),
+            deliverableCid,
+            ...(slot ? { bundleSlot: slot } : {}),
+            schemaCid: actualSchemaCid,
+            achievedLevel: "supervisor",
+            confirmedBy: "supervisor",
+            promptHash: hashLayerPrompt(layer),
+            promptSnapshot: layer.prompt,
+            baseSnapshots,
+            ...(input.note ? { note: input.note } : {}),
+          });
+          next.deliverables[layer.id] = meta;
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      confirm_consensus: {
+        description:
+          "CONTROL PLANE — Append a Director or Stakeholder (proxy) ConsensusEvent on a valid layer. Never overwrites historical consensusEvents. DISCIPLINE: Supervisor MUST NOT call this autonomously; only call when the Director explicitly instructs or approves confirming this layer.",
+        input: confirmConsensusInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          const layerIndex = findLayerIndex(next, input.layerId);
+          const layer = next.blueprint.layers[layerIndex]!;
+          const { deliverableCid, actualSchemaCid, inspections } =
+            await validateLayerForConsensus(next, layerIndex, signal);
+          const achievedLevel = input.level ?? layer.consensusLevel;
+          const confirmedBy =
+            achievedLevel === "stakeholder"
+              ? "director_proxy_stakeholder"
+              : achievedLevel === "supervisor"
+                ? "supervisor"
+                : "director";
+          const meta =
+            next.deliverables[layer.id] ?? createEmptyLayerMeta(layer.id);
+          const baseSnapshots = currentLowerBaseSnapshots(
+            next,
+            layerIndex,
+            inspections,
+          );
+          meta.baseRefs = baseSnapshots;
+          const timestamp = now().toISOString();
+          const slot = extractSlotFromActivePath(meta.activeBundlePath);
+          meta.consensusEvents.push({
+            at: timestamp,
+            deliverableCid,
+            ...(slot ? { bundleSlot: slot } : {}),
+            schemaCid: actualSchemaCid,
+            achievedLevel,
+            confirmedBy,
+            promptHash: hashLayerPrompt(layer),
+            promptSnapshot: layer.prompt,
+            baseSnapshots,
+            ...(input.note ? { note: input.note } : {}),
+          });
+          delete meta.evaluation;
+          if (input.resolveOpenFeedback) {
+            for (const item of meta.feedback) {
+              if (!item.resolved) {
+                item.resolved = true;
+                item.resolvedAt = timestamp;
+              }
+            }
+          }
+          next.deliverables[layer.id] = meta;
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      submit_reevaluation: {
+        description:
+          "Submit Supervisor's re-evaluation assessment (reconfirm or revise) when a layer has prompt_changed or base_changed signals, helping the Director decide whether to reconfirm or request a revision.",
+        input: submitReevaluationInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          const layerIndex = findLayerIndex(next, input.layerId);
+          const layer = next.blueprint.layers[layerIndex]!;
+          const meta = next.deliverables[layer.id];
+          if (!meta?.bundleCid) {
+            throw new Error(
+              "Cannot evaluate a layer with no existing deliverable Bundle CID.",
+            );
+          }
+          meta.evaluation = {
+            recommendation: input.recommendation,
+            summary: input.summary,
+            evaluatedAt: now().toISOString(),
+            deliverableCid: meta.bundleCid,
+            promptHash: hashLayerPrompt(layer),
+          };
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      update_blueprint: {
+        description:
+          "CONTROL PLANE — Modify the Tower Blueprint (add/remove/reorder layers, edit expectedSchemaCid, typeLabel, Prompts, consensusLevel, or embed hints). Deleting a layer preserves its deliverables/<layerId>/ folder intact as an orphan. DISCIPLINE: Supervisor MUST NOT call this autonomously without explicit Director authorization; pass actor='supervisor_authorized' when acting on Director's instruction.",
+        input: updateBlueprintInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          if (input.title !== undefined) {
+            next.blueprint.title = input.title;
+          }
+          if (input.description !== undefined) {
+            next.blueprint.description = input.description;
+          }
+          next.blueprint.layers = input.layers;
+          next.project.lastBlueprintChange = {
+            actor: input.actor,
+            summary: input.changeSummary,
+            at: now().toISOString(),
+          };
+          const activeIds = new Set(input.layers.map((layer) => layer.id));
+          if (
+            next.project.focus?.layerId &&
+            !activeIds.has(next.project.focus.layerId)
+          ) {
+            next.project.focus.layerId = input.layers[0]?.id;
+          }
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      add_feedback: {
+        description:
+          "Add a Director revision comment on a layer (optionally referencing a generic anchor such as a view name, section, or diagram element).",
+        input: addFeedbackInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          findLayerIndex(next, input.layerId);
+          const meta =
+            next.deliverables[input.layerId] ??
+            createEmptyLayerMeta(input.layerId);
+          meta.feedback.push({
+            id: randomUUID(),
+            message: input.message.trim(),
+            ...(input.anchor ? { anchor: input.anchor.trim() } : {}),
+            createdAt: now().toISOString(),
+            resolved: false,
+          });
+          next.deliverables[input.layerId] = meta;
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      resolve_feedback: {
+        description:
+          "Mark a Director revision feedback item as resolved after addressing it.",
+        input: resolveFeedbackInputSchema,
+        async apply(prev, input, { signal }) {
+          assertHash(prev, input.expectedModelHash);
+          const next = structuredClone(prev);
+          const searchEntries = input.layerId
+            ? [next.deliverables[input.layerId]].filter(
+                (m): m is NonNullable<typeof m> => m !== undefined,
+              )
+            : Object.values(next.deliverables);
+          let found = false;
+          for (const meta of searchEntries) {
+            const target = meta.feedback.find(
+              (item) => item.id === input.feedbackId,
+            );
+            if (target) {
+              target.resolved = true;
+              target.resolvedAt = now().toISOString();
+              found = true;
+              break;
+            }
+          }
+          if (!found) {
+            throw new Error(`Feedback not found: ${input.feedbackId}`);
+          }
+          const snapshot = await buildSnapshot(next, {
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: next,
+            result: okResult(snapshot),
+          };
+        },
+      },
+      set_focus: {
+        description:
+          "Update the shared workbench focus state (layerId, pane, focusMode).",
+        input: setFocusInputSchema,
+        apply(prev, input) {
+          const next = structuredClone(prev);
+          next.project.focus = input.focus;
+          return {
+            model: next,
+            result: okResult({
+              hash: hashTowerModel(next),
+              focus: next.project.focus,
+            }),
+          };
+        },
       },
     },
-    update_blueprint: {
-      description:
-        "CONTROL PLANE — Modify the Tower Blueprint (add/remove/reorder layers, edit Prompts, deliverableType, or consensusLevel). DISCIPLINE: Supervisor MUST NOT call this autonomously without explicit Director authorization; pass actor='supervisor_authorized' when acting on Director's instruction.",
-      input: updateBlueprintInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        if (input.title !== undefined) {
-          next.blueprint.title = input.title;
-        }
-        if (input.description !== undefined) {
-          next.blueprint.description = input.description;
-        }
-        next.blueprint.layers = input.layers;
-        next.project.state.lastBlueprintChange = {
-          actor: input.actor,
-          summary: input.changeSummary,
-          at: new Date().toISOString(),
-        };
-        const activeIds = new Set(input.layers.map((layer) => layer.id));
-        if (
-          next.project.state.focus?.layerId &&
-          !activeIds.has(next.project.state.focus.layerId)
-        ) {
-          next.project.state.focus.layerId = input.layers[0]?.id;
-        }
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
+    views: [
+      {
+        name: "workbench",
+        resourceUri: TOWER_VIEW_URI,
+        description:
+          "Tower of Consensus Director Workbench (Inverted Spine, Embedded App Deliverables, Consensus History Timeline, Rule Inspector, Focus Mode)",
+        entry: "resources/mcp/index.html",
       },
-    },
-    add_feedback: {
-      description:
-        "Add a Director revision comment on a layer (optionally referencing a 0-based slideIndex).",
-      input: addFeedbackInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        findLayerIndex(next, input.layerId);
-        next.project.state.feedback.push({
-          id: randomUUID(),
-          layerId: input.layerId,
-          message: input.message.trim(),
-          ...(input.slideIndex !== undefined
-            ? { slideIndex: input.slideIndex }
-            : {}),
-          createdAt: new Date().toISOString(),
-          resolved: false,
-        });
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
-      },
-    },
-    resolve_feedback: {
-      description:
-        "Mark a Director revision feedback item as resolved after addressing it.",
-      input: resolveFeedbackInputSchema,
-      apply(prev, input) {
-        assertHash(prev, input.expectedModelHash);
-        const next = structuredClone(prev);
-        const target = next.project.state.feedback.find(
-          (item) => item.id === input.feedbackId,
-        );
-        if (!target) {
-          throw new Error(`Feedback not found: ${input.feedbackId}`);
-        }
-        target.resolved = true;
-        target.resolvedAt = new Date().toISOString();
-        return {
-          model: next,
-          result: snapshotResult(next),
-        };
-      },
-    },
-    set_focus: {
-      description:
-        "Update the shared workbench focus state (layerId, pane, focusMode, slideIndex).",
-      input: setFocusInputSchema,
-      apply(prev, input) {
-        const next = structuredClone(prev);
-        next.project.state.focus = input.focus;
-        return {
-          model: next,
-          result: okResult({
-            hash: hashTowerModel(next),
-            focus: next.project.state.focus,
-          }),
-        };
-      },
-    },
-  },
-  views: [
-    {
-      name: "workbench",
-      resourceUri: TOWER_VIEW_URI,
-      description:
-        "Tower of Consensus Director Workbench (Inverted Spine, Deliverable/Rule Inspector, Slides Stage, Focus Mode)",
-      entry: "resources/mcp/index.html",
-    },
-  ],
-});
+    ],
+  });
+}
+
+export const towerEditor: EditorDefinition<TowerModel> = createTowerEditor();

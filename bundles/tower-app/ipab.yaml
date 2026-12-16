@@ -1,6 +1,8 @@
 entry: app.cjs
 resources:
   - mcp
+capabilities:
+  - session.embed
 supportedSchemas:
   - schemas/tower-project.json
 build:
