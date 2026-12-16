@@ -25,8 +25,8 @@ catalogs:
       specifier: 0.1.0-rc.6
       version: 0.1.0-rc.6
     '@ipab/open-sdk':
-      specifier: 0.1.0-rc.10
-      version: 0.1.0-rc.10
+      specifier: 0.1.0-rc.11
+      version: 0.1.0-rc.11
     '@ipab/web-app-sdk':
       specifier: 0.1.0-rc.3
       version: 0.1.0-rc.3
@@ -181,7 +181,7 @@ importers:
         version: 0.1.0-rc.15(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -365,7 +365,7 @@ importers:
         version: 0.1.0-rc.15(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -402,7 +402,7 @@ importers:
         version: 0.1.0-rc.15(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       liquidjs:
         specifier: 'catalog:'
         version: 10.30.1
@@ -466,7 +466,7 @@ importers:
         version: 0.1.0-rc.6(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       multiformats:
         specifier: 'catalog:'
         version: 14.0.5
@@ -524,7 +524,7 @@ importers:
         version: 0.1.0-rc.15(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@ipab/uml-core':
         specifier: workspace:*
         version: link:../../packages/uml-core
@@ -582,7 +582,7 @@ importers:
     dependencies:
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@ipab/uml-core':
         specifier: workspace:*
         version: link:../../packages/uml-core
@@ -646,7 +646,7 @@ importers:
         version: 0.1.0-rc.15(supports-color@10.2.2)
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -683,7 +683,7 @@ importers:
     dependencies:
       '@ipab/open-sdk':
         specifier: 'catalog:'
-        version: 0.1.0-rc.10(supports-color@10.2.2)
+        version: 0.1.0-rc.11(supports-color@10.2.2)
       '@resvg/resvg-wasm':
         specifier: 'catalog:'
         version: 2.6.2
@@ -1102,8 +1102,8 @@ packages:
     resolution: {integrity: sha512-MfM/zUbE8oyKBcFRV89kvtUALmqNzFAqeC2Tn2Sujt+Iu6krmw1pxMW/sEL3EjFFeud23gtibYhe0fMzG/LvNg==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/open-sdk@0.1.0-rc.10':
-    resolution: {integrity: sha512-hCGnaevL5gDCR+IVhvIktMVkNYCjR3KG9+hCIgvdu9vY6tUwZS4GiwdimCQNQ2xjh4gNWZVAdoqkrXTveRi5ng==}
+  '@ipab/open-sdk@0.1.0-rc.11':
+    resolution: {integrity: sha512-H8K9Xaup+ihdp/judQmfub8bMbQsUvxG0SEPpzrYrhD9o9/I5gDhzu8weBkNKU1o0g5xirjEhLK/34acuyXQVg==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/web-app-sdk@0.1.0-rc.3':
@@ -4005,7 +4005,7 @@ snapshots:
       - '@cfworker/json-schema'
       - supports-color
 
-  '@ipab/open-sdk@0.1.0-rc.10(supports-color@10.2.2)':
+  '@ipab/open-sdk@0.1.0-rc.11(supports-color@10.2.2)':
     dependencies:
       '@ipab/app-sdk': 0.1.0-rc.2
       '@ipab/bundle': 0.1.0-rc.15(supports-color@10.2.2)

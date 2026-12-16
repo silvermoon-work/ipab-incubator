@@ -447,7 +447,7 @@ export function createTowerEditor(
         execute: async (model, _input, ctx) =>
           okResult(
             await buildSnapshot(model, {
-              ...(ctx.signal ? { signal: ctx.signal } : {}),
+              signal: ctx.signal,
             }),
           ),
       },
@@ -457,7 +457,7 @@ export function createTowerEditor(
         input: readLayerInputSchema,
         execute: async (model, input, ctx) => {
           const inspections = await inspectAllLayers(model, {
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
+            signal: ctx.signal,
           });
           const reduced = reduceTowerState(model, inspections);
           const reducedLayer = reduced.layers.find(
@@ -494,7 +494,7 @@ export function createTowerEditor(
         input: readLayerPreviewInputSchema,
         execute: async (_model, input, ctx) => {
           const preview = await inspector.getPreviewCard(input.bundleCid, {
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
+            signal: ctx.signal,
           });
           return okResult({
             bundleCid: input.bundleCid,
@@ -508,7 +508,7 @@ export function createTowerEditor(
         input: emptyInput,
         execute: async (model, _input, ctx) => {
           const inspections = await inspectAllLayers(model, {
-            ...(ctx.signal ? { signal: ctx.signal } : {}),
+            signal: ctx.signal,
           });
           const reduced = reduceTowerState(model, inspections);
           const focus = sessionFocus ??
@@ -606,7 +606,7 @@ export function createTowerEditor(
       },
       embed_events: {
         description:
-          "Poll control events and snapshot updates from an active Embedded App Session owned by this Tower session (short-bounded to avoid head-of-line blocking Open SDK's query queue).",
+          "Long-poll control events and snapshot updates from an active Embedded App Session owned by this Tower session.",
         input: embedEventsInputSchema,
         execute: async (_model, input, ctx) => {
           const req = {
@@ -614,7 +614,9 @@ export function createTowerEditor(
             ...(input.afterSeq !== undefined
               ? { afterSeq: input.afterSeq }
               : {}),
-            timeoutMs: Math.min(input.timeoutMs ?? 1, 1),
+            ...(input.timeoutMs !== undefined
+              ? { timeoutMs: input.timeoutMs }
+              : {}),
           };
           const response = await embedBridge.events(req, ctx.signal);
           return okResult({ ...response });

@@ -114,7 +114,11 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
       await readEntryQuery.execute(
         initial,
         {},
-        { sessionId: null, revision: 0 },
+        {
+          sessionId: null,
+          revision: 0,
+          signal: new AbortController().signal,
+        },
       ),
     ).toEqual({
       content: [],
@@ -123,7 +127,11 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
     const shown = await showNoteQuery.execute(
       initial,
       {},
-      { sessionId: null, revision: 0 },
+      {
+        sessionId: null,
+        revision: 0,
+        signal: new AbortController().signal,
+      },
     );
     expect(shown.structuredContent).toMatchObject({
       model: initial,

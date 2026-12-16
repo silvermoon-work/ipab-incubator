@@ -407,28 +407,8 @@ export function EmbeddedDeliverableFrame({
             }
             return response;
           },
-          async events(req, eventOptions) {
-            const response = await transportClient.embedEvents({
-              ...req,
-              timeoutMs: 1,
-            });
-            if (response.events.length === 0) {
-              const signal = eventOptions?.signal;
-              if (!signal?.aborted) {
-                await new Promise<void>((resolve) => {
-                  const timer = setTimeout(() => {
-                    signal?.removeEventListener("abort", onAbort);
-                    resolve();
-                  }, 400);
-                  const onAbort = () => {
-                    clearTimeout(timer);
-                    resolve();
-                  };
-                  signal?.addEventListener("abort", onAbort, { once: true });
-                });
-              }
-            }
-            return response;
+          events(req) {
+            return transportClient.embedEvents(req);
           },
         },
         onStateChange(nextState: EmbeddedSessionFrameState) {
