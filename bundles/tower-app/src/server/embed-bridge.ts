@@ -335,35 +335,50 @@ export function createEmbedChannelBridge(
     }
   };
 
-  const shutdownAll = async (graceMs: number): Promise<void> => {
-    const ids = [...activeEmbedIds];
-    if (ids.length === 0) return;
-
-    const effectiveGrace = Math.max(100, graceMs);
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort();
-    }, effectiveGrace);
-
-    try {
-      const detachPromises = ids.map((embedId) =>
-        callChannel<EmbedDetachResult>(
-          "detach",
-          {
-            embedId,
-            dirtyPolicy: "negotiate-close",
-            graceMs: effectiveGrace,
-          },
-          controller.signal,
-        ).catch(() => undefined),
-      );
-      await Promise.allSettled(detachPromises);
-    } finally {
-      clearTimeout(timer);
-      for (const id of ids) {
-        activeEmbedIds.delete(id);
+  const closeChannel = async (): Promise<void> => {
+    const ch = channel;
+    channel = null;
+    channelOpening = null;
+    if (ch && !ch.closed) {
+      try {
+        await ch.close("parent_shutdown");
+      } catch {
+        // Ignore close errors during shutdown.
       }
     }
+    rejectAllPending("Embed channel closed during shutdown.");
+  };
+
+  const shutdownAll = async (graceMs: number): Promise<void> => {
+    const ids = [...activeEmbedIds];
+    if (ids.length > 0) {
+      const effectiveGrace = Math.max(100, graceMs);
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort();
+      }, effectiveGrace);
+
+      try {
+        const detachPromises = ids.map((embedId) =>
+          callChannel<EmbedDetachResult>(
+            "detach",
+            {
+              embedId,
+              dirtyPolicy: "negotiate-close",
+              graceMs: effectiveGrace,
+            },
+            controller.signal,
+          ).catch(() => undefined),
+        );
+        await Promise.allSettled(detachPromises);
+      } finally {
+        clearTimeout(timer);
+        for (const id of ids) {
+          activeEmbedIds.delete(id);
+        }
+      }
+    }
+    await closeChannel();
   };
 
   return {

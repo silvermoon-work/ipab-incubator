@@ -138,6 +138,13 @@ export function describeEmbedError(
         detail:
           "该交付物绑定的 App 为无头（headless）模式，仅支持 MCP 工具访问。",
       };
+    case "EMBED_INIT_TIMEOUT":
+      return {
+        title: "嵌入式子 App 初始化超时（EMBED_INIT_TIMEOUT）",
+        detail:
+          fallbackMessage ||
+          "子 App 在超时预算内未能完成启动或视图握手，可重试切换该层或使用下方独立命令打开。",
+      };
     case "EMBED_REVOKED":
       return {
         title: "嵌入会话权限已回收（EMBED_REVOKED）",
