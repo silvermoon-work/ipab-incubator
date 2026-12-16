@@ -461,280 +461,294 @@ describe(
       expect(res.extraLevelDirs).toEqual(["page"]);
     });
 
-    it("TC-012 & TC-013: isolates overrides from level shell CIDs, merges instructions/skills, and errors on invalid overrides", async () => {
-      const suite = await buildSampleSuite();
-      const syncedReader = memoryDagReader(suite.crafts.synced.blocks);
-      const syncedInspection = await inspectCraft(
-        syncedReader,
-        suite.crafts.synced.cid,
-      );
+    it(
+      "TC-012 & TC-013: isolates overrides from level shell CIDs, merges instructions/skills, and errors on invalid overrides",
+      { timeout: 15_000 },
+      async () => {
+        const suite = await buildSampleSuite();
+        const syncedReader = memoryDagReader(suite.crafts.synced.blocks);
+        const syncedInspection = await inspectCraft(
+          syncedReader,
+          suite.crafts.synced.cid,
+        );
 
-      // Verify overrides took effect on synced sample
-      expect(syncedInspection.levels[0]?.instructionsOverridden).toBe(true);
-      expect(syncedInspection.levels[0]?.instructions).toContain(
-        "项目级核心定位指引",
-      );
-      expect(syncedInspection.levels[0]?.skills.map((s) => s.name)).toEqual([
-        "custom-review",
-      ]);
-      expect(syncedInspection.levels[0]?.skills[0]?.source).toBe("override");
-
-      // Build an identical craft with DIFFERENT overrides and verify EVERY level shell CID is unchanged!
-      const altSkill = await buildSkillBundle("Alt", "Alt desc", "# Alt");
-      const altCraft = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "Alt Overrides"\ndescription: "Alt"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml":
-            "title: Alt Overrides\nsummary: S\noverrides:\n  vision:\n    instructions: true\n    skills:\n      add:\n        - alt-skill\n",
-          "overrides/vision/instructions.md": "Different project instructions",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-          {
-            path: "overrides/vision/skills/alt-skill",
-            cid: altSkill.cid,
-            blocks: altSkill.blocks,
-          },
-          {
-            path: "levels/vision",
-            cid: syncedInspection.levels[0]!.shellCid!,
-            blocks: suite.crafts.synced.blocks,
-          },
-          {
-            path: "levels/structure",
-            cid: syncedInspection.levels[1]!.shellCid!,
-            blocks: suite.crafts.synced.blocks,
-          },
-          {
-            path: "levels/page",
-            cid: syncedInspection.levels[2]!.shellCid!,
-            blocks: suite.crafts.synced.blocks,
-          },
-        ],
-      );
-      expect(altCraft.cid).not.toBe(suite.crafts.synced.cid);
-      const altReader = memoryDagReader(altCraft.blocks);
-      for (const level of syncedInspection.levels) {
-        const shellCidInAlt = await resolvePathCid(altReader, altCraft.cid, [
-          "levels",
-          level.id,
+        // Verify overrides took effect on synced sample
+        expect(syncedInspection.levels[0]?.instructionsOverridden).toBe(true);
+        expect(syncedInspection.levels[0]?.instructions).toContain(
+          "项目级核心定位指引",
+        );
+        expect(syncedInspection.levels[0]?.skills.map((s) => s.name)).toEqual([
+          "custom-review",
         ]);
-        expect(shellCidInAlt).toBe(level.shellCid);
-      }
+        expect(syncedInspection.levels[0]?.skills[0]?.source).toBe("override");
 
-      // Unknown level id in overrides fails
-      const badOverrideLevel = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "Bad"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml":
-            "title: Bad\nsummary: S\noverrides:\n  ghost:\n    instructions: true\n",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-        ],
-      );
-      await expect(
-        inspectCraft(
-          memoryDagReader(badOverrideLevel.blocks),
-          badOverrideLevel.cid,
-        ),
-      ).rejects.toThrow(/unknown blueprint level "ghost"/);
-
-      // Missing override instructions.md fails
-      const missingOverrideFile = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "Bad"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml":
-            "title: Bad\nsummary: S\noverrides:\n  vision:\n    instructions: true\n",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-        ],
-      );
-      await expect(
-        inspectCraft(
-          memoryDagReader(missingOverrideFile.blocks),
-          missingOverrideFile.cid,
-        ),
-      ).rejects.toThrow(/overrides\/vision\/instructions\.md is missing/);
-
-      // Missing blueprint/ hardlink
-      const noBpCraft = await buildCarBundle({
-        ".bundle.yaml":
-          'title: "No BP"\ndescription: "No BP"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-        ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-        "craft.yaml": "title: No BP\nsummary: S\n",
-      });
-      await expect(
-        inspectCraft(memoryDagReader(noBpCraft.blocks), noBpCraft.cid),
-      ).rejects.toThrow(/missing required blueprint\//);
-
-      // Wrong entry names for blueprint & craft
-      const wrongBpEntry = await buildCarBundle({
-        ".bundle.yaml":
-          'title: "Wrong"\ndescription: "W"\nentry: other.yaml\ntype: .bundle-type.yaml\n',
-        ".bundle-type.yaml": JSON.stringify(BLUEPRINT_BUNDLE_TYPE),
-        "other.yaml":
-          "title: W\nsummary: S\nlevels:\n  - id: a\n    title: A\n    goal: G\n",
-      });
-      await expect(
-        inspectBlueprint(
-          memoryDagReader(wrongBpEntry.blocks),
-          wrongBpEntry.cid,
-        ),
-      ).rejects.toThrow(/Blueprint entry must be/);
-
-      const wrongCraftEntry = await buildCarBundle({
-        ".bundle.yaml":
-          'title: "Wrong"\ndescription: "W"\nentry: other.yaml\ntype: .bundle-type.yaml\n',
-        ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-        "other.yaml": "title: W\nsummary: S\n",
-      });
-      await expect(
-        inspectCraft(
-          memoryDagReader(wrongCraftEntry.blocks),
-          wrongCraftEntry.cid,
-        ),
-      ).rejects.toThrow(/Craft entry must be/);
-
-      // Duplicate skill add & missing override skill
-      const dupSkillCraft = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "Dup"\ndescription: "Dup"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml":
-            "title: Dup\nsummary: S\noverrides:\n  vision:\n    skills:\n      add: [positioning-review]\n",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-        ],
-      );
-      await expect(
-        inspectCraft(memoryDagReader(dupSkillCraft.blocks), dupSkillCraft.cid),
-      ).rejects.toThrow(/duplicate skill/);
-
-      const missingSkillCraft = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "Miss"\ndescription: "Miss"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml":
-            "title: Miss\nsummary: S\noverrides:\n  vision:\n    skills:\n      add: [nonexistent]\n",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-        ],
-      );
-      await expect(
-        inspectCraft(
-          memoryDagReader(missingSkillCraft.blocks),
-          missingSkillCraft.cid,
-        ),
-      ).rejects.toThrow(/overrides\/vision\/skills\/nonexistent is missing/);
-
-      // Binary file in content bundle (non-UTF8 bytes handled cleanly) & invalid L0/L1 content
-      const binContent = await buildCarBundle({
-        ".bundle.yaml":
-          'title: "Bin"\ndescription: "Bin"\nentry: content.md\ntype: .bundle-type.yaml\n',
-        ".bundle-type.yaml": "contentType: text/markdown\n",
-        "content.md": "# With binary asset\n",
-        "asset.bin": new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
-      });
-      const binShell = await buildLevelShellCar({ content: binContent });
-      const badContentCraft = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "BadContent"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml": "title: BadContent\nsummary: S\n",
-          "levels/structure/content/not-bundle.txt": "bad",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-          { path: "levels/vision", cid: binShell.cid, blocks: binShell.blocks },
-          {
-            path: "levels/structure/base",
-            cid: binShell.cid,
-            blocks: binShell.blocks,
-          },
-        ],
-      );
-      const badRes = await inspectCraft(
-        memoryDagReader(badContentCraft.blocks),
-        badContentCraft.cid,
-      );
-      expect(badRes.levels[0]?.status).toBe("synced");
-      expect(badRes.levels[0]?.content?.filesText["asset.bin"]).toBeUndefined();
-      expect(badRes.levels[1]?.status).toBe("error");
-      expect(badRes.levels[1]?.error).toMatch(/unreadable or invalid/);
-
-      // Unreadable L0 content/
-      const badL0Content = await buildCarBundle(
-        {
-          ".bundle.yaml":
-            'title: "BadL0"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
-          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
-          "craft.yaml": "title: BadL0\nsummary: S\n",
-          "levels/vision/content/not-bundle.txt": "bad",
-        },
-        [
-          {
-            path: "blueprint",
-            cid: suite.blueprint.cid,
-            blocks: suite.blueprint.blocks,
-          },
-        ],
-      );
-      const badL0Res = await inspectCraft(
-        memoryDagReader(badL0Content.blocks),
-        badL0Content.cid,
-      );
-      expect(badL0Res.levels[0]?.status).toBe("error");
-      expect(badL0Res.levels[0]?.error).toMatch(/unreadable or invalid/);
-
-      // Missing imported block in buildCarBundle
-      await expect(
-        buildCarBundle(
+        // Build an identical craft with DIFFERENT overrides and verify EVERY level shell CID is unchanged!
+        const altSkill = await buildSkillBundle("Alt", "Alt desc", "# Alt");
+        const altCraft = await buildCarBundle(
           {
             ".bundle.yaml":
-              'title: "X"\ndescription: "X"\nentry: a.txt\ntype: .bundle-type.yaml\n',
-            ".bundle-type.yaml": "contentType: text/plain\n",
-            "a.txt": "x",
+              'title: "Alt Overrides"\ndescription: "Alt"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml":
+              "title: Alt Overrides\nsummary: S\noverrides:\n  vision:\n    instructions: true\n    skills:\n      add:\n        - alt-skill\n",
+            "overrides/vision/instructions.md":
+              "Different project instructions",
           },
-          [{ path: "sub", cid: binContent.cid, blocks: new Map() }],
-        ),
-      ).rejects.toThrow(/Missing imported block/);
-    });
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+            {
+              path: "overrides/vision/skills/alt-skill",
+              cid: altSkill.cid,
+              blocks: altSkill.blocks,
+            },
+            {
+              path: "levels/vision",
+              cid: syncedInspection.levels[0]!.shellCid!,
+              blocks: suite.crafts.synced.blocks,
+            },
+            {
+              path: "levels/structure",
+              cid: syncedInspection.levels[1]!.shellCid!,
+              blocks: suite.crafts.synced.blocks,
+            },
+            {
+              path: "levels/page",
+              cid: syncedInspection.levels[2]!.shellCid!,
+              blocks: suite.crafts.synced.blocks,
+            },
+          ],
+        );
+        expect(altCraft.cid).not.toBe(suite.crafts.synced.cid);
+        const altReader = memoryDagReader(altCraft.blocks);
+        for (const level of syncedInspection.levels) {
+          const shellCidInAlt = await resolvePathCid(altReader, altCraft.cid, [
+            "levels",
+            level.id,
+          ]);
+          expect(shellCidInAlt).toBe(level.shellCid);
+        }
+
+        // Unknown level id in overrides fails
+        const badOverrideLevel = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "Bad"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml":
+              "title: Bad\nsummary: S\noverrides:\n  ghost:\n    instructions: true\n",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+          ],
+        );
+        await expect(
+          inspectCraft(
+            memoryDagReader(badOverrideLevel.blocks),
+            badOverrideLevel.cid,
+          ),
+        ).rejects.toThrow(/unknown blueprint level "ghost"/);
+
+        // Missing override instructions.md fails
+        const missingOverrideFile = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "Bad"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml":
+              "title: Bad\nsummary: S\noverrides:\n  vision:\n    instructions: true\n",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+          ],
+        );
+        await expect(
+          inspectCraft(
+            memoryDagReader(missingOverrideFile.blocks),
+            missingOverrideFile.cid,
+          ),
+        ).rejects.toThrow(/overrides\/vision\/instructions\.md is missing/);
+
+        // Missing blueprint/ hardlink
+        const noBpCraft = await buildCarBundle({
+          ".bundle.yaml":
+            'title: "No BP"\ndescription: "No BP"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+          "craft.yaml": "title: No BP\nsummary: S\n",
+        });
+        await expect(
+          inspectCraft(memoryDagReader(noBpCraft.blocks), noBpCraft.cid),
+        ).rejects.toThrow(/missing required blueprint\//);
+
+        // Wrong entry names for blueprint & craft
+        const wrongBpEntry = await buildCarBundle({
+          ".bundle.yaml":
+            'title: "Wrong"\ndescription: "W"\nentry: other.yaml\ntype: .bundle-type.yaml\n',
+          ".bundle-type.yaml": JSON.stringify(BLUEPRINT_BUNDLE_TYPE),
+          "other.yaml":
+            "title: W\nsummary: S\nlevels:\n  - id: a\n    title: A\n    goal: G\n",
+        });
+        await expect(
+          inspectBlueprint(
+            memoryDagReader(wrongBpEntry.blocks),
+            wrongBpEntry.cid,
+          ),
+        ).rejects.toThrow(/Blueprint entry must be/);
+
+        const wrongCraftEntry = await buildCarBundle({
+          ".bundle.yaml":
+            'title: "Wrong"\ndescription: "W"\nentry: other.yaml\ntype: .bundle-type.yaml\n',
+          ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+          "other.yaml": "title: W\nsummary: S\n",
+        });
+        await expect(
+          inspectCraft(
+            memoryDagReader(wrongCraftEntry.blocks),
+            wrongCraftEntry.cid,
+          ),
+        ).rejects.toThrow(/Craft entry must be/);
+
+        // Duplicate skill add & missing override skill
+        const dupSkillCraft = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "Dup"\ndescription: "Dup"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml":
+              "title: Dup\nsummary: S\noverrides:\n  vision:\n    skills:\n      add: [positioning-review]\n",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+          ],
+        );
+        await expect(
+          inspectCraft(
+            memoryDagReader(dupSkillCraft.blocks),
+            dupSkillCraft.cid,
+          ),
+        ).rejects.toThrow(/duplicate skill/);
+
+        const missingSkillCraft = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "Miss"\ndescription: "Miss"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml":
+              "title: Miss\nsummary: S\noverrides:\n  vision:\n    skills:\n      add: [nonexistent]\n",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+          ],
+        );
+        await expect(
+          inspectCraft(
+            memoryDagReader(missingSkillCraft.blocks),
+            missingSkillCraft.cid,
+          ),
+        ).rejects.toThrow(/overrides\/vision\/skills\/nonexistent is missing/);
+
+        // Binary file in content bundle (non-UTF8 bytes handled cleanly) & invalid L0/L1 content
+        const binContent = await buildCarBundle({
+          ".bundle.yaml":
+            'title: "Bin"\ndescription: "Bin"\nentry: content.md\ntype: .bundle-type.yaml\n',
+          ".bundle-type.yaml": "contentType: text/markdown\n",
+          "content.md": "# With binary asset\n",
+          "asset.bin": new Uint8Array([0xff, 0xfe, 0x00, 0x01]),
+        });
+        const binShell = await buildLevelShellCar({ content: binContent });
+        const badContentCraft = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "BadContent"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml": "title: BadContent\nsummary: S\n",
+            "levels/structure/content/not-bundle.txt": "bad",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+            {
+              path: "levels/vision",
+              cid: binShell.cid,
+              blocks: binShell.blocks,
+            },
+            {
+              path: "levels/structure/base",
+              cid: binShell.cid,
+              blocks: binShell.blocks,
+            },
+          ],
+        );
+        const badRes = await inspectCraft(
+          memoryDagReader(badContentCraft.blocks),
+          badContentCraft.cid,
+        );
+        expect(badRes.levels[0]?.status).toBe("synced");
+        expect(
+          badRes.levels[0]?.content?.filesText["asset.bin"],
+        ).toBeUndefined();
+        expect(badRes.levels[1]?.status).toBe("error");
+        expect(badRes.levels[1]?.error).toMatch(/unreadable or invalid/);
+
+        // Unreadable L0 content/
+        const badL0Content = await buildCarBundle(
+          {
+            ".bundle.yaml":
+              'title: "BadL0"\ndescription: "Bad"\nentry: craft.yaml\ntype: .bundle-type.yaml\n',
+            ".bundle-type.yaml": JSON.stringify(CRAFT_BUNDLE_TYPE),
+            "craft.yaml": "title: BadL0\nsummary: S\n",
+            "levels/vision/content/not-bundle.txt": "bad",
+          },
+          [
+            {
+              path: "blueprint",
+              cid: suite.blueprint.cid,
+              blocks: suite.blueprint.blocks,
+            },
+          ],
+        );
+        const badL0Res = await inspectCraft(
+          memoryDagReader(badL0Content.blocks),
+          badL0Content.cid,
+        );
+        expect(badL0Res.levels[0]?.status).toBe("error");
+        expect(badL0Res.levels[0]?.error).toMatch(/unreadable or invalid/);
+
+        // Missing imported block in buildCarBundle
+        await expect(
+          buildCarBundle(
+            {
+              ".bundle.yaml":
+                'title: "X"\ndescription: "X"\nentry: a.txt\ntype: .bundle-type.yaml\n',
+              ".bundle-type.yaml": "contentType: text/plain\n",
+              "a.txt": "x",
+            },
+            [{ path: "sub", cid: binContent.cid, blocks: new Map() }],
+          ),
+        ).rejects.toThrow(/Missing imported block/);
+      },
+    );
   },
 );

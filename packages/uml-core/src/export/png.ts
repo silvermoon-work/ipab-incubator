@@ -18,10 +18,16 @@ export const PREVIEW_THUMBNAIL_MAX_BYTES = 524_288;
 export const DEFAULT_PREVIEW_THUMBNAIL_MAX_WIDTH = 960;
 export const DEFAULT_PREVIEW_THUMBNAIL_MAX_HEIGHT = 640;
 export const DEFAULT_PREVIEW_THUMBNAIL_MAX_SCALE = 1.5;
+export const PREVIEW_SNAPSHOT_MAX_COUNT = 64;
+export const PREVIEW_SNAPSHOT_MAX_SVG_BYTES = 524_288;
+export const PREVIEW_SNAPSHOT_MAX_RASTER_BYTES = 1_048_576;
 
 const MAX_DOWNSCALE_ATTEMPTS = 5;
 const DOWNSCALE_FACTOR = 0.72;
 const MAX_PREVIEW_ALT_LENGTH = 256;
+const MAX_PREVIEW_TITLE_LENGTH = 200;
+const MAX_PREVIEW_DIMENSION = 16_384;
+const MAX_SNAPSHOT_ID_LENGTH = 64;
 
 export interface RenderSvgToPngOptions {
   targetWidth?: number;
@@ -62,6 +68,27 @@ export interface RenderPreviewThumbnailResult {
   viewTitle: string;
   alt: string;
   downscaled: boolean;
+}
+
+export interface RenderPreviewSnapshotsOptions {
+  maxSnapshots?: number;
+  maxSvgBytes?: number;
+  maxRasterBytes?: number;
+  padding?: number;
+  background?: string;
+}
+
+export interface RenderPreviewSnapshotItem {
+  id: string;
+  title: string;
+  alt: string;
+  width: number;
+  height: number;
+  extension: "svg" | "png";
+  mimeType: "image/svg+xml" | "image/png";
+  bytes: Uint8Array;
+  viewId: string;
+  viewKind: "state" | "sequence";
 }
 
 let initPromise: Promise<Uint8Array[]> | undefined;
@@ -325,5 +352,120 @@ export async function renderDocumentPreviewThumbnail(
   throw new Error(
     `Rendered UML preview thumbnail exceeds maximum size of ${String(maxBytes)} bytes.`,
   );
+}
+
+function normalizeSnapshotId(
+  rawId: string,
+  index: number,
+  seen: Set<string>,
+): string {
+  const cleaned = rawId
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gu, "-")
+    .replace(/^[^a-z0-9]+/u, "")
+    .slice(0, MAX_SNAPSHOT_ID_LENGTH);
+  const base = cleaned || `view-${String(index + 1)}`;
+  if (!seen.has(base)) {
+    seen.add(base);
+    return base;
+  }
+  for (let suffix = 2; ; suffix += 1) {
+    const tag = `-${String(suffix)}`;
+    const candidate = `${base.slice(0, MAX_SNAPSHOT_ID_LENGTH - tag.length)}${tag}`;
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      return candidate;
+    }
+  }
+}
+
+/**
+ * Render ordered multi-view Bundle Preview snapshots for every view in a UML
+ * document. Emits lossless Safe Static SVG (`image/svg+xml`) by default and
+ * automatically falls back to raster PNG (`image/png`) if an individual view's
+ * SVG exceeds the SVG byte budget.
+ */
+export async function renderDocumentPreviewSnapshots(
+  doc: UmlDocument,
+  options: RenderPreviewSnapshotsOptions = {},
+): Promise<RenderPreviewSnapshotItem[]> {
+  if (doc.views.length === 0) {
+    return [];
+  }
+
+  const maxSnapshots = Math.max(
+    1,
+    Math.round(options.maxSnapshots ?? PREVIEW_SNAPSHOT_MAX_COUNT),
+  );
+  const maxSvgBytes = Math.max(
+    1,
+    Math.round(options.maxSvgBytes ?? PREVIEW_SNAPSHOT_MAX_SVG_BYTES),
+  );
+  const maxRasterBytes = Math.max(
+    1,
+    Math.round(options.maxRasterBytes ?? PREVIEW_SNAPSHOT_MAX_RASTER_BYTES),
+  );
+  const padding = options.padding ?? DEFAULT_SNAPSHOT_PADDING;
+  const seenIds = new Set<string>();
+  const items: RenderPreviewSnapshotItem[] = [];
+  const encoder = new TextEncoder();
+
+  for (let i = 0; i < Math.min(doc.views.length, maxSnapshots); i += 1) {
+    const view = doc.views[i]!;
+    const id = normalizeSnapshotId(view.id, i, seenIds);
+    const rawTitle = view.title.trim() || view.id;
+    const title = truncateText(rawTitle, MAX_PREVIEW_TITLE_LENGTH);
+    const alt = truncateText(
+      `UML ${view.kind} diagram: ${rawTitle}`,
+      MAX_PREVIEW_ALT_LENGTH,
+    );
+    const svgResult = exportSvg(doc, { viewId: view.id, padding });
+    const svgBytes = encoder.encode(svgResult.svg);
+
+    if (svgBytes.byteLength <= maxSvgBytes) {
+      items.push({
+        id,
+        title,
+        alt,
+        width: clamp(Math.round(svgResult.width), 1, MAX_PREVIEW_DIMENSION),
+        height: clamp(Math.round(svgResult.height), 1, MAX_PREVIEW_DIMENSION),
+        extension: "svg",
+        mimeType: "image/svg+xml",
+        bytes: svgBytes,
+        viewId: view.id,
+        viewKind: view.kind,
+      });
+      continue;
+    }
+
+    const fallback = await renderDocumentPreviewThumbnail(doc, {
+      viewId: view.id,
+      maxWidth: DEFAULT_SNAPSHOT_MAX_WIDTH,
+      maxHeight: DEFAULT_SNAPSHOT_MAX_WIDTH,
+      maxBytes: maxRasterBytes,
+      padding,
+      ...(options.background !== undefined
+        ? { background: options.background }
+        : {}),
+    });
+    /* c8 ignore next 3 */
+    if (fallback === null) {
+      continue;
+    }
+    items.push({
+      id,
+      title,
+      alt,
+      width: fallback.width,
+      height: fallback.height,
+      extension: "png",
+      mimeType: "image/png",
+      bytes: fallback.png,
+      viewId: view.id,
+      viewKind: view.kind,
+    });
+  }
+
+  return items;
 }
 import { createHash } from "node:crypto";

@@ -11,10 +11,13 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
+import { validateSnapshotBytes } from "@ipab/bundle/data";
 import { prepareApp } from "@ipab/cli/devtools";
-import { createCardPreviewPatch } from "@ipab/open-sdk/editor";
 import { createOrderCheckoutSampleDocument } from "@ipab/uml-core";
-import { renderDocumentPreviewThumbnail } from "@ipab/uml-core/render";
+import {
+  renderDocumentPreviewSnapshots,
+  renderDocumentPreviewThumbnail,
+} from "@ipab/uml-core/render";
 import { build as buildEsbuild } from "esbuild";
 import { build as buildVite } from "vite";
 
@@ -150,28 +153,46 @@ export async function buildApp() {
       join(sampleDir, "diagram.json"),
       `${JSON.stringify(sampleDoc, null, 2)}\n`,
     );
-    const sampleThumb = await renderDocumentPreviewThumbnail(sampleDoc);
-    if (!sampleThumb) {
+    const [sampleThumb, sampleSnapshots] = await Promise.all([
+      renderDocumentPreviewThumbnail(sampleDoc),
+      renderDocumentPreviewSnapshots(sampleDoc),
+    ]);
+    if (!sampleThumb || sampleSnapshots.length === 0) {
       throw new Error(
-        "Failed to render preview thumbnail for order-checkout sample.",
+        "Failed to render preview thumbnail/snapshots for order-checkout sample.",
       );
     }
-    const samplePreviewPatch = createCardPreviewPatch({
-      previewPath: samplePreviewPath,
-      preview: {
-        title: sampleDoc.title,
-        description: sampleDoc.description ?? "",
-        layout: "large",
-        thumbnail: {
-          path: "preview/thumbnail.png",
-          alt: sampleThumb.alt,
-          width: sampleThumb.width,
-          height: sampleThumb.height,
-        },
-      },
-      thumbnailBytes: sampleThumb.png,
-    });
-    for (const [relPath, content] of Object.entries(samplePreviewPatch)) {
+    const previewLines = [
+      `title: ${JSON.stringify(sampleDoc.title)}`,
+      `description: ${JSON.stringify(sampleDoc.description ?? "")}`,
+      "layout: large",
+      "thumbnail:",
+      '  path: "preview/thumbnail.png"',
+      `  alt: ${JSON.stringify(sampleThumb.alt)}`,
+      `  width: ${String(sampleThumb.width)}`,
+      `  height: ${String(sampleThumb.height)}`,
+      "snapshots:",
+    ];
+    const samplePreviewFiles = {
+      "preview/thumbnail.png": sampleThumb.png,
+    };
+    for (const snap of sampleSnapshots) {
+      const snapPath = `preview/snapshots/${snap.id}.${snap.extension}`;
+      validateSnapshotBytes(snap.bytes, snapPath);
+      previewLines.push(
+        `  - id: ${JSON.stringify(snap.id)}`,
+        `    path: ${JSON.stringify(snapPath)}`,
+        `    title: ${JSON.stringify(snap.title)}`,
+        `    alt: ${JSON.stringify(snap.alt)}`,
+        `    width: ${String(snap.width)}`,
+        `    height: ${String(snap.height)}`,
+      );
+      samplePreviewFiles[snapPath] = snap.bytes;
+    }
+    samplePreviewFiles[samplePreviewPath] = new TextEncoder().encode(
+      `${previewLines.join("\n")}\n`,
+    );
+    for (const [relPath, content] of Object.entries(samplePreviewFiles)) {
       const target = join(sampleDir, relPath);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, content);

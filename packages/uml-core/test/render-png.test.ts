@@ -8,6 +8,7 @@ import {
 import {
   OPEN_SDK_MAX_TOOL_RESULT_BYTES,
   PREVIEW_THUMBNAIL_MAX_BYTES,
+  renderDocumentPreviewSnapshots,
   renderDocumentPreviewThumbnail,
   renderSvgToPng,
   renderViewSnapshot,
@@ -326,6 +327,52 @@ describe(
       await expect(
         renderDocumentPreviewThumbnail(doc, { viewId: "unknown-view" }),
       ).rejects.toThrow(/not found/);
+    });
+
+    it("renders ordered multi-view SVG snapshots, deduplicates IDs, handles empty docs, and falls back to PNG when SVG exceeds budget", async () => {
+      const doc = createOrderCheckoutSampleDocument();
+      const snapshots = await renderDocumentPreviewSnapshots(doc);
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots[0]).toMatchObject({
+        id: "view-order-state",
+        viewId: "view-order-state",
+        viewKind: "state",
+        extension: "svg",
+        mimeType: "image/svg+xml",
+      });
+      expect(snapshots[1]).toMatchObject({
+        id: "view-checkout-seq",
+        viewId: "view-checkout-seq",
+        viewKind: "sequence",
+        extension: "svg",
+        mimeType: "image/svg+xml",
+      });
+      expect(new TextDecoder().decode(snapshots[0]!.bytes)).toContain("<svg");
+
+      // Empty 0-view document returns []
+      const emptyDoc = createOrderCheckoutSampleDocument();
+      emptyDoc.views = [];
+      expect(await renderDocumentPreviewSnapshots(emptyDoc)).toEqual([]);
+
+      // Normalizes non-conforming and colliding view IDs
+      const messyDoc = createOrderCheckoutSampleDocument();
+      messyDoc.views[0]!.id = "!!!";
+      messyDoc.views[1]!.id = "View-1";
+      const normalized = await renderDocumentPreviewSnapshots(messyDoc);
+      expect(normalized.map((s) => s.id)).toEqual(["view-1", "view-1-2"]);
+
+      // Falls back to raster PNG when SVG exceeds tight maxSvgBytes
+      const rasterFallback = await renderDocumentPreviewSnapshots(doc, {
+        maxSnapshots: 1,
+        maxSvgBytes: 64,
+        background: "#ffffff",
+      });
+      expect(rasterFallback).toHaveLength(1);
+      expect(rasterFallback[0]!.extension).toBe("png");
+      expect(rasterFallback[0]!.mimeType).toBe("image/png");
+      const ihdr = readPngIhdrDimensions(Buffer.from(rasterFallback[0]!.bytes));
+      expect(rasterFallback[0]!.width).toBe(ihdr.width);
+      expect(rasterFallback[0]!.height).toBe(ihdr.height);
     });
   },
 );

@@ -5,6 +5,7 @@ import {
   detectSafeThumbnailMime,
   parseBundleManifest,
   parseBundlePreview,
+  validateSnapshotBytes,
 } from "@ipab/bundle/data";
 import {
   parseUmlDocument,
@@ -98,6 +99,37 @@ describe(
             samplePreview.thumbnail!.path,
           ),
         ).toBe("image/png");
+        expect(samplePreview.snapshots).toHaveLength(2);
+        const initialStateSnap = samplePreview.snapshots!.find(
+          (s) => s.id === "view-order-state",
+        );
+        const initialSeqSnap = samplePreview.snapshots!.find(
+          (s) => s.id === "view-checkout-seq",
+        );
+        expect(initialStateSnap?.path).toBe(
+          "preview/snapshots/view-order-state.svg",
+        );
+        expect(initialSeqSnap?.path).toBe(
+          "preview/snapshots/view-checkout-seq.svg",
+        );
+        const initialStateSvgBytes = await readFile(
+          join(extractedSample, initialStateSnap!.path),
+        );
+        const initialSeqSvgBytes = await readFile(
+          join(extractedSample, initialSeqSnap!.path),
+        );
+        expect(
+          validateSnapshotBytes(
+            new Uint8Array(initialStateSvgBytes),
+            initialStateSnap!.path,
+          ),
+        ).toBe("image/svg+xml");
+        expect(
+          validateSnapshotBytes(
+            new Uint8Array(initialSeqSvgBytes),
+            initialSeqSnap!.path,
+          ),
+        ).toBe("image/svg+xml");
 
         // Start real zero-port Daemon session with uml-editor
         const started = await work.client.callTool({
@@ -322,6 +354,23 @@ describe(
         expect(Buffer.compare(updatedThumbBytes, initialThumbBytes)).not.toBe(
           0,
         );
+        expect(savedPreview.snapshots).toHaveLength(2);
+        const updatedStateSnap = savedPreview.snapshots!.find(
+          (s) => s.id === "view-order-state",
+        );
+        const updatedStateSvgBytes = await readFile(
+          join(exportedDir, updatedStateSnap!.path),
+        );
+        expect(
+          validateSnapshotBytes(
+            new Uint8Array(updatedStateSvgBytes),
+            updatedStateSnap!.path,
+          ),
+        ).toBe("image/svg+xml");
+        expect(
+          Buffer.compare(updatedStateSvgBytes, initialStateSvgBytes),
+        ).not.toBe(0);
+        expect(updatedStateSvgBytes.toString("utf8")).toContain("Cancelled");
 
         // Close session and confirm it submits saved.bundleCid
         const closed = await work.client.callTool({

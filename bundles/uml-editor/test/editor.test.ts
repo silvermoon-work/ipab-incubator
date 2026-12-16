@@ -3,6 +3,7 @@ import {
   detectSafeThumbnailMime,
   encodeSchema,
   parseBundlePreview,
+  validateSnapshotBytes,
 } from "@ipab/bundle/data";
 import {
   createOpenSession,
@@ -258,6 +259,14 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
     expect(
       detectSafeThumbnailMime(thumbBytes!, DEFAULT_UML_THUMBNAIL_PATH),
     ).toBe("image/png");
+    expect(parsedPreview.snapshots).toHaveLength(2);
+    for (const snap of parsedPreview.snapshots ?? []) {
+      const snapBytes = patch.files[snap.path];
+      expect(snapBytes).toBeDefined();
+      expect(validateSnapshotBytes(snapBytes!, snap.path)).toBe(
+        "image/svg+xml",
+      );
+    }
 
     const reloaded = await umlEditorCodec.load(makeReader(savedBytes!), {});
     expect(reloaded).toEqual(sample);
@@ -278,15 +287,21 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
     });
     expect(inPlacePatch.previewPath).toBeUndefined();
     expect(inPlacePatch.files["preview/card.yaml"]).toBeDefined();
-    expect(inPlacePatch.files[DEFAULT_UML_THUMBNAIL_PATH]).toBeDefined();
+    expect(inPlacePatch.files["uml-preview/thumbnail.png"]).toBeDefined();
+    expect(
+      inPlacePatch.files["uml-preview/snapshots/view-order-state.svg"],
+    ).toBeDefined();
 
-    // Conflicting previewPath falls back to non-conflicting thumbnail path
+    // Conflicting previewPath falls back to non-conflicting asset directory
     const conflictPatch = await buildUmlCardPreviewPatch(loaded, {
       previewPath: "preview",
     });
     expect(conflictPatch["uml-preview/thumbnail.png"]).toBeDefined();
+    expect(
+      conflictPatch["uml-preview/snapshots/view-checkout-seq.svg"],
+    ).toBeDefined();
 
-    // 0-view document degrades gracefully to compact text-only preview without thumbnail
+    // 0-view document degrades gracefully to compact text-only preview without thumbnail or snapshots
     const emptyDoc = createOrderCheckoutSampleDocument();
     emptyDoc.views = [];
     delete emptyDoc.description;
@@ -296,6 +311,7 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
     );
     expect(emptyPreview.layout).toBe("compact");
     expect(emptyPreview.thumbnail).toBeUndefined();
+    expect(emptyPreview.snapshots).toBeUndefined();
     expect(emptyPreview.description).toBe("Empty UML Studio document");
 
     // Long title & auto-generated description summary

@@ -17,6 +17,7 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
+    "@ipab/bundle": "catalog:",
     "@ipab/open-sdk": "catalog:",
     "@ipab/uml-core": "workspace:*",
     "@xyflow/react": "catalog:",
@@ -25,7 +26,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@ipab/bundle": "catalog:",
     "@ipab/cli": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "@types/jsdom": "catalog:",
