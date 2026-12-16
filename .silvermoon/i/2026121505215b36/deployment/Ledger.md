@@ -164,3 +164,59 @@
      修复 Windows 状态存储同步开销与超时，同时瘦身 Tower 示范 CAR 的目录深度后再复验。
 4. **验收确认**：完成亲手验证并确认处置方案后，告知我明确决定（接受或返工），再按
    `consensus` 策略记录 `deployment` 的 `accept`（`authority: "user"`）。
+
+## macOS 完整端到端复验与用户验收记录（2026-12-16 / 2026-12-17）
+
+- **复验代码快照**：
+  - `be226c9`：`fix(tower-app): upgrade SDK rc.10/rc.6 and fix embed keep-alive, focus dirty, and polling`
+  - `bb840ca`：`chore(tower-app): upgrade @ipab/open-sdk to 0.1.0-rc.11 and restore native embed_events long-polling`
+- **运行环境与依赖**：
+  - macOS，Node
+    `v26.15.0`，`@ipab/cli@0.1.0-rc.25`，`@ipab/mcp-apps-sdk@0.1.0-rc.6`，`@ipab/open-sdk@0.1.0-rc.11`；
+  - 全仓 `pnpm check`（format-check、11 包构建、typecheck、eslint
+    `--max-warnings=0`、test-ci）退出码 `0`。
+- **最新 `local` Swarm 发布产物与绑定**：
+  - `ipab://local/apps/tower-app`：Artifact
+    `bafybeif7gleoyj4dlywjqnxmakmb65iqgcosxvldbr6qjovgr3vggerdla` / Content
+    `bafybeierjkygjyjr63vcqs3locbfl652v6avyelja4hevfgpgsb7ozvgxq`
+  - `ipab://local/apps/open-note`：Artifact
+    `bafybeidicsfituvzkrreuiqau2vqp42wfvnxf4do4j2rlsoghgixw62rlu` / Content
+    `bafybeigocxfax6asyw56qeejkpcneyg4vevhrh5sy2soxijq2rw53pwvle`
+  - `ipab://local/apps/uml-editor`：Artifact
+    `bafybeid5ll2o3sxvzrf3ujh7gmngch3ixj5nhuwnbvelf7lxhf7gv6ut5i` / Content
+    `bafybeics6u6fz2j3nuvnogvjkokh53zkqmquyzewlb5guhmlmzxrqih3yy`
+  - `ipab://local/apps/weekly-draft-editor`：Artifact
+    `bafybeiesy7lbnnujg4vnqy7xcergv4awfpapgqttn6bnooaatxdmq4g3zi` / Content
+    `bafybeic7rcnx6nzcp5maxbjur7gd4ip77fgojhiidjiwmyqove7ywun3nm`
+  - `ipab://local/towers/hetero-demo`：Artifact
+    `bafybeieo7dcceqnaceyumdhtwrp7a5zih7v3rbta7nhkeiok5s64aob2dm` / Content
+    `bafybeieohs6232nonaganh56xdbzkimc3nwmh4tvyvtnemhzn7iytth2ti`
+  - `ipab://local/towers/hetero-reeval`：Artifact
+    `bafybeid4adgmq4opsec6cxum5vpdlghvt3tjycthjklt7k47mr62g3bbry` / Content
+    `bafybeie5zytib352xh4udk6wte4dovkdymm325lgwpxd6fgomzk5m3we5q`
+  - Schema
+    v2 默认绑定：`bafyreihwjjkcyxekpd63zchhutzsl4e6f5fvde6tje3gnufhjahhtewvk4` →
+    `bafybeierjkygjyjr63vcqs3locbfl652v6avyelja4hevfgpgsb7ozvgxq`；Daemon（PID
+    `89525`）已启用
+    `IPAB_SESSION_EMBED_ALLOWLIST=bafybeierjkygjyjr63vcqs3locbfl652v6avyelja4hevfgpgsb7ozvgxq`。
+- **实测验收结果（全部通过）**：
+  1. **三层异构嵌入式渲染与卸载**：在 MCP Apps 内嵌面板打开
+     `ipab://local/towers/hetero-reeval`（会话
+     `22f1edc1-7fb0-4847-bdab-f395e3601e1a`），`embedAvailable: true`；L1（`@ipab/open-note`）、L2（`@ipab/uml-editor`）、L3（`@ipab/weekly-draft-editor`）均正常挂载与卸载。
+  2. **内层 Selection 上下文透传**：升级 `@ipab/mcp-apps-sdk@0.1.0-rc.6` 与
+     `@ipab/open-sdk@0.1.0-rc.10+` 接入
+     `runtime.createEmbeddedSessionHostBridge` 后，用户在 L2 UML Editor 选中
+     `Payment Pending` / `Shipped` 状态节点时，外层 Tower 焦点与内层 UML
+     Selection 上下文同时完整透传给 Agent 且互不覆盖。
+  3. **视图焦点隔离、保活切换与保存按钮**：`set_focus`
+     迁至会话内存态（切层/切 Tab/聚焦不触发 `dirty`）；「保存」按钮联动
+     `meta.dirty`；3 层稳定顺序 LRU Keep-Alive 池与串行 `teardown + embedDetach`
+     消除了切层重载与配额竞态。
+  4. **原生 20s 长轮询并发验证**：升级 `@ipab/open-sdk@0.1.0-rc.11` 恢复原生
+     `embed_events` 长轮询后，实测在 `4,152ms` 长轮询在途期间，`read_tower`
+     仅耗时 `172ms`，无队头阻塞。
+  5. **跨仓跟进项已分离记录**：`ipab`
+     侧已建 Idea 跟踪动态 SQLite 嵌入白名单、Artifact `open/save` CAS 冲突及
+     `maxEmbedsPerParent` 可配置/可关闭上限。
+- **用户验收结论**：用户已在 macOS 实操验证并明确确认验收通过（`consensus`
+  策略，记录 `authority: "user"`）。
