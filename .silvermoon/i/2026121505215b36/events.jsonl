@@ -10,3 +10,5 @@
 {"at":"2026-12-15T07:15:05.487Z","object":"technical-spec","revision":"fd94b5042933b7e02a7297f26b822d216930530c","type":"submit","upstream":"e9e21550ea990da53a5a01604572c11434b70671"}
 {"at":"2026-12-15T07:20:58.673Z","object":"technical-spec","revision":"712917bcfab665eb6eac0895c8a0c41eeb2bf90b","type":"submit","upstream":"e9e21550ea990da53a5a01604572c11434b70671"}
 {"at":"2026-12-16T07:54:49.778Z","object":"technical-spec","revision":"89c3e207e270b7a92e75bc8665903764637f4bbf","type":"submit","upstream":"e9e21550ea990da53a5a01604572c11434b70671"}
+{"at":"2026-12-16T07:57:58.731Z","authority":"user","object":"technical-spec","revision":"89c3e207e270b7a92e75bc8665903764637f4bbf","type":"accept","upstream":"e9e21550ea990da53a5a01604572c11434b70671"}
+{"at":"2026-12-16T07:57:58.733Z","mode":"delegated","object":"test-scope","type":"setCheckpointAcceptance"}
