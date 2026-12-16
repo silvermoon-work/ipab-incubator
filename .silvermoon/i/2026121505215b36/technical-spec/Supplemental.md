@@ -7,80 +7,87 @@
 
 ## 其他补充问题（调研结果与架构方案）
 
-### 补充问题 1：`ipab.embed/v1` 通道服务端接入与 `@ipab/cli@0.1.0-rc.24` 平台边界
+### 补充问题 1：`ipab.embed/v1` 通道服务端接入与 `@ipab/cli@0.1.0-rc.25` 授权机制
 
-#### 源码实测事实（`@ipab/cli@0.1.0-rc.24`）
+#### 源码实测事实（`@ipab/cli@0.1.0-rc.25`）
 
 1. **精确通道与方法契约**（`dist/daemon-embed-session.js`）：
    - 通道名：`IPAB_EMBED_CHANNEL_NAME = "ipab.embed/v1"`，要求能力：`IPAB_EMBED_CAPABILITY = "session.embed"`。
    - 支持标准 JSON-RPC 2.0 请求
      `{ jsonrpc: "2.0", id, method, params }`，**4 个裸方法名**为：
      - `"open"`：`EmbedSessionOpenRequest`（`scoped-app` 仅允许
-       `kind: "target"`；`kind: "session"` 会返回 `EMBED_FORBIDDEN`）→ 返回
-       `EmbedSessionHandle`（`mcp-app` / `web-app` / `none`）。
+       `kind: "target"`；`kind: "session"` 与嵌入内建 `console` 均返回
+       `EMBED_FORBIDDEN`）→ 返回 `EmbedSessionHandle`（`mcp-app` / `web-app` /
+       `none`）。
      - `"rpc"`：`{ embedId, payload: EmbedJsonRpcRequest }` → 转发
-       `tools/call`、`resources/read`、`ui/update-model-context`、`tools/list`、`resources/list`；当
-       `readOnly: true` 时自动拦截写工具并返回 `EMBED_READ_ONLY`。
+       `tools/call`、`resources/read`、`ui/update-model-context`、`tools/list`（仅返回含
+       `app` 可见性的工具）、`resources/list`；当 `readOnly: true`
+       时自动拦截写工具（含
+       `save`/`open_save`/`open_finish`/`save_draft`/`update_draft`/`clear_draft`）并返回
+       `EMBED_READ_ONLY`；可写会话执行 `save`/`open_save` 时，Daemon 内核通过
+       `retainEmbedSave` 自动向父会话移交新保存 Bundle CID 的持有权并填充
+       `snapshot.retainedBundleCid`。
      - `"events"`：`{ embedId, afterSeq?, timeoutMs? }` → 长轮询返回
        `{ embedId, seq, snapshot, events }`。
-     - `"detach"`：`{ embedId, dirtyPolicy?: "negotiate-close" | "keep-detached", graceMs?: number }`
+     - `"detach"`：`{ embedId, dirtyPolicy?: "negotiate-close" | "keep-detached", graceMs? }`
        → 返回 `EmbedDetachResult`。
-   - 默认配额：`maxEmbedDepth: 1`、`maxEmbedsPerParent: 4`、`ephemeralCleanupGraceMs: 1500`。
-2. **重要平台现状披露（`cli@0.1.0-rc.24` 第三方 App 权限缺口）**：
-   经逐行核验 `@ipab/cli@0.1.0-rc.24` 源码：
-   - `ipab.yaml`（`dist/app-authoring.js`）目前仅允许 `entry` / `resources` /
-     `supportedSchemas` / `app` / `build`，尚无 `capabilities` 声明字段；
-   - `DaemonService`（`dist/daemon-api.js:5309,6449`）实例化第三方 Open App 的
-     `ContextHandler` 时 `grantedCapabilities` 默认为空集合，导致第三方 App 调用
-     `context.openChannel("ipab.embed/v1")` 在当前 `rc.24` 生产 Daemon 中会收到
-     `CHANNEL_FORBIDDEN`；
-   - `daemon-static-assets.js`（第 125、292 行）仅对
-     `isSessionEmbedCapable(sessionId)`（当前仅内建 System
-     Console 或测试注入）的宿主 `/ui/r/` 响应放开
-     `frame-src http://127.0.0.1:<port>/ui/r/`，否则默认为 `frame-src 'none'`。
+   - **嵌套与配额约束**（`rc.25` 已移除硬编码
+     `maxEmbedDepth`）：改由每级父 App 独立申请授权 + `validateAttachGraph`
+     图不变量保障（禁止直接自嵌入 `EMBED_SELF_FORBIDDEN`、禁止会话祖先环
+     `EMBED_CYCLE_DETECTED`、禁止任意嵌入路径上出现同名 App
+     `EMBED_SELF_APP_FORBIDDEN`；单父同时活跃含在途打开上限
+     `maxEmbedsPerParent = 4`）。
+2. **第三方 Open App 的双锁授权与 `viewGrant` CSP 放行（`cli@0.1.0-rc.25`
+   已完整打通！）**：
+   - **第一把锁（App Manifest 声明）**：`ipab.yaml` 新增顶层字段
+     `capabilities: ["session.embed"]`；`prepareApp` 自动生成规范化的
+     `resources/ipab-capabilities.v1.json`（`{"version":1,"capabilities":["session.embed"]}\n`），无需修改
+     `app.json`；
+   - **第二把锁（Daemon 运行时白名单）**：启动 IPAB Daemon 时通过环境变量
+     `IPAB_SESSION_EMBED_ALLOWLIST=<towerAppCid>`（逗号分隔的规范 CIDv1）授权该 App；
+     Daemon 同时校验两把锁通过后，即向该普通 App 注入
+     `grantedCapabilities = Set(["session.embed"])`（严格以最小权限 `scoped-app`
+     角色运行，绝不提升为 `privileged-console`）；
+   - **动态 `viewGrant` 放行 `frame-src` CSP**：Daemon 为持 `session.embed`
+     能力的活跃会话自动签发每视图一次性令牌
+     `?viewGrant=<24B base64url>`（TTL
+     15 分钟，切换视图/关闭即吊销），静态资源服务校验通过后对父视图 `/ui/r/`
+     自动放行
+     `frame-src http://127.0.0.1:<port>/ui/r/ http://localhost:<port>/ui/r/`。
 
-#### 工程应对策略：协议完整落地 + 零阻塞优雅降级
+#### 工程接入策略：原生直通 + 未授权时零阻塞优雅降级
 
-1. **服务端完整接入 `ipab.embed/v1`**：
+1. **声明并接入 `ipab.embed/v1`**：
+   - 在 `bundles/tower-app/ipab.yaml` 声明 `capabilities: ["session.embed"]`；
    - 在 Tower App 服务端封装 `EmbedChannelBridge`：启动时检测
      `context.capabilities.has("session.embed")` 并延迟打开
      `context.openChannel("ipab.embed/v1")`；
-   - 通过 MCP Query/Operator 封装
+   - 通过 MCP Query 封装
      `embed_open`、`embed_rpc`、`embed_events`、`embed_detach`
-     四个桥接入口（并在服务端严格校验 `embedId` 归属当前 Tower 会话、管理活跃
-     `embedId` 集合）；
-   - 当宿主机 Daemon 尚未授予 `session.embed`（或抛出
-     `CHANNEL_FORBIDDEN`）时，桥接明确返回
-     `{ available: false, reason: "capability_not_granted", message: "..." }`，绝不崩溃 Tower 主会话。
-2. **完整测试与前瞻就绪**：
-   - 单元测试与集成测试用标准 `ipab.embed/v1` JSON-RPC 假通道 +
-     `createEmbeddedSessionHostBridge` 端到端验证全部生命周期与状态机；
-   - 在当前 `cli@0.1.0-rc.24` 真实 Daemon 中，Tower 工作台自动无缝降级为「Bundle
-     Card Preview 富卡片 + 文件清单 + 独立打开命令」视图，一旦上游
-     `@ipab/cli`（如 `rc.25`）向声明能力的第三方 Open App 开放 `session.embed` +
-     `allowEmbedFrames`，Tower
-     App 无需改写协议代码即可直接亮起完整交互式子 App 内嵌渲染。
-   - **上游 `silvermoon-work/ipab`
-     放开第三方 App 嵌入与运行期 O(1) 硬链保存的 4 处最小坐标**（供后续上游跟进）：
-     1. `app-authoring.ts` / `ipab.yaml` 允许声明可选
-        `capabilities: ["session.embed"]`；
-     2. `daemon-api.ts` 将 App 声明并经策略允许的能力传入
-        `ContextHandler({ grantedCapabilities })`；
-     3. `daemon-static-assets.ts` 将持有 `session.embed` 的会话标记为
-        `isSessionEmbedCapable`，放行其 `/ui/r/` 的 `frame-src`；
-     4. `space.ts` 的 `deriveBundle` 支持 `{ cid: string }` 子树硬链条目（与
-        Layer 0 `OutputContent` 对齐），使运行态内联大体积 App Bundle 与子
-        Content Bundle 升级为 O(1) 零字节拷贝。
+     四个桥接入口，并在服务端严格校验 `embedId` 归属当前 Tower 会话、管理活跃
+     `embedId` 集合；
+   - 当宿主机 Daemon 尚未将该 Tower App CID 加入
+     `IPAB_SESSION_EMBED_ALLOWLIST`（或抛出 `CHANNEL_FORBIDDEN`）时，桥接返回
+     `{ available: false, reason: "capability_not_granted", appCid, message }`，前端展示
+     Card Preview 富卡片并给出精确的 `IPAB_SESSION_EMBED_ALLOWLIST=<appCid>`
+     配置指引，绝不阻塞主会话。
+2. **可选上游性能优化保留项**：
+   - `deriveBundle` 在 `cli@0.1.0-rc.25` 中仍为 `Uint8Array`
+     文件字节替换，尚不支持 `{ cid }`
+     子树硬链；我们拍板的顺序+UTC 时间戳槽位（`deliverables/<layerId>/bundles/v<NNNN>-<YYYYMMDD>-<HHMMSS>z/`）已在
+     `rc.25` 下实现零残留、零搬运的自闭环保存，后续上游补齐 `{ cid }`
+     硬链后可零 Schema 变更无缝升级为 O(1) 拷贝。
 
 ---
 
 ### 补充问题 2：前端 `createEmbeddedSessionHostBridge` 挂载、切层、聚焦与降级
 
-#### 调研事实（`@ipab/mcp-apps-sdk@0.1.0-rc.3`）
+#### 调研事实（`@ipab/mcp-apps-sdk@0.1.0-rc.4`）
 
 - 沙箱化 MCP App 父视图**必须使用 Mode A**：调用
   `createEmbeddedSessionHostBridge({ handle, iframe, container, transport, controlParams, generation, onStateChange, onReady, onStatusChanged, onClosed, onError })`，由桥接内部把
-  **`iframe.src = handle.frameUrl`** 挂载到同 Daemon 静态资产
+  **`iframe.src = handle.frameUrl`**（带 Daemon 签发的
+  `?viewGrant=...`）挂载到同 Daemon 静态资产
   `/ui/r/<assetsCid>/...`，并通过 `transport: { rpc, events }`
   经由父 MCP 工具转发至 Daemon。
 - **不能**在沙箱化 MCP App 中直接用 `handle.embedShellUrl`（其带
@@ -95,8 +102,8 @@
    - 切换层或当前层 `bundleCid` 变更时：先递增 `generation`，dispose 旧
      `EmbeddedSessionHostBridge` 并异步调用
      `embed_detach(prevEmbedId, { dirtyPolicy: "negotiate-close" })`，再按新层
-     `bundleCid`（及 `embed.appCid` / `embed.viewUri` / `readOnly`）调用
-     `embed_open`；任何过期 `generation`
+     `bundleCid`（及内联 `blueprint/apps/<layerId>/` App CID、`embed.viewUri` /
+     `readOnly`）调用 `embed_open`；任何过期 `generation`
      的异步返回直接丢弃，杜绝快速切层时的串台与配额耗尽（远低于
      `maxEmbedsPerParent = 4`）。
 2. **尺寸与模式策略**：
@@ -108,26 +115,29 @@
      `EMBED_READ_ONLY` 拦截）。
 3. **统一降级视图（融合 Card Preview）**：
    - 覆盖全部
-     `EmbedDegradedReason`（`blocked-by-host-csp`、`mount-timeout`、`init-timeout`、`web-app-only`、`no-ui`、`child-crashed`）、`EmbedErrorCode`（`EMBED_NO_APP_BOUND`、`EMBED_FORBIDDEN`、`EMBED_CYCLE_DETECTED`、`EMBED_MAX_DEPTH_EXCEEDED`
+     `EmbedDegradedReason`（`blocked-by-host-csp`、`mount-timeout`、`init-timeout`、`web-app-only`、`no-ui`、`child-crashed`）、`EmbedErrorCode`（`EMBED_NO_APP_BOUND`、`EMBED_FORBIDDEN`、`EMBED_CYCLE_DETECTED`、`EMBED_SELF_FORBIDDEN`、`EMBED_SELF_APP_FORBIDDEN`、`EMBED_QUOTA_EXCEEDED`
      等）及 `capability_not_granted`；
-   - 降级面板统一展示：**① 明确的中文原因与排查提示 → ② 该层 Bundle 的 Card
+   - 降级面板统一展示：**① 明确的中文原因与排查提示（未授权时直接给出
+     `IPAB_SESSION_EMBED_ALLOWLIST` 命令）→ ② 该层 Bundle 的 Card
      Preview 富卡片（标题、描述、静态缩略图）→ ③ 精确 Schema CID、Bundle
      CID、文件清单与可一键复制的 `ipab open` 独立打开命令**。
 
 ---
 
-### 补充问题 3：嵌入式子 App 编辑保存后的新 Bundle CID 回流与关闭协商
+### 补充问题 3：嵌入式子 App 编辑保存后的新 Bundle CID 委派回流与关闭协商
 
-#### 调研事实
+#### 调研事实（`@ipab/cli@0.1.0-rc.25` + `@ipab/mcp-apps-sdk@0.1.0-rc.4`）
 
-- 可写子 App 执行 `save` 后，Daemon 会更新 `session.confirmedCid` 并立即唤醒
-  `events` 长轮询，触发 `createEmbeddedSessionHostBridge` 的
-  **`onStatusChanged(snapshot)`** 回调；
-- `snapshot.confirmedCid` 在本地 Checkpoint 或 Swarm
-  CAS 写回后立刻包含最新不可变 Bundle CID，`snapshot.dirty` 回到
-  `false`；`onClosed` 不携带 CID，因此**必须以 `onStatusChanged(snapshot)`
-  为准**捕获新 CID。
-- `@ipab/app-sdk@0.1.0-rc.1` 与 `@ipab/open-sdk@0.1.0-rc.6` 提供了
+- 当子 Editor 前端点击 `Save` 时，发起的 JSON-RPC 请求
+  `{ method: "tools/call", params: { name: "save" | "open_save", ... } }`
+  与其返回值（`structuredContent: { status: "saved", bundleCid: D2, uri: null }`）**100% 穿过父↔子
+  `embed_rpc` IPC 转发层**；
+- Daemon 在转发 `save` / `open_save` 成功时，**同步通过 `retainEmbedSave` 将新
+  `bundleCid` 的临时保留权移交给父会话**，并在子会话快照中填充
+  `snapshot.retainedBundleCid`（以及
+  `snapshot.confirmedCid`），确保即使子会话随即卸载或关闭，父会话（Tower）仍能安全读取
+  `D2` 并落盘为新的内联槽位！
+- `@ipab/app-sdk@0.1.0-rc.2` 与 `@ipab/open-sdk@0.1.0-rc.7` 提供了
   `runEditor({ onShutdownRequest })`，用于响应 `user_close` / `idle_timeout` /
   `daemon_shutdown` / `embed_parent_cleanup`。
 
@@ -140,17 +150,26 @@
    - 因此内嵌子 Editor 运行于无写目标态（`meta.target === null`）：用户在子 Editor 中点击
      `Save` 时，子 Editor **绝不会覆写任何 Swarm 路径或旧版本
      `D1`**，而是在 IPAB Store 中派生出一个全新的不可变 Checkpoint
-     CID（`D2`，`uri: null`）；
+     CID（`D2`，`uri: null`），并由 Daemon 将 `D2`
+     的保留权直接移交给父会话 Tower；
    - 这使外层 Tower 对任意标准 IPAB Open Editor 形成零改造、可嵌套的 **Editor
-     Wrapper**——路径管理、多版本槽位归档与最外层原子 CAS 持久化完全收口在 Tower 宿主中。
-2. **新 CID 自动回流为新版本槽位与防抖去重**：
-   - 当 `<EmbeddedDeliverableFrame />` 在 `onStatusChanged(snapshot)` 中观测到
-     `snapshot.confirmedCid` 非空且与当前层生效 `bundleCid` 不同（且
-     `!snapshot.dirty`）时，自动调用 Tower Operator
-     `put_deliverable`（`updatedBy: "embedded_app"`，`bundleCid: snapshot.confirmedCid`）；
+     Wrapper**——路径管理、多版本槽位归档与最外层原子 CAS 持久化完全收口在 Tower 宿主中，且 Tower 严格保持
+     `scoped-app` 最小权限，无需监控全局 Daemon 会话。
+2. **双路径捕获新 CID（父↔子 `rpc` IPC 中间件为主 + `events` 快照兜底）**：
+   - **主路径（IPC 修饰拦截）**：`<EmbeddedDeliverableFrame />` 在
+     `transport.rpc` 转发层直接检测
+     `method === "tools/call"` 且工具名为 `save` / `open_save` 的成功返回：若
+     `structuredContent.status === "saved"` 且 `bundleCid`
+     不同于当前层生效 CID，立即回调
+     Tower Operator `put_deliverable`（`updatedBy: "embedded_app"`,
+     `bundleCid: D2`）；
+   - **兜底路径（`onStatusChanged`）**：若外部 Agent 直接通过 MCP 驱动子会话保存，前端在
+     `onStatusChanged(snapshot)` 中捕获
+     `snapshot.retainedBundleCid ?? snapshot.confirmedCid`（且
+     `!snapshot.dirty`）变化并去重触发同一 `put_deliverable` 流程；
    - 原槽位（如 `v0001-...`）保持原封不动，新版本 `D2` 在 Tower `Save`
      时自动落入下一个顺序+时间戳槽位（如 `v0002-...`）；
-   - 服务端重新检视新 `bundleCid` 的 Schema CID 与最新 Card Preview（例如
+   - 服务端重新检视新 `bundleCid` 的精确 Schema CID 与最新 Card Preview（例如
      `uml-editor` 保存后新生成的 `preview/thumbnail.png`
      会同步刷新左栏缩略图！），并立即执行 State Reducing：
      - 本层转为 `awaiting_consensus`（等待该层目标水位确认）；
@@ -168,16 +187,16 @@
 
 #### 工具清单变更（v1 → v2）
 
-| 工具类型 | 工具名                                                                                                                                                | v2 变化说明                                                                                                                                                                                                                                                           |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Query    | `read_tower`                                                                                                                                          | 返回 `{ hash, project, blueprint, deliverables, inspections, reduced, embedAvailable }`（`inspections` 包含每层真实 Schema CID 与 Card Preview 元数据，不把大体积 thumbnail base64 灌入 LLM 文本上下文；缩略图按需通过专用轻量 Query `read_layer_preview` 读取给 UI） |
-| Query    | `read_layer`                                                                                                                                          | 返回单层蓝图规则、`LayerDeliverableRef`、`DeliverableInspection`（不含大缩略图字节）、归约状态、Prompt Diff、`base` 血缘、重估建议与开放意见                                                                                                                          |
-| Query    | `read_layer_preview`                                                                                                                                  | **新增（供前端 UI 展示缩略图）**：按 `bundleCid` 返回经校验的 `DeliverablePreviewCard`（含 `thumbnail.dataUrl`）                                                                                                                                                      |
-| Query    | `get_focus_context`                                                                                                                                   | 返回 `{ hash, focus, activeLayer, activeInspection, nextAction }`；移除 v1 的 Slides 专属 `activeSlide`                                                                                                                                                               |
-| Query    | `embed_open` / `embed_rpc` / `embed_events` / `embed_detach`                                                                                          | **新增（面向前端视图的嵌入桥接）**：转发 `ipab.embed/v1` 请求并维护活跃子会话表                                                                                                                                                                                       |
-| Operator | `put_deliverable`                                                                                                                                     | 参数由 `{ deliverableType, title, content }` 升级为 `{ expectedModelHash, layerId, bundleCid, targetUri?, swarm?, title?, updatedBy?, baseRefs? }`，写入后即时触发服务端 Bundle 检视与归约                                                                            |
-| Operator | `refresh_deliverables`                                                                                                                                | **新增**：显式刷新指定或全部层的外部 Bundle 检视缓存与 Card Preview（用于 Swarm 离线同步补齐原本不可达的 CID）                                                                                                                                                        |
-| Operator | `record_supervisor_acceptance` / `confirm_consensus` / `submit_reevaluation` / `update_blueprint` / `add_feedback` / `resolve_feedback` / `set_focus` | 保留核心职责与「**未经 Director 授权不得主动调用 `update_blueprint` / `confirm_consensus`**」纪律；`add_feedback` 将 `slideIndex` 改为通用可选 `anchor?: string`                                                                                                      |
+| 工具类型 | 工具名                                                                                                                                                | v2 变化说明                                                                                                                                                                                                                                                                   |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Query    | `read_tower`                                                                                                                                          | 返回 `{ hash, project, blueprint, deliverables, inspections, reduced, embedAvailable, appCid }`（`inspections` 包含每层真实 Schema CID、内联 App CID 与 Card Preview 元数据，不把大体积 thumbnail base64 灌入 LLM 文本上下文；缩略图按需通过 `read_layer_preview` 读取给 UI） |
+| Query    | `read_layer`                                                                                                                                          | 返回单层蓝图规则、`LayerDeliverableMeta`、`DeliverableInspection`（不含大缩略图字节）、归约状态、Prompt Diff、`base` 血缘、共识事件史、重估建议与开放意见                                                                                                                     |
+| Query    | `read_layer_preview`                                                                                                                                  | **新增（供前端 UI 展示缩略图）**：按 `bundleCid` 返回经校验的 `DeliverablePreviewCard`（含 `thumbnail.dataUrl`）                                                                                                                                                              |
+| Query    | `get_focus_context`                                                                                                                                   | 返回 `{ hash, focus, activeLayer, activeInspection, nextAction }`；移除 v1 的 Slides 专属 `activeSlide`                                                                                                                                                                       |
+| Query    | `embed_open` / `embed_rpc` / `embed_events` / `embed_detach`                                                                                          | **新增（面向前端视图的嵌入桥接）**：转发 `ipab.embed/v1` 请求并维护活跃子会话表                                                                                                                                                                                               |
+| Operator | `put_deliverable`                                                                                                                                     | 参数由 `{ deliverableType, title, content }` 升级为 `{ expectedModelHash, layerId, bundleCid, targetUri?, swarm?, title?, updatedBy?, baseRefs? }`，写入后即时触发服务端 Bundle 检视与归约                                                                                    |
+| Operator | `refresh_deliverables`                                                                                                                                | **新增**：显式刷新指定或全部层的外部 Bundle 检视缓存与 Card Preview（用于 Swarm 离线同步补齐原本不可达的 CID）                                                                                                                                                                |
+| Operator | `record_supervisor_acceptance` / `confirm_consensus` / `submit_reevaluation` / `update_blueprint` / `add_feedback` / `resolve_feedback` / `set_focus` | 保留核心职责与「**未经 Director 授权不得主动调用 `update_blueprint` / `confirm_consensus`**」纪律；`add_feedback` 将 `slideIndex` 改为通用可选 `anchor?: string`                                                                                                              |
 
 - **Model Context 同步**：前端仍通过 `runtime.scheduleModelContext(...)`
   推送当前层 ID、名称、归约状态、期望/实际 Schema CID、当前 `bundleCid`、`pane`
@@ -187,18 +206,32 @@
 
 ### 补充问题 5：仓库 SDK 升级兼容性与跨类型示范共识之塔选型
 
-#### 升级现状核验
+#### 升级计划与兼容性核验
 
-- 仓库 `origin/main` 已在 `pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 中完成升级：
-  - `@ipab/open-sdk@0.1.0-rc.6`、`@ipab/mcp-apps-sdk@0.1.0-rc.3`、`@ipab/app-sdk@0.1.0-rc.1`、`@ipab/cli@0.1.0-rc.24`、`@ipab/bundle@0.1.0-rc.14`、`@ipab/bundle-builder@0.1.0-rc.14`、`@ipab/web-app-sdk@0.1.0-rc.2`；
-- 经逐包检查，本仓库已有 Bundles 全部兼容该组版本，无破坏性冲突；`@ipab/tower-app`
-  只需在 `package.json` 中显式引入 `@ipab/app-sdk` 与
-  `@ipab/mcp-apps-sdk`（`catalog:`）以使用类型安全接口即可。
+在实现阶段同步将 `pnpm-workspace.yaml` 与 `pnpm-lock.yaml` 升级至刚发布的最新
+`rc` 组合（并把 `@ipab/app-protocol@0.1.0-rc.0` 加入
+`minimumReleaseAgeExclude`）：
+
+| 包名                   | 当前版本      | 目标版本      | 影响评估                                                                                                                                        |
+| ---------------------- | ------------- | ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@ipab/cli`            | `0.1.0-rc.24` | `0.1.0-rc.25` | 新增第三方 `capabilities: ["session.embed"]`、`IPAB_SESSION_EMBED_ALLOWLIST`、UUID Session ID、`retainEmbedSave`；现有测试无硬编码 `sN`，零破坏 |
+| `@ipab/open-sdk`       | `0.1.0-rc.6`  | `0.1.0-rc.7`  | 仅依赖升级，零 API 破坏                                                                                                                         |
+| `@ipab/mcp-apps-sdk`   | `0.1.0-rc.3`  | `0.1.0-rc.4`  | 新增 `EmbedSessionSnapshot.retainedBundleCid`，`IFRAME_LOAD_ERROR` 脱敏 `viewGrant`，零破坏                                                     |
+| `@ipab/app-sdk`        | `0.1.0-rc.1`  | `0.1.0-rc.2`  | 透传 `@ipab/app-protocol@0.1.0-rc.0`，零 API 破坏                                                                                               |
+| `@ipab/bundle`         | `0.1.0-rc.14` | `0.1.0-rc.15` | Card Preview 新增多图 `snapshots` 支持；本仓库无手工构造 `BundleCardPreview`，零破坏                                                            |
+| `@ipab/bundle-builder` | `0.1.0-rc.14` | `0.1.0-rc.15` | 可选 `snapshotFiles` 扩展，零破坏                                                                                                               |
+| `@ipab/ipfs-store`     | `0.1.0-rc.9`  | `0.1.0-rc.10` | 零破坏                                                                                                                                          |
+| `@ipab/web-app-sdk`    | `0.1.0-rc.2`  | `0.1.0-rc.3`  | 零破坏                                                                                                                                          |
+
+`@ipab/tower-app` 在 `package.json` 中显式引入
+`@ipab/app-sdk`、`@ipab/mcp-apps-sdk`
+与 `@ipab/bundle-builder`（`catalog:`），并在 `ipab.yaml` 中声明
+`capabilities: ["session.embed"]`。
 
 #### 跨类型示范共识之塔选型（零自造领域 App，全用仓库已有真实零端口 MCP App！）
 
 构建 2 份开箱可验的 **3 层异构 Bundle 示范项目**（横跨
-**3 种完全不同的精确 Schema CID**，且全部使用本仓库已有、已升级至 `rc.6`
+**3 种完全不同的精确 Schema CID**，且全部使用本仓库已有、已升级至 `rc.7`
 的真实零端口 MCP App）：
 
 | 层序   | 层名                | 期望交付物类型（仓库已有 App）          | 精确 Schema 文件                                        | 示范亮点                                                                                                                                    |
