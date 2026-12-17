@@ -507,12 +507,9 @@ export function Workbench({
       setIsDragging(false);
       if (wasDrag) {
         suppressNextClickRef.current = true;
-      } else {
-        setMenuOpen((prev) => !prev);
-        suppressNextClickRef.current = true;
-        queueMicrotask(() => {
+        window.setTimeout(() => {
           suppressNextClickRef.current = false;
-        });
+        }, 400);
       }
     },
     [releaseCaptureSafely],

@@ -1129,6 +1129,11 @@ describe(
           }),
         );
       });
+      await flushMicrotasks();
+      act(() => {
+        // Real browser dispatches synthetic click in a subsequent task after pointerup
+        capsule.click();
+      });
       expect(
         container.querySelector('[data-testid="floating-menu"]'),
       ).not.toBeNull();
