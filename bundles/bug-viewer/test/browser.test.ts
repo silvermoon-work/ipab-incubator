@@ -120,6 +120,7 @@ describe("read-only Bug Viewer", { tags: ["mock"] }, () => {
       "bug.priority",
       "bug.severity",
       "bug.environment",
+      "bug.reproSteps",
       "bug.reproSteps.0",
       "bug.expected",
       "bug.actual",
@@ -292,6 +293,21 @@ describe("read-only Bug Viewer", { tags: ["mock"] }, () => {
     expect(ui.scheduleModelContext).toHaveBeenLastCalledWith(null, {
       debounceMs: 0,
     });
+  });
+
+  it("allows picking either the entire reproduction steps section or an individual step", async () => {
+    const ui = await setup();
+    ui.clickShadow('[data-action="toggle-panel"]');
+    ui.container.querySelector<HTMLElement>(".repro h2")!.click();
+    ui.target("bug.reproSteps.0").click();
+    expect(
+      ui.shadow.querySelector('[data-locator="bug.reproSteps"] .ref-badge')!
+        .textContent,
+    ).toBe("[1]");
+    expect(
+      ui.shadow.querySelector('[data-locator="bug.reproSteps.0"] .ref-badge')!
+        .textContent,
+    ).toBe("[2]");
   });
 
   it("loads bounded image/video evidence on demand and releases URLs on update and disposal", async () => {

@@ -92,15 +92,15 @@ place and rejects unsaved changes unless `force: true` is explicit.
 
 Use the Citations dock to pick report targets and share numbered references such
 as `[1]` and `[2]` with an Agent. Title (`bug.title`), metadata (`bug.priority`,
-`bug.product.version`, etc.), steps (`bug.reproSteps.0`), results
-(`bug.expected`, `bug.actual`) and evidence (`bug.actual.media.0`, etc.) expose
-stable DOM target, label, kind and excerpt attributes. Agent `set_citations`
-directives can replace/clear citations, expand/collapse the panel,
-enable/disable picking and focus/scroll by locator or reference number without
-changing report revision or dirty state. Highlights and the dock sit above the
-sticky header (z-index 10/20/30 for header/overlay/dock). Live rendering
-resynchronizes DOM citations; unmount disposes selection listeners and media
-URLs without closing the session.
+`bug.product.version`, etc.), reproduction steps (`bug.reproSteps` and
+individual steps like `bug.reproSteps.0`), results (`bug.expected`,
+`bug.actual`) and evidence (`bug.actual.media.0`, etc.) expose stable DOM
+target, label, kind and excerpt attributes. Agent `set_citations` directives can
+replace/clear citations, expand/collapse the panel, enable/disable picking and
+focus/scroll by locator or reference number without changing report revision or
+dirty state. Highlights and the dock sit above the sticky header (z-index
+10/20/30 for header/overlay/dock). Live rendering resynchronizes DOM citations;
+unmount disposes selection listeners and media URLs without closing the session.
 
 No automatic publication or Name update occurs. A checkpoint is retained only
 while the execution lives; explicitly retain it under a local Swarm path before

@@ -203,7 +203,15 @@ export function mountBug(
       metadata.append(annotate(group, `bug.${key}`, label, "metadata", value));
     }
     report.append(metadata);
-    const repro = doc.createElement("section");
+    const repro = annotate(
+      doc.createElement("section"),
+      "bug.reproSteps",
+      "Reproduction steps",
+      "section",
+      bug.reproSteps
+        .map((step, index) => `${index + 1}. ${step.text}`)
+        .join("\n"),
+    );
     repro.className = "repro";
     const heading = doc.createElement("h2");
     heading.textContent = "Reproduce the failure";
