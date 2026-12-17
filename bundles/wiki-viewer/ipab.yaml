@@ -1,0 +1,20 @@
+entry: app.cjs
+resources:
+  - mcp
+  - ipab-discovery.v1.json
+supportedSchemas:
+  - schemas/wiki.json
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.server.json
+      entry: src/server/main.ts
+    - config: tsconfig.web.json
+      entry: src/web/main.tsx
+app:
+  name: IPAB Wiki Viewer
+  version: 0.1.0
+  description:
+    Read-only multi-Markdown Wiki viewer with grouped navigation, full-text
+    search, on-page TOC, and automatic backlinks.
