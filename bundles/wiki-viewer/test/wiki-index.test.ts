@@ -2,17 +2,254 @@ import { describe, expect, it } from "vitest";
 import { parseWikiManifest } from "../src/shared/model.js";
 import {
   buildWikiModel,
+  deriveTitleFromContent,
+  detectPageKind,
   extractMarkdownHeadings,
   extractMarkdownLinks,
   normalizeWikiPath,
   resolveWikiLink,
   searchWiki,
+  searchWikiIndex,
+  stripFrontmatter,
+  toLightWikiModel,
 } from "../src/shared/wiki-index.js";
 
 const SAMPLE_CID =
   "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
 
 describe("wiki-index", { tags: ["unit"] }, () => {
+  it("resolves encoded, absolute, query-only and unsafe links without escaping the bundle", () => {
+    const known = new Set(["home.md", "folder/a b.md", "folder/%broken.md"]);
+    for (const href of [
+      "",
+      " ",
+      "?query",
+      "https://example.com",
+      "//example.com",
+      "../../secret",
+      "/../secret",
+      "missing",
+    ]) {
+      expect(resolveWikiLink("folder/a b.md", href, known)).toBeNull();
+    }
+    expect(resolveWikiLink("unknown.md", "#part", known)).toBeNull();
+    expect(resolveWikiLink("folder/a b.md", "home?x=1#top", known)).toEqual({
+      path: "home.md",
+      fragment: "top",
+    });
+    expect(resolveWikiLink("home.md", "/folder/a%20b.md#top", known)).toEqual({
+      path: "folder/a b.md",
+      fragment: "top",
+    });
+    expect(resolveWikiLink("folder/a b.md", "%broken.md", known)?.path).toBe(
+      "folder/%broken.md",
+    );
+    expect(() => normalizeWikiPath("./")).toThrow(/empty/);
+  });
+
+  it("derives titles from frontmatter or filenames and ignores mixed fenced headings", () => {
+    expect(
+      deriveTitleFromContent(
+        "docs/my_notes.md",
+        "---\ntitle: 'From metadata'\n---\nBody",
+        [],
+      ),
+    ).toBe("From metadata");
+    expect(
+      deriveTitleFromContent(
+        "docs/my_notes.md",
+        "---\nauthor: Test\n---\nBody",
+        [],
+      ),
+    ).toBe("My Notes");
+    expect(deriveTitleFromContent("read-me.md", "", [])).toBe("Read Me");
+    expect(detectPageKind("README")).toEqual({ kind: "text" });
+    expect(detectPageKind("notes.txt")).toEqual({ kind: "text" });
+    expect(detectPageKind("data.JSON")).toEqual({
+      kind: "code",
+      language: "json",
+    });
+    expect(stripFrontmatter("\uFEFF---\r\ntitle: BOM\r\n---")).toEqual({
+      frontmatter: "title: BOM",
+      body: "",
+    });
+    const fenced =
+      '~~~md\n```\n# Hidden\n[Hidden](bad.md)\n~~~\n## **Visible**\n### ***\n### !!!\n[One](home.md "title") [Two](other.md)';
+    expect(extractMarkdownHeadings(fenced)).toEqual([
+      { level: 2, text: "Visible", id: "visible" },
+      { level: 3, text: "!!!", id: "section" },
+    ]);
+    expect(extractMarkdownLinks(fenced)).toEqual(["home.md", "other.md"]);
+  });
+
+  it("handles absent navigation, duplicate entries, missing nav files and a non-Markdown home", () => {
+    expect(() =>
+      buildWikiModel({
+        cid: "missing",
+        manifest: { title: "Missing", home: "none.md" },
+        files: [],
+      }),
+    ).toThrow(/home page not found/);
+    const files = [
+      { path: "data.json", content: "{}", sizeBytes: 2 },
+      {
+        path: "alpha.md",
+        content:
+          "# Alpha\n[Self](alpha.md) [Data](data.json) [Missing](missing.md)",
+        sizeBytes: 50,
+      },
+      { path: "beta.md", content: "", sizeBytes: 0 },
+    ];
+    const model = buildWikiModel({
+      cid: "attachments",
+      manifest: {
+        title: "Attachments",
+        home: "data.json",
+        nav: [
+          { title: "Gone", items: [{ title: "Missing", path: "gone.md" }] },
+          {
+            title: "Main",
+            items: [
+              {
+                title: "Alpha",
+                path: "alpha.md",
+                badge: "P1",
+                description: "Searchable description",
+              },
+            ],
+          },
+          { title: "Duplicate", items: [{ title: "Alias", path: "alpha.md" }] },
+        ],
+      },
+      files,
+    });
+    expect(model.orderedPaths).toEqual(["alpha.md", "data.json", "beta.md"]);
+    expect(model.pages["alpha.md"]?.outgoingLinks).toEqual(["data.json"]);
+    expect(model.pages["data.json"]?.backlinks[0]).toMatchObject({
+      title: "Alpha",
+      badge: "P1",
+    });
+    expect(toLightWikiModel(model).pageIndex["alpha.md"]?.description).toBe(
+      "Searchable description",
+    );
+    expect(toLightWikiModel(model).pageIndex["data.json"]?.language).toBe(
+      "json",
+    );
+    const noNav = buildWikiModel({
+      cid: "no-nav",
+      manifest: { title: "No nav", home: "data.json" },
+      files,
+    });
+    expect(noNav.nav[0]?.title).toBe("Pages");
+    expect(noNav.orderedPaths[0]).toBe("data.json");
+    expect(() =>
+      toLightWikiModel({ ...noNav, pages: {}, orderedPaths: [] }),
+    ).toThrow(/missing in index/);
+    expect(
+      toLightWikiModel({
+        ...noNav,
+        home: "missing",
+        orderedPaths: ["data.json", "ghost"],
+      }).initialPage.path,
+    ).toBe("data.json");
+  });
+
+  it("ranks full-text and lightweight searches with badges, descriptions, snippets and limits", () => {
+    const full = buildWikiModel({
+      cid: "search",
+      manifest: {
+        title: "Search",
+        home: "a.md",
+        nav: [
+          {
+            title: "Team",
+            items: [
+              {
+                title: "Needle",
+                path: "a.md",
+                badge: "P0",
+                description: "special description",
+              },
+              {
+                title: "Needle",
+                path: "b.md",
+                badge: "P0",
+                description: "special description",
+              },
+              { title: "Empty", path: "empty.md", badge: "P0" },
+              { title: "Long", path: "long.md", badge: "P0" },
+              { title: "Middle", path: "middle.md" },
+            ],
+          },
+        ],
+      },
+      files: [
+        {
+          path: "a.md",
+          content: "# Needle\n## Headingonly\n" + "needle ".repeat(20),
+          sizeBytes: 150,
+        },
+        {
+          path: "b.md",
+          content: "# Needle\n## Headingonly\n" + "needle ".repeat(20),
+          sizeBytes: 150,
+        },
+        { path: "empty.md", content: "```js\ncode\n```", sizeBytes: 15 },
+        { path: "long.md", content: "long ".repeat(100), sizeBytes: 500 },
+        {
+          path: "middle.md",
+          content: "before ".repeat(20) + "unique " + "after ".repeat(30),
+          sizeBytes: 400,
+        },
+      ],
+    });
+    const light = toLightWikiModel(full);
+    for (const search of [
+      (query: string, limit?: number) => searchWiki(full, query, limit),
+      (query: string, limit?: number) => searchWikiIndex(light, query, limit),
+    ]) {
+      expect(search("  ")).toEqual([]);
+      expect(search("absent")).toEqual([]);
+      expect(search("needle", 0)).toHaveLength(1);
+      expect(search("needle", 200)).toHaveLength(2);
+      expect(search("p0 special")).toHaveLength(2);
+      expect(search("a.md")[0]?.path).toBe("a.md");
+    }
+    expect(searchWiki(full, "headingonly")).toHaveLength(2);
+    expect(
+      searchWiki(full, "p0").find((hit) => hit.path === "empty.md")?.snippet,
+    ).toBe("");
+    expect(
+      searchWiki(full, "p0")
+        .find((hit) => hit.path === "long.md")
+        ?.snippet.endsWith("…"),
+    ).toBe(true);
+    expect(searchWiki(full, "unique")[0]?.snippet).toMatch(/^….*unique.*…$/);
+    expect(searchWikiIndex(light, "team")).toHaveLength(5);
+    expect(searchWikiIndex(light, "empty")[0]?.snippet).toBe("Team");
+    const detached = { ...full.pages["a.md"]! };
+    delete detached.badge;
+    const summary = { ...light.pageIndex["a.md"]! };
+    delete summary.badge;
+    delete summary.description;
+    delete summary.groupTitle;
+    const minimal = {
+      ...light,
+      orderedPaths: ["absent", "a.md"],
+      pageIndex: { "a.md": summary },
+    };
+    expect(searchWikiIndex(minimal, "a.md")[0]?.snippet).toBe("a.md");
+    expect(
+      searchWiki(
+        {
+          ...full,
+          pages: { "a.md": detached },
+          orderedPaths: ["absent", "a.md"],
+        },
+        "needle",
+      ),
+    ).toHaveLength(1);
+  });
   it("normalizes relative paths and rejects traversal above root", () => {
     expect(normalizeWikiPath("./docs/../overview.md")).toBe("overview.md");
     expect(normalizeWikiPath("issues\\ARCH-001.md")).toBe("issues/ARCH-001.md");

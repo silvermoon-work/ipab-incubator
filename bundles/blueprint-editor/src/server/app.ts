@@ -1,8 +1,8 @@
 import {
-  defineEditor,
+  defineViewer,
   type CallToolResult,
-  type EditorDefinition,
-} from "@ipab/open-sdk/editor";
+  type ViewerDefinition,
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import {
   blueprintLayerSchema,
@@ -15,7 +15,7 @@ import {
 } from "../shared/model.js";
 import { createBlueprintCodec } from "./format.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const BLUEPRINT_EDITOR_APP_NAME = "ipab-blueprint-editor" as const;
 export const BLUEPRINT_EDITOR_APP_VERSION = "1.0.0" as const;
@@ -56,8 +56,8 @@ function buildBlueprintToolResult(
   };
 }
 
-export function createBlueprintEditor(): EditorDefinition<TowerBlueprint> {
-  return defineEditor<
+export function createBlueprintEditor(): ViewerDefinition<TowerBlueprint> {
+  return defineViewer<
     TowerBlueprint,
     { read_blueprint: Record<string, never> },
     { update_blueprint: UpdateBlueprintInput }
@@ -114,12 +114,12 @@ export function createBlueprintEditor(): EditorDefinition<TowerBlueprint> {
       {
         resourceUri: BLUEPRINT_EDITOR_VIEW_URI,
         name: "editor",
-        description: "Interactive fullscreen Tower Blueprint editor",
+        description: "Read-only Tower Blueprint canvas with citations",
         entry: "resources/mcp/index.html",
       },
     ],
   });
 }
 
-export const blueprintEditor: EditorDefinition<TowerBlueprint> =
+export const blueprintEditor: ViewerDefinition<TowerBlueprint> =
   createBlueprintEditor();

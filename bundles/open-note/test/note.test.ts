@@ -1,7 +1,7 @@
 import { cid, fixture } from "./fixtures.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  noteEditor,
+  noteViewer,
   noteV1,
   noteV2,
   readBounded,
@@ -13,7 +13,7 @@ import {
 
 describe("dual exact Note codecs", { tags: ["unit"] }, () => {
   it("preserves the original exact v1 type and adds exactly one distinct v2 type", async () => {
-    const types = await supportedTypes(noteEditor);
+    const types = await supportedTypes(noteViewer);
     expect(types).toHaveLength(2);
     expect(types[0]!.typeCid).toBe(
       "bafyreibjsgv6lx4gnz75ie5bufxy2akoiuewnwlmvwzopuhkpfr2iwupmi",
@@ -90,6 +90,49 @@ describe("dual exact Note codecs", { tags: ["unit"] }, () => {
     await expect(pending).rejects.toThrow();
     expect(cancel).toHaveBeenCalledOnce();
     expect(stream.locked).toBe(false);
+  });
+  it.each([1, 2])(
+    "loads v%s with a live cancellation signal forwarded to the Bundle reader",
+    async (version) => {
+      const { bundle } = await fixture(version);
+      const readFile = vi.spyOn(bundle, "readFile");
+      const signal = new AbortController().signal;
+      const codec = version === 1 ? noteV1 : noteV2;
+
+      const model = await codec.load(bundle, { signal });
+
+      expect(readFile).toHaveBeenCalledExactlyOnceWith("note.json", { signal });
+      expect(model.title).toContain("Hello, Open");
+      expect(model.text.length).toBeGreaterThan(0);
+    },
+  );
+  it("keeps an untitled note identifiable in the Agent summary and citation blocks", async () => {
+    const model = { title: "", text: "A note without a title." };
+    const shown = await showNoteQuery.execute(
+      model,
+      {},
+      {
+        sessionId: null,
+        revision: 0,
+        signal: new AbortController().signal,
+      },
+    );
+
+    expect(shown.structuredContent).toMatchObject({
+      model,
+      summary: expect.stringContaining("# (Untitled)") as unknown,
+      blocks: expect.arrayContaining([
+        expect.objectContaining({
+          id: "title",
+          label: "(Untitled)",
+          excerpt: "(Untitled)",
+        }),
+        expect.objectContaining({
+          kind: "paragraph",
+          raw: model.text,
+        }),
+      ]) as unknown,
+    });
   });
   it("accepts the inclusive entry limit and refuses saves that could not be loaded", async () => {
     const { bundle } = await fixture();

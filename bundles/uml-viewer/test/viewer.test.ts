@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk/editor";
-import { createViewerMcpServer } from "@ipab/open-sdk/mcp-apps";
+  createViewerMcpServer,
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
 import {
   createOrderCheckoutSampleDocument,
   type UmlDocument,
@@ -26,7 +26,10 @@ function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
   });
 }
 
-async function createViewerFixture(doc: UmlDocument) {
+async function createViewerFixture(
+  doc: UmlDocument,
+  extraDocs: Record<string, UmlDocument> = {},
+) {
   const typeCid = (await encodeSchema(umlViewerCodec.type)).cid.toString();
   const inputCid = (
     await encodeSchema({
@@ -34,21 +37,28 @@ async function createViewerFixture(doc: UmlDocument) {
       schema: { const: "uml-viewer-input" },
     })
   ).cid.toString();
-  const payload = new TextEncoder().encode(`${JSON.stringify(doc, null, 2)}\n`);
+  const docsByCid = new Map<string, UmlDocument>([[inputCid, doc]]);
+  for (const [cid, extraDoc] of Object.entries(extraDocs)) {
+    docsByCid.set(cid, extraDoc);
+  }
   let submittedCid: string | undefined;
 
-  const storage: OpenStorage = {
+  const storage: ViewerStorage = {
     open(cid) {
-      if (cid !== inputCid) {
+      const matched = docsByCid.get(cid);
+      if (!matched) {
         return Promise.reject(new Error(`Unexpected CID: ${cid}`));
       }
+      const payload = new TextEncoder().encode(
+        `${JSON.stringify(matched, null, 2)}\n`,
+      );
       return Promise.resolve({
         cid,
         typeCid,
         type: umlViewerCodec.type,
         manifest: {
-          title: doc.title,
-          description: doc.description ?? "",
+          title: matched.title,
+          description: matched.description ?? "",
           entry: "diagram.json",
           type: ".bundle-type.yaml",
         },
@@ -70,11 +80,10 @@ async function createViewerFixture(doc: UmlDocument) {
     },
   };
 
-  const session = await createOpenSession({
-    editor: umlViewer,
+  const session = await createViewerSession({
+    viewer: umlViewer,
     bundleCid: inputCid,
     storage,
-    readOnly: true,
   });
 
   const server = createViewerMcpServer(umlViewer, session, {
@@ -135,7 +144,7 @@ describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
 
   it("loads valid UML documents and enforces UTF-8, JSON, schema, semantic, and 4 MiB limits", async () => {
     const sample = createOrderCheckoutSampleDocument();
-    const makeReader = (bytes: Uint8Array): OpenBundleReader => ({
+    const makeReader = (bytes: Uint8Array): ViewerBundleReader => ({
       cid: "bafy-test",
       typeCid: "bafy-type",
       type: umlViewerCodec.type,
@@ -204,10 +213,12 @@ describe(
   "TC-015: UML Viewer strictly read-only MCP Server contract",
   { tags: ["unit"] },
   () => {
-    it("registers only read-only queries, session_state, and close (zero write/save/suspend/draft tools)", async () => {
+    it("registers read-only queries and viewer lifecycle tools without write/save/draft tools", async () => {
       const sample = createOrderCheckoutSampleDocument();
       const fx = await createViewerFixture(sample);
       try {
+        expect(fx.session.readOnly).toBe(true);
+
         const listed = await fx.client.listTools();
         const toolNames = listed.tools.map((t) => t.name).sort();
         const expectedQueries = [
@@ -223,13 +234,19 @@ describe(
         ];
 
         expect(toolNames).toEqual(
-          [...expectedQueries, "close", "session_state"].sort(),
+          [
+            ...expectedQueries,
+            "close",
+            "load_bundle",
+            "session_state",
+            "session_suspend",
+            "set_citations",
+          ].sort(),
         );
 
-        // Verify zero forbidden write/lifecycle tools
+        // Verify zero forbidden write/save/draft tools
         for (const forbidden of [
           "save",
-          "session_suspend",
           "restore_draft",
           "discard_draft",
           "upsert_state",
@@ -241,10 +258,23 @@ describe(
           expect(toolNames).not.toContain(forbidden);
         }
 
-        // Verify every query is annotated readOnlyHint: true
+        // Verify every query is annotated readOnlyHint: true and visible to both model & app
         for (const q of expectedQueries) {
           const tool = listed.tools.find((t) => t.name === q);
           expect(tool?.annotations?.readOnlyHint).toBe(true);
+          expect(
+            (tool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui
+              ?.visibility,
+          ).toEqual(["model", "app"]);
+        }
+
+        // Verify model-only built-in tools
+        for (const modelTool of ["load_bundle", "set_citations"]) {
+          const tool = listed.tools.find((t) => t.name === modelTool);
+          expect(
+            (tool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui
+              ?.visibility,
+          ).toEqual(["model"]);
         }
 
         // Verify view resource URI
@@ -260,7 +290,7 @@ describe(
         expect(content._meta?.ui?.assetEntry).toBe("resources/mcp/index.html");
         expect(content.text).toContain('<div id="app"></div>');
 
-        // Verify session_state returns ViewerSessionMeta (no dirty/confirmedCid/pendingDraft)
+        // Verify session_state returns ViewerSessionMeta with readOnly: true
         const stateRes = await fx.client.callTool({
           name: "session_state",
           arguments: {},
@@ -275,11 +305,12 @@ describe(
         expect(stateObj.model.id).toBe(sample.id);
         expect(stateObj.meta).toMatchObject({
           status: "open",
+          readOnly: true,
+          dirty: false,
+          revision: 0,
+          confirmedCid: fx.inputCid,
           bundle: { cid: fx.inputCid, typeCid: fx.typeCid },
         });
-        expect(stateObj.meta).not.toHaveProperty("dirty");
-        expect(stateObj.meta).not.toHaveProperty("confirmedCid");
-        expect(stateObj.meta).not.toHaveProperty("pendingDraft");
 
         // Call every read-only query
         const summaryRes = await fx.client.callTool({
@@ -437,6 +468,110 @@ describe(
           bundleCid: fx.inputCid,
         });
         expect(fx.submitted()).toBe(fx.inputCid);
+      } finally {
+        await fx.dispose();
+      }
+    });
+
+    it("supports built-in set_citations and load_bundle live sync", async () => {
+      const firstDoc = createOrderCheckoutSampleDocument();
+      const secondDoc = structuredClone(firstDoc);
+      secondDoc.id = "doc-order-checkout-v2";
+      secondDoc.title = "Order Checkout System v2";
+      const secondCid = (
+        await encodeSchema({
+          contentType: "application/json",
+          schema: { const: "uml-viewer-input-v2" },
+        })
+      ).cid.toString();
+
+      const fx = await createViewerFixture(firstDoc, {
+        [secondCid]: secondDoc,
+      });
+      try {
+        // set_citations pushes directive without bumping revision or dirty
+        const citeRes = await fx.client.callTool({
+          name: "set_citations",
+          arguments: {
+            citations: [
+              {
+                locator: "uml/view/view-order-state/state/pending",
+                label: "Pending",
+                kind: "state",
+              },
+            ],
+            panelOpen: true,
+            focus: "uml/view/view-order-state/state/pending",
+          },
+        });
+        expect(citeRes.isError).not.toBe(true);
+
+        const stateAfterCite = await fx.client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(stateAfterCite.structuredContent).toMatchObject({
+          meta: {
+            revision: 0,
+            dirty: false,
+            readOnly: true,
+            citations: {
+              seq: 1,
+              panelOpen: true,
+              focus: "uml/view/view-order-state/state/pending",
+              citations: [
+                {
+                  locator: "uml/view/view-order-state/state/pending",
+                  label: "Pending",
+                  kind: "state",
+                },
+              ],
+            },
+          },
+        });
+
+        // load_bundle swaps model in place and increments revision
+        const loadRes = await fx.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: secondCid },
+        });
+        expect(loadRes.isError).not.toBe(true);
+
+        const summaryAfterLoad = await fx.client.callTool({
+          name: "get_document_summary",
+          arguments: {},
+        });
+        expect(summaryAfterLoad.isError).not.toBe(true);
+        expect(summaryAfterLoad.structuredContent).toMatchObject({
+          id: "doc-order-checkout-v2",
+          title: "Order Checkout System v2",
+        });
+
+        const stateAfterLoad = await fx.client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(stateAfterLoad.structuredContent).toMatchObject({
+          model: { id: "doc-order-checkout-v2" },
+          meta: {
+            revision: 1,
+            dirty: false,
+            readOnly: true,
+            confirmedCid: secondCid,
+            bundle: { cid: secondCid, typeCid: fx.typeCid },
+          },
+        });
+
+        const closeRes = await fx.client.callTool({
+          name: "close",
+          arguments: {},
+        });
+        expect(closeRes.isError).not.toBe(true);
+        expect(closeRes.structuredContent).toMatchObject({
+          status: "closed",
+          bundleCid: secondCid,
+        });
+        expect(fx.submitted()).toBe(secondCid);
       } finally {
         await fx.dispose();
       }

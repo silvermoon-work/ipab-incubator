@@ -1,6 +1,6 @@
 import type { VfsNode } from "@ipab/app-sdk";
 import { encodeSchema } from "@ipab/bundle/data";
-import type { OpenBundleReader } from "@ipab/open-sdk/editor";
+import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { CID } from "multiformats/cid";
 import { describe, expect, it, vi } from "vitest";
 import { createTowerCodec } from "../src/server/format.js";
@@ -144,7 +144,7 @@ function makeReader(
   cid: string,
   files: ReadonlyMap<string, Uint8Array>,
   preview?: string,
-): OpenBundleReader {
+): ViewerBundleReader {
   return {
     cid,
     typeCid: "bafyreitowerv3",

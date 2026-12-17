@@ -1,11 +1,11 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MCP_APPS_MIME_TYPE } from "@ipab/open-sdk/mcp-apps";
+import { MCP_APPS_MIME_TYPE } from "@ipab/viewer-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
-import { NOTE_EDITOR_VIEW_URI } from "../src/app.js";
+import { NOTE_VIEWER_VIEW_URI } from "../src/app.js";
 
 const cliEntry = join(
   dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
@@ -75,14 +75,16 @@ describe(
             "read_entry",
             "update_note",
             "save",
+            "load_bundle",
+            "set_citations",
           ]);
           expect(detail.views.map((view) => view.uri)).toContain(
-            NOTE_EDITOR_VIEW_URI,
+            NOTE_VIEWER_VIEW_URI,
           );
 
           const view = await work.client.callTool({
             name: "session_ui_read_resource",
-            arguments: { sessionId, uri: NOTE_EDITOR_VIEW_URI },
+            arguments: { sessionId, uri: NOTE_VIEWER_VIEW_URI },
           });
           expect(view.isError, JSON.stringify(view)).not.toBe(true);
           const resource = z
@@ -97,7 +99,7 @@ describe(
             })
             .parse(view.structuredContent);
           expect(resource.contents[0]).toMatchObject({
-            uri: NOTE_EDITOR_VIEW_URI,
+            uri: NOTE_VIEWER_VIEW_URI,
             mimeType: MCP_APPS_MIME_TYPE,
             text: expect.stringContaining("open-note-root") as unknown,
           });
@@ -113,6 +115,30 @@ describe(
             expect(result.isError, JSON.stringify(result)).not.toBe(true);
             return result;
           };
+          const agentCall = async (
+            tool: string,
+            args: Record<string, unknown> = {},
+          ) => {
+            const result = await work.client.callTool({
+              name: "session_call",
+              arguments: { sessionId, tool, arguments: args },
+            });
+            expect(result.isError, JSON.stringify(result)).not.toBe(true);
+            return result;
+          };
+
+          for (const tool of [
+            "update_note",
+            "save",
+            "load_bundle",
+            "set_citations",
+          ]) {
+            const denied = await work.client.callTool({
+              name: "session_ui_call",
+              arguments: { sessionId, tool, arguments: {} },
+            });
+            expect(denied.isError).toBe(true);
+          }
 
           expect((await uiCall("read_entry")).structuredContent).toMatchObject({
             title: expect.stringContaining("Hello, Open") as unknown,
@@ -120,7 +146,7 @@ describe(
           });
 
           const first = { title: "First edit", text: "Body one" };
-          await uiCall("update_note", first);
+          await agentCall("update_note", first);
           expect(
             (await uiCall("session_state")).structuredContent,
           ).toMatchObject({
@@ -132,7 +158,7 @@ describe(
             title: "Shared edit",
             text: "<script>not executable</script>",
           };
-          await uiCall("update_note", changed);
+          await agentCall("update_note", changed);
           expect(
             (await uiCall("session_state")).structuredContent,
           ).toMatchObject({
@@ -142,7 +168,7 @@ describe(
 
           const saved = z
             .object({ status: z.literal("saved"), bundleCid: z.string() })
-            .parse((await uiCall("save")).structuredContent);
+            .parse((await agentCall("save")).structuredContent);
 
           const closed = z
             .object({ status: z.literal("closed"), bundleCid: z.string() })
@@ -218,7 +244,7 @@ describe(
           );
 
           const updated = await work.client.callTool({
-            name: "session_ui_call",
+            name: "session_call",
             arguments: {
               sessionId,
               tool: "update_note",

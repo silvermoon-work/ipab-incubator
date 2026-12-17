@@ -1,8 +1,9 @@
 # Weekly Draft Editor
 
-Private MCP Apps Bundle for one portable contribution draft. Browser UI and MCP
-edit the same validated model; nothing contacts Weekly, uploads files, or
-publishes. The body is **plain text**, not a claim of Weekly Markdown support.
+Private MCP Apps Bundle for one portable contribution draft. Agents edit the
+validated model through `@ipab/viewer-sdk@0.1.0`; the browser is read-only.
+Nothing contacts Weekly, uploads files, or publishes. The body is **plain
+text**, not a claim of Weekly Markdown support.
 
 ## Build and open
 
@@ -21,15 +22,17 @@ $draft = (pnpm --filter @ipab/weekly-draft-editor exec ipab --json bundle import
 pnpm --filter @ipab/weekly-draft-editor exec ipab exec $app $draft
 ```
 
-The browser opens a writing workspace. Apply changes shares edits with MCP; Save
-snapshot returns a new content CID. While the app is running, independently
-retain it with `ipab --swarm local fs set snapshots/draft CID` (replace `CID`
-with the saved value) if it must survive cancellation or history deletion.
-Finish returns the final Bundle through execution history when enabled; closing
-a tab does not finish the MCP session. The Daemon hosts the browser UI; the app
-opens no HTTP port and declares no legacy Web interface. Its offline HTML
-includes its browser code and uses MCP Apps postMessage calls over the zero-port
-`ipab.mcp` channel. Trusted Node app, **not a sandbox**.
+The browser displays the draft, attribution, source link, attachments and live
+`revision`, `dirty`, and `confirmedCid` state. There are no editing forms or
+save buttons. Ask an Agent to edit and call `save` for a new content CID. While
+the app is running, independently retain it with
+`ipab --swarm local fs set snapshots/draft CID` (replace `CID` with the saved
+value) if it must survive cancellation or history deletion. Closing the session
+returns the final Bundle through execution history when enabled; closing a tab
+does not finish the MCP session. The Daemon hosts the browser UI; the app opens
+no HTTP port and declares no legacy Web interface. Its offline HTML includes its
+browser code and uses MCP Apps postMessage calls over the zero-port `ipab.mcp`
+channel. Trusted Node app, **not a sandbox**.
 
 Outputs are `dist/app.car`, `dist/app.source.car`, and a blank `dist/draft.car`.
 Build does not import, retain, register, or publish. Register the content's
@@ -62,10 +65,46 @@ are available through `session_call`, and browser calls through
 
 - `read_draft`: returns `{draft,hash}` from one snapshot.
 - `update_draft`: `{expectedModelHash,draft}`; queued hash checks reject stale
-  writes. Web uses these same actions.
+  writes. Agent-only.
 - `validate_submission`: errors, warnings, Unicode character counts.
 - `prepare_contribution`: working-copy fields and attachment list, no network.
-- `save`, `close`, `session_state`: standard Open SDK `rc.4` Editor lifecycle.
+- `save`: Agent-only checkpoint creation and optional target CAS write-back.
+- `load_bundle`: Agent-only `{bundleCid,force?:boolean}` in-place live reload.
+  Unsaved edits are protected unless `force: true`.
+- `set_citations`: Agent-only citation and panel control, without changing the
+  draft revision or dirty state.
+- `close`, `session_state`: built-in app lifecycle tools.
+
+The three read-only queries have `visibility: ["model", "app"]`. Write
+operators, `save`, `load_bundle`, and `set_citations` have
+`visibility: ["model"]`; the UI has no write runtime or compatibility layer.
+
+## Citations
+
+The view uses `bootViewer` and `mountViewerSelection`. Use the Citations dock to
+pick targets as `[1]`, `[2]` and share their labels/excerpts with the Agent.
+Stable DOM locators include `draft.title`, `draft.body`, `draft.body.1` (1-based
+paragraphs), `draft.authors`, `draft.authors.1`, `draft.link`,
+`draft.attachments`, `draft.attachments.<encoded attachment ID>`,
+`draft.session-meta`, `draft.status`, and `draft.bundle-cid`. Each target has
+`data-ipab-target`, `data-ipab-label`, `data-ipab-kind`, and
+`data-ipab-excerpt`.
+
+Agents can highlight targets, open/collapse the panel, enable picking, and focus
+a locator or citation number:
+
+```json
+{
+  "citations": [{ "locator": "draft.title" }, { "locator": "draft.body.1" }],
+  "panelOpen": true,
+  "picking": true,
+  "focus": 2
+}
+```
+
+Citation state is synchronized after each render; removed targets are pruned,
+and loading a different Bundle clears stale citations. The sticky header is at
+z-index 10, with the selection overlay at 20 and dock at 30.
 
 For actual supply: checkpoint, independently retain, read that **exact saved
 CID**, confirm destination/attribution, then use an outer Agent's Weekly MCP

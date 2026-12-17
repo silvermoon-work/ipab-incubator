@@ -1,14 +1,14 @@
 import {
-  readOpenFile,
-  type BundleCodec,
-  type OpenBundleReader,
-} from "@ipab/open-sdk/editor";
+  readViewerFile,
+  type ViewerCodec,
+  type ViewerBundleReader,
+} from "@ipab/viewer-sdk";
 import typeDefinition from "../schemas/contribution.json" with { type: "json" };
 import { draftSchema } from "./model.js";
 import type { Draft } from "./model.js";
 
 export async function checkAttachments(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   draft: Draft,
   signal?: AbortSignal,
 ) {
@@ -19,7 +19,7 @@ export async function checkAttachments(
       attachment.path,
       signal ? { signal } : {},
     );
-    const bytes = await readOpenFile(stream, 16 * 1024 * 1024, signal);
+    const bytes = await readViewerFile(stream, 16 * 1024 * 1024, signal);
     const ascii = (start: number, end: number) =>
       new TextDecoder().decode(bytes.subarray(start, end));
     const valid =
@@ -39,10 +39,10 @@ export async function checkAttachments(
   }
 }
 
-export const draftCodec: BundleCodec<Draft> = {
+export const draftCodec: ViewerCodec<Draft> = {
   type: typeDefinition,
   async load(bundle, { signal }) {
-    const bytes = await readOpenFile(
+    const bytes = await readViewerFile(
       await bundle.readFile(bundle.manifest.entry, signal ? { signal } : {}),
       1024 * 1024,
       signal,

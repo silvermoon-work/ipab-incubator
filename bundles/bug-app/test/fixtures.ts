@@ -1,12 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk/editor";
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
 import definition from "../schemas/bug.json" with { type: "json" };
-import { bugEditor } from "../src/app.js";
+import { bugViewer } from "../src/app.js";
 import { parseBug } from "../src/model.js";
 
 export async function example() {
@@ -26,7 +26,7 @@ export async function fixture(extra: Record<string, Uint8Array> = {}) {
     ...extra,
   };
   const paths: string[] = [];
-  const bundle: OpenBundleReader = {
+  const bundle: ViewerBundleReader = {
     cid: typeCid,
     typeCid,
     type: definition,
@@ -60,7 +60,7 @@ export async function sessionFixture() {
   const snapshots = new Map([[original.bundle.cid, original.files]]);
   const patches: Record<string, Uint8Array>[] = [];
   const submitted: string[] = [];
-  const storage: OpenStorage = {
+  const storage: ViewerStorage = {
     async open(cid) {
       const files = snapshots.get(cid);
       if (!files) throw new Error("Missing test snapshot");
@@ -82,8 +82,8 @@ export async function sessionFixture() {
       return Promise.resolve();
     },
   };
-  const session = await createOpenSession({
-    editor: bugEditor,
+  const session = await createViewerSession({
+    viewer: bugViewer,
     bundleCid: original.bundle.cid,
     storage,
   });

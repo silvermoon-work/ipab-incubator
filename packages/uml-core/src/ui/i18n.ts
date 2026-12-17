@@ -10,6 +10,7 @@ import {
 export type UmlLocale = "en" | "zh-CN";
 
 const EN_MESSAGES = {
+  "citation.regionHint": "Shift-drag to cite a diagram region",
   // Brand & Mode
   "brand.title": "UML Studio",
   "mode.viewer": "View",
@@ -140,6 +141,7 @@ const EN_MESSAGES = {
 export type UmlMessageKey = keyof typeof EN_MESSAGES;
 
 const ZH_CN_MESSAGES: Record<UmlMessageKey, string> = {
+  "citation.regionHint": "按住 Shift 拖动以标注图表区域",
   // Brand & Mode
   "brand.title": "UML Studio",
   "mode.viewer": "只读",

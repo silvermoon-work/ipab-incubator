@@ -1,19 +1,16 @@
 import "@xyflow/react/dist/style.css";
 import "@ipab/uml-core/ui.css";
-import {
-  bootViewerView,
-  type ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
+import { bootViewer, type ViewerRuntime } from "@ipab/viewer-sdk/view";
 import type { UmlDocument } from "@ipab/uml-core";
 import { UmlStudioApp } from "@ipab/uml-core/ui";
 import { createRoot } from "react-dom/client";
 
 export function mountUmlViewer(
   container: HTMLElement,
-  runtime: ViewerViewRuntime<UmlDocument>,
+  runtime: ViewerRuntime<UmlDocument>,
 ): () => void {
   const root = createRoot(container);
-  root.render(<UmlStudioApp mode="viewer" runtime={runtime} />);
+  root.render(<UmlStudioApp runtime={runtime} />);
   return () => {
     root.unmount();
   };
@@ -26,7 +23,7 @@ export async function startUmlViewer(
   if (!container) {
     throw new Error("Missing viewer root element: #app");
   }
-  return bootViewerView<UmlDocument, HTMLElement>({
+  return bootViewer<UmlDocument, HTMLElement>({
     appInfo: { name: "ipab-uml-viewer", version: "1.0.0" },
     container,
     mount: mountUmlViewer,

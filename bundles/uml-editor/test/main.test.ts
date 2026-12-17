@@ -1,10 +1,10 @@
-import { runEditor } from "@ipab/open-sdk/editor";
-import type * as OpenSdkEditor from "@ipab/open-sdk/editor";
+import { runViewer } from "@ipab/viewer-sdk";
+import type * as ViewerSdk from "@ipab/viewer-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@ipab/open-sdk/editor", async (original) => ({
-  ...(await original<typeof OpenSdkEditor>()),
-  runEditor: vi.fn(),
+vi.mock("@ipab/viewer-sdk", async (original) => ({
+  ...(await original<typeof ViewerSdk>()),
+  runViewer: vi.fn(),
 }));
 
 afterEach(() => {
@@ -14,15 +14,15 @@ afterEach(() => {
 });
 
 describe("UML Editor main runner", { tags: ["mock"] }, () => {
-  it("runs the zero-port MCP editor until closed", async () => {
-    vi.mocked(runEditor).mockResolvedValue({
+  it("runs the zero-port MCP viewer until closed", async () => {
+    vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: "bafy-editor-test",
       revision: 0,
     });
     await import("../src/main.js");
     await vi.waitFor(() => {
-      expect(runEditor).toHaveBeenCalledTimes(1);
+      expect(runViewer).toHaveBeenCalledTimes(1);
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -30,7 +30,7 @@ describe("UML Editor main runner", { tags: ["mock"] }, () => {
   it.each([new Error("Cannot open UML bundle"), "opaque editor failure"])(
     "reports startup errors on stderr and sets exitCode = 1 (%j)",
     async (failure) => {
-      vi.mocked(runEditor).mockRejectedValue(failure);
+      vi.mocked(runViewer).mockRejectedValue(failure);
       const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
       await import("../src/main.js");
       await vi.waitFor(() => {

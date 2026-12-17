@@ -5,7 +5,7 @@ import {
   parseData,
   validateSchemaValue,
 } from "@ipab/bundle/data";
-import type { OpenBundleReader } from "@ipab/open-sdk/editor";
+import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { describe, expect, it } from "vitest";
 import blueprintSchemaJson from "../schemas/blueprint.json" with { type: "json" };
 import { createBlueprintCodec } from "../src/server/format.js";
@@ -102,7 +102,7 @@ function makeMemoryBundle(options: {
   readonly typeCid: string;
   readonly files: Readonly<Record<string, Uint8Array>>;
   readonly preview?: string;
-}): OpenBundleReader {
+}): ViewerBundleReader {
   return {
     cid: options.cid,
     typeCid: options.typeCid,

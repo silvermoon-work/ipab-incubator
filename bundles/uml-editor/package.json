@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@ipab/bundle": "catalog:",
-    "@ipab/open-sdk": "catalog:",
+    "@ipab/viewer-sdk": "catalog:",
     "@ipab/uml-core": "workspace:*",
     "@xyflow/react": "catalog:",
     "react": "catalog:",

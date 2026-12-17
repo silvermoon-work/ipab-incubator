@@ -10,6 +10,34 @@ import {
 } from "../src/shared/nav-history.js";
 
 describe("nav-history", { tags: ["unit"] }, () => {
+  it("starts empty, respects history bounds, and caps long browsing sessions", () => {
+    let history = createNavHistory("");
+    expect(previousHistoryEntry(history)).toBeNull();
+    expect(nextHistoryEntry(history)).toBeNull();
+    expect(stepNavHistory(history, -1, 0).entry).toBeNull();
+    expect(stepNavHistory(history, 1, 0).entry).toBeNull();
+    expect(pushNavHistory(history, { path: "", currentScrollTop: 0 })).toBe(
+      history,
+    );
+    history = pushNavHistory(history, {
+      path: "first.md",
+      fragment: "top",
+      currentScrollTop: -4,
+    });
+    for (let index = 0; index < 105; index++) {
+      history = pushNavHistory(history, {
+        path: `${String(index)}.md`,
+        currentScrollTop: -2,
+      });
+    }
+    expect(history.entries).toHaveLength(100);
+    expect(history.entries[0]?.path).toBe("5.md");
+    expect(history.entries[0]?.scrollTop).toBe(0);
+    expect(stepNavHistory(history, 1, 0).entry).toBeNull();
+    expect(
+      stepNavHistory(history, -1, -8).state.entries.at(-1)?.scrollTop,
+    ).toBe(0);
+  });
   it("tracks back/forward navigation, preserves scroll positions, and truncates forward branch on new push", () => {
     let history = createNavHistory("overview.md");
     expect(canGoBack(history)).toBe(false);

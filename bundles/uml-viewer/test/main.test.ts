@@ -1,9 +1,9 @@
-import { runViewer } from "@ipab/open-sdk/viewer";
-import type * as OpenSdkViewer from "@ipab/open-sdk/viewer";
+import { runViewer } from "@ipab/viewer-sdk";
+import type * as ViewerSdk from "@ipab/viewer-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@ipab/open-sdk/viewer", async (original) => ({
-  ...(await original<typeof OpenSdkViewer>()),
+vi.mock("@ipab/viewer-sdk", async (original) => ({
+  ...(await original<typeof ViewerSdk>()),
   runViewer: vi.fn(),
 }));
 
@@ -18,6 +18,7 @@ describe("UML Viewer main runner", { tags: ["mock"] }, () => {
     vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: "bafy-viewer-test",
+      revision: 0,
     });
     await import("../src/main.js");
     await vi.waitFor(() => {

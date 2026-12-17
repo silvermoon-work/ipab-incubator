@@ -7,22 +7,15 @@ import {
   MarkerType,
   Position,
   ReactFlow,
-  type Connection,
   type Edge,
   type EdgeProps,
   type EdgeTypes,
   type Node,
   type NodeProps,
   type NodeTypes,
-  type OnNodesChange,
+  type ReactFlowInstance,
 } from "@xyflow/react";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactElement,
-} from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 import {
   findCrossViewLinks,
   type UmlSelection,
@@ -37,23 +30,16 @@ import {
   reflowStateLayout,
   type StateEdgeGeometry,
 } from "../layout/state-geometry.js";
-import type { StateAlignMode } from "../operators.js";
-import {
-  type StateNodeLayout,
-  type StateView,
-  type UmlDocument,
-  type UmlState,
-} from "../schema.js";
+import { type StateView, type UmlDocument, type UmlState } from "../schema.js";
 import { useUmlI18n } from "./i18n.js";
 import {
-  AlignLeftIcon,
-  AlignTopIcon,
-  AutoLayoutIcon,
-  DistributeHIcon,
-  PlusIcon,
-} from "./icons.js";
+  citationAttributes,
+  elementLocator,
+  viewLocator,
+} from "./citations.js";
 
 interface StateNodeData extends Record<string, unknown> {
+  viewId: string;
   state: UmlState;
   width: number;
   height: number;
@@ -62,6 +48,7 @@ interface StateNodeData extends Record<string, unknown> {
 }
 
 interface TransitionEdgeData extends Record<string, unknown> {
+  viewId: string;
   label: string;
   geometry: StateEdgeGeometry;
   crossLinkCount: number;
@@ -78,6 +65,13 @@ function UmlStateNode(props: NodeProps<UmlFlowNode>): ReactElement {
     <div
       className={`uml-state-node${selected ? " uml-state-node--selected" : ""}`}
       data-uml-node-kind={state.kind}
+      data-uml-id={state.id}
+      data-uml-kind="state"
+      {...citationAttributes({
+        locator: elementLocator(props.data.viewId, "state", state.id),
+        label: state.name || state.id,
+        kind: "state",
+      })}
     >
       {state.kind !== "initial" && (
         <Handle type="target" position={Position.Left} />
@@ -120,7 +114,15 @@ export function UmlTransitionEdge(props: EdgeProps<UmlFlowEdge>): ReactElement {
   const { label, crossLinkCount, selected, geometry } = edgeData;
 
   return (
-    <>
+    <g
+      data-uml-id={id}
+      data-uml-kind="transition"
+      {...citationAttributes({
+        locator: elementLocator(edgeData.viewId, "transition", id),
+        label: label || id,
+        kind: "transition",
+      })}
+    >
       <BaseEdge
         id={id}
         path={geometry.path}
@@ -134,6 +136,11 @@ export function UmlTransitionEdge(props: EdgeProps<UmlFlowEdge>): ReactElement {
         <EdgeLabelRenderer>
           <div
             data-uml-transition={id}
+            {...citationAttributes({
+              locator: elementLocator(edgeData.viewId, "transition", id),
+              label: label || id,
+              kind: "transition",
+            })}
             data-uml-label-box={JSON.stringify(geometry.labelBox)}
             className={`uml-edge-label${selected ? " uml-state-node--selected" : ""}`}
             style={{
@@ -173,7 +180,7 @@ export function UmlTransitionEdge(props: EdgeProps<UmlFlowEdge>): ReactElement {
           </div>
         </EdgeLabelRenderer>
       )}
-    </>
+    </g>
   );
 }
 
@@ -190,34 +197,22 @@ const EDGE_TYPES: EdgeTypes = {
 };
 
 export interface StateDiagramCanvasProps {
-  mode: "viewer" | "editor";
   document: UmlDocument;
   view: StateView;
   selection: UmlSelection | null;
   onSelect: (selection: UmlSelection | null) => void;
-  onUpdateNodesLayout?: (nodes: Record<string, StateNodeLayout>) => void;
-  onCreateTransition?: (sourceStateId: string, targetStateId: string) => void;
-  onAutoLayout?: () => void;
-  onAlignNodes?: (stateIds: string[], mode: StateAlignMode) => void;
-  onAddState?: () => void;
+  focusSelection?: boolean;
 }
 
 export function StateDiagramCanvas(
   props: StateDiagramCanvasProps,
 ): ReactElement {
-  const {
-    mode,
-    document,
-    view,
-    selection,
-    onSelect,
-    onUpdateNodesLayout,
-    onCreateTransition,
-    onAutoLayout,
-    onAlignNodes,
-    onAddState,
-  } = props;
+  const { document, view, selection, onSelect, focusSelection = true } = props;
   const { t } = useUmlI18n();
+  const [flow, setFlow] = useState<ReactFlowInstance<
+    UmlFlowNode,
+    UmlFlowEdge
+  > | null>(null);
 
   const stateMachine = document.backbone.stateMachines.find(
     (m) => m.id === view.stateMachineId,
@@ -273,6 +268,7 @@ export function StateDiagramCanvas(
         selected: isSelected,
         style: { width, height },
         data: {
+          viewId: view.id,
           state,
           width,
           height,
@@ -285,11 +281,10 @@ export function StateDiagramCanvas(
     return builtNodes;
   }, [document, selection, stateMachine, view]);
 
-  const [flowNodes, setFlowNodes] = useState<UmlFlowNode[]>(nodes);
   const edges = useMemo<UmlFlowEdge[]>(() => {
     if (!stateMachine) return [];
     const updates = Object.fromEntries(
-      flowNodes.map((node) => [
+      nodes.map((node) => [
         node.id,
         { ...view.layout.nodes[node.id], ...node.position },
       ]),
@@ -322,6 +317,7 @@ export function StateDiagramCanvas(
           color: isSelected ? STATE_EDGE_SELECTED_STROKE : STATE_EDGE_STROKE,
         },
         data: {
+          viewId: view.id,
           label: edge.label,
           geometry: edge,
           crossLinkCount,
@@ -329,18 +325,27 @@ export function StateDiagramCanvas(
         },
       };
     });
-  }, [document, flowNodes, selection, stateMachine, view]);
+  }, [document, nodes, selection, stateMachine, view]);
 
   useEffect(() => {
-    setFlowNodes(nodes);
-  }, [nodes]);
-
-  const handleNodesChange: OnNodesChange<UmlFlowNode> = useCallback(
-    (changes) => {
-      setFlowNodes((prev) => changes.applyTo(prev));
-    },
-    [],
-  );
+    if (!flow || !selection || !focusSelection) return;
+    const transition = stateMachine?.transitions.find(
+      (item) => item.id === selection.elementId,
+    );
+    const ids =
+      selection.elementKind === "state"
+        ? [selection.elementId]
+        : transition
+          ? [transition.sourceStateId, transition.targetStateId]
+          : [];
+    if (ids.length > 0) {
+      void flow.fitView({
+        nodes: ids.map((id) => ({ id })),
+        padding: 0.5,
+        duration: 200,
+      });
+    }
+  }, [flow, selection, stateMachine, focusSelection]);
 
   if (!stateMachine) {
     return (
@@ -350,22 +355,15 @@ export function StateDiagramCanvas(
     );
   }
 
-  const topLevelStateIds = stateMachine.states
-    .filter((s) => s.parentStateId === undefined)
-    .map((s) => s.id);
-
-  const handleConnect = (conn: Connection): void => {
-    if (mode !== "editor" || !onCreateTransition) return;
-    if (conn.source && conn.target) {
-      onCreateTransition(conn.source, conn.target);
-    }
-  };
-
   const stateCount = stateMachine.states.length;
   const transitionCount = stateMachine.transitions.length;
 
   return (
-    <div className="uml-canvas-stage" data-canvas-kind="state" data-mode={mode}>
+    <div
+      className="uml-canvas-stage"
+      data-canvas-kind="state"
+      data-mode="viewer"
+    >
       <div className="uml-canvas-subbar">
         <div className="uml-toolbar-group">
           <strong>{stateMachine.name}</strong>
@@ -382,89 +380,30 @@ export function StateDiagramCanvas(
             })}
           </span>
         </div>
-        {mode === "editor" && (
-          <div className="uml-toolbar-group">
-            {onAddState && (
-              <button
-                type="button"
-                className="uml-btn uml-btn--sm"
-                title={t("state.addStateTitle")}
-                aria-label={t("state.addStateTitle")}
-                onClick={onAddState}
-              >
-                <PlusIcon size={14} />
-                <span>{t("state.addState")}</span>
-              </button>
-            )}
-            {onAddState &&
-              (onAutoLayout ||
-                (onAlignNodes && topLevelStateIds.length >= 2)) && (
-                <span className="uml-toolbar-divider" aria-hidden="true" />
-              )}
-            {onAutoLayout && (
-              <button
-                type="button"
-                className="uml-btn uml-btn--icon uml-btn--sm"
-                aria-label={t("action.autoLayout")}
-                title={t("action.autoLayout")}
-                onClick={onAutoLayout}
-              >
-                <AutoLayoutIcon size={14} />
-              </button>
-            )}
-            {onAlignNodes && topLevelStateIds.length >= 2 && (
-              <>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("state.alignLeft")}
-                  title={t("state.alignLeft")}
-                  onClick={() => {
-                    onAlignNodes(topLevelStateIds, "left");
-                  }}
-                >
-                  <AlignLeftIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("state.alignTop")}
-                  title={t("state.alignTop")}
-                  onClick={() => {
-                    onAlignNodes(topLevelStateIds, "top");
-                  }}
-                >
-                  <AlignTopIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("state.distributeH")}
-                  title={t("state.distributeH")}
-                  onClick={() => {
-                    onAlignNodes(topLevelStateIds, "distributeH");
-                  }}
-                >
-                  <DistributeHIcon size={14} />
-                </button>
-              </>
-            )}
-          </div>
-        )}
       </div>
 
-      <div className="uml-flow-wrapper" data-canvas-surface="light">
+      <div
+        className="uml-flow-wrapper"
+        data-canvas-surface="light"
+        {...citationAttributes({
+          locator: viewLocator(view.id),
+          label: view.title,
+          kind: "state",
+        })}
+      >
         <ReactFlow
-          nodes={flowNodes}
+          nodes={nodes}
           edges={edges}
           nodeTypes={NODE_TYPES}
           edgeTypes={EDGE_TYPES}
-          nodesDraggable={mode === "editor"}
-          nodesConnectable={mode === "editor"}
+          onInit={setFlow}
+          nodesDraggable={false}
+          nodesConnectable={false}
+          edgesReconnectable={false}
+          deleteKeyCode={null}
           elementsSelectable={true}
           minZoom={0.1}
           fitView
-          {...(mode === "editor" ? { onNodesChange: handleNodesChange } : {})}
           onNodeClick={(_evt, node) => {
             onSelect({
               elementKind: "state",
@@ -482,23 +421,6 @@ export function StateDiagramCanvas(
           onPaneClick={() => {
             onSelect(null);
           }}
-          onNodeDragStop={(_evt, node, draggedNodes?: UmlFlowNode[]) => {
-            if (mode !== "editor" || !onUpdateNodesLayout) return;
-            const moved =
-              draggedNodes && draggedNodes.length > 0 ? draggedNodes : [node];
-            const updates: Record<string, StateNodeLayout> = {};
-            for (const item of moved) {
-              const prev = view.layout.nodes[item.id];
-              updates[item.id] = {
-                x: Math.round(item.position.x * 100) / 100,
-                y: Math.round(item.position.y * 100) / 100,
-                ...(prev?.width !== undefined ? { width: prev.width } : {}),
-                ...(prev?.height !== undefined ? { height: prev.height } : {}),
-              };
-            }
-            onUpdateNodesLayout(updates);
-          }}
-          onConnect={handleConnect}
         >
           <Background
             gap={18}
@@ -506,7 +428,7 @@ export function StateDiagramCanvas(
             color={CANVAS_GRID_DOT}
             bgColor={CANVAS_PAPER_BG}
           />
-          <Controls showInteractive={mode === "editor"} />
+          <Controls showInteractive={false} />
         </ReactFlow>
       </div>
     </div>

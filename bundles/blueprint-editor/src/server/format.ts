@@ -1,10 +1,10 @@
 import {
   createCardPreviewPatch,
-  readOpenFile,
-  type BundleCodec,
-  type OpenBundleReader,
-  type OpenSavePatch,
-} from "@ipab/open-sdk/editor";
+  readViewerFile,
+  type ViewerCodec,
+  type ViewerBundleReader,
+  type ViewerSavePatch,
+} from "@ipab/viewer-sdk";
 import typeDefinition from "../../schemas/blueprint.json" with { type: "json" };
 import {
   buildBlueprintPreviewDescription,
@@ -24,18 +24,18 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function tryReadBytes(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   path: string,
   signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
   if (!bundle.files.includes(path)) return null;
   const stream = await bundle.readFile(path, signal ? { signal } : {});
-  return readOpenFile(stream, MAX_BLUEPRINT_BYTES, signal);
+  return readViewerFile(stream, MAX_BLUEPRINT_BYTES, signal);
 }
 
-export function createBlueprintCodec(): BundleCodec<
+export function createBlueprintCodec(): ViewerCodec<
   TowerBlueprint,
-  OpenSavePatch
+  ViewerSavePatch
 > {
   return {
     type: typeDefinition,
@@ -46,11 +46,11 @@ export function createBlueprintCodec(): BundleCodec<
         throw new Error(`Missing required Blueprint entry file: ${entryPath}`);
       }
       const stream = await bundle.readFile(entryPath, signal ? { signal } : {});
-      const bytes = await readOpenFile(stream, MAX_BLUEPRINT_BYTES, signal);
+      const bytes = await readViewerFile(stream, MAX_BLUEPRINT_BYTES, signal);
       return towerBlueprintSchema.parse(parseYaml(bytes));
     },
 
-    async save(model, { bundle, signal }): Promise<OpenSavePatch> {
+    async save(model, { bundle, signal }): Promise<ViewerSavePatch> {
       signal?.throwIfAborted();
       const validated = towerBlueprintSchema.parse(model);
       const files: Record<string, Uint8Array> = {};
@@ -86,5 +86,5 @@ export function createBlueprintCodec(): BundleCodec<
   };
 }
 
-export const blueprintCodec: BundleCodec<TowerBlueprint, OpenSavePatch> =
+export const blueprintCodec: ViewerCodec<TowerBlueprint, ViewerSavePatch> =
   createBlueprintCodec();

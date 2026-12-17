@@ -1,14 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk";
-import {
-  createViewerMcpServer,
-  MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
+import { createViewerMcpServer, MCP_APPS_MIME_TYPE } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -54,12 +51,16 @@ function streamOf(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-async function createMockBundle(): Promise<OpenBundleReader> {
+async function createMockBundle(
+  cid = SAMPLE_CID,
+  extra = "",
+): Promise<ViewerBundleReader> {
   const schemaBlock = await encodeSchema(wikiBundleType);
   const files: Record<string, string> = {
     "wiki.yaml": WIKI_YAML,
     "overview.md":
-      "# Overview\n\n## Key Findings\nSee [ARCH-002](./issues/ARCH-002.md) and [Appendix](./appendix.md).",
+      "# Overview\n\n## Key Findings\nSee [ARCH-002](./issues/ARCH-002.md) and [Appendix](./appendix.md)." +
+      extra,
     "issues/ARCH-002.md":
       "# ARCH-002 Security Boundary\n\n## Impact\nBack to [Overview](../overview.md).",
     "appendix.md": "# Appendix\n\nExtra auto-discovered notes.",
@@ -67,7 +68,7 @@ async function createMockBundle(): Promise<OpenBundleReader> {
   };
 
   return {
-    cid: SAMPLE_CID,
+    cid,
     typeCid: schemaBlock.cid.toString(),
     type: wikiBundleType,
     manifest: {
@@ -87,7 +88,7 @@ async function createMockBundle(): Promise<OpenBundleReader> {
   };
 }
 
-function createMockStorage(bundle: OpenBundleReader): OpenStorage {
+function createMockStorage(bundle: ViewerBundleReader): ViewerStorage {
   return {
     open: () => Promise.resolve(bundle),
     save: () => Promise.reject(new Error("Read-only viewer")),
@@ -109,9 +110,18 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
 
   it("exposes overview, read_page, search_wiki, navigate_page, and UI resource", async () => {
     const bundle = await createMockBundle();
-    const session = await createOpenSession({
-      editor: wikiViewer,
-      storage: createMockStorage(bundle),
+    const nextCid =
+      "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
+    const nextBundle = await createMockBundle(
+      nextCid,
+      "\nUpdated bundle content.",
+    );
+    const session = await createViewerSession({
+      viewer: wikiViewer,
+      storage: {
+        ...createMockStorage(bundle),
+        open: (cid) => Promise.resolve(cid === nextCid ? nextBundle : bundle),
+      },
       bundleCid: SAMPLE_CID,
       readOnly: true,
     });
@@ -138,6 +148,25 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
     ]);
 
     try {
+      expect("save" in wikiViewer.codecs[0]).toBe(false);
+      expect(wikiViewer.operators).toBeUndefined();
+      const { tools } = await client.listTools();
+      for (const name of [
+        "get_wiki_overview",
+        "read_page",
+        "search_wiki",
+        "navigate_page",
+      ]) {
+        const tool = tools.find((tool) => tool.name === name);
+        expect(tool?.annotations?.readOnlyHint).toBe(true);
+        expect(tool?._meta?.ui).toMatchObject({ visibility: ["model", "app"] });
+      }
+      expect(tools.some((tool) => tool.name === "save")).toBe(false);
+      for (const name of ["load_bundle", "set_citations"]) {
+        expect(
+          tools.find((tool) => tool.name === name)?._meta?.ui,
+        ).toMatchObject({ visibility: ["model"] });
+      }
       // 0. session_state returns lightweight model (only initialPage body, not all pages)
       const stateRes = await client.callTool({
         name: "session_state",
@@ -212,6 +241,57 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       // 5. UI resource served with MCP Apps MIME type
       const resource = await client.readResource({ uri: WIKI_VIEWER_URI });
       expect(resource.contents[0]?.mimeType).toBe(MCP_APPS_MIME_TYPE);
+
+      const cited = await client.callTool({
+        name: "set_citations",
+        arguments: {
+          citations: [
+            { locator: "wiki/overview.md/heading/overview", ref: 1 },
+            { locator: "wiki/overview.md/heading/key-findings", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+        },
+      });
+      expect(cited.isError).not.toBe(true);
+      expect(session.state().meta.citations).toMatchObject({
+        seq: 1,
+        panelOpen: true,
+        picking: true,
+        focus: 2,
+        citations: [{ ref: 1 }, { ref: 2 }],
+      });
+      expect(session.revision).toBe(0);
+      expect(session.dirty).toBe(false);
+
+      const loaded = await client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: nextCid },
+      });
+      expect(loaded.isError).not.toBe(true);
+      expect(session.state().meta).toMatchObject({
+        revision: 1,
+        confirmedCid: nextCid,
+        dirty: false,
+        bundle: { cid: nextCid },
+      });
+      const updatedPage = await client.callTool({
+        name: "read_page",
+        arguments: { path: "overview.md" },
+      });
+      const updatedContent = updatedPage.structuredContent as Record<
+        string,
+        unknown
+      >;
+      expect(updatedContent.content).toContain("Updated bundle content.");
+      const updatedOverview = await client.callTool({
+        name: "get_wiki_overview",
+        arguments: {},
+      });
+      expect(updatedOverview.structuredContent).toMatchObject({
+        activePath: "overview.md",
+      });
     } finally {
       await client.close();
       await server.close();

@@ -36,22 +36,22 @@ pnpm check
 
 ### IPAB compatibility
 
-The workspace catalog pins the published `rc` channel: CLI (including Daemon)
+The workspace catalog pins `@ipab/viewer-sdk` `0.1.0` (`latest`) alongside the
+published `rc` channel for the remaining core packages: CLI (including Daemon)
 `0.1.0-rc.25`, Bundle and Bundle Builder `0.1.0-rc.15`, IPFS Store
-`0.1.0-rc.10`, Open SDK `0.1.0-rc.11`, App SDK `0.1.0-rc.2`, Web App SDK
-`0.1.0-rc.3`, and MCP Apps SDK `0.1.0-rc.6`. The registry's `latest` tag still
-identifies placeholder `0.0.0` packages; do not use it to update these
-dependencies.
+`0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK `0.1.0-rc.3`, and MCP Apps SDK
+`0.1.0-rc.6`.
 
-Bug Desk, Weekly Draft Editor and Markdown Reader use the zero-port `ipab.mcp`
-channel. The Daemon hosts their browser views; they no longer start independent
-Web or MCP HTTP listeners or emit stdout discovery descriptors. Open SDK rc.5
-builds on the two-tier Viewer/Editor model (`defineViewer`/`defineEditor`,
-`runViewer`/`runEditor`, `bootViewerView`/`bootEditorView`) with native MCP
-`CallToolResult` query/operator results, multi-file offline `resources/mcp` view
-assets hosted by the Daemon, and explicit `save`/`close` lifecycle semantics.
-Closing a view does not close an editing session. Office Opener remains an
-external-application launcher.
+All former Open SDK bundles (`bug-app`, `open-note`, `weekly-draft-editor`,
+`template-viewer`, `wiki-viewer`, `blueprint-editor`, `tower-app`, `uml-viewer`,
+`uml-editor`) and `@ipab/uml-core` now use `@ipab/viewer-sdk` over the zero-port
+`ipab.mcp` channel. Browser views are strictly read-only (`bootViewer` +
+`mountViewerSelection`), displaying session status (`revision`, `dirty`,
+`confirmedCid`) and bidirectional `[1]` / `[2]` Citation selection
+(`data-ipab-target` + Agent `set_citations`). Write `operators`, `save`,
+`load_bundle` (with `force?: boolean`), and `set_citations` are Agent-only
+(`visibility: ["model"]`). Office Opener remains an external-application
+launcher.
 
 Craft's MCP migration is blocked on native browser ESM support in the Daemon
 host. Its existing Web runtime and exact Viewer module semantics are retained;

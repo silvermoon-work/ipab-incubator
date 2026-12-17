@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const runner = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@ipab/open-sdk/editor", async () => ({
-  ...(await vi.importActual("@ipab/open-sdk/editor")),
-  runEditor: runner.run,
+vi.mock("@ipab/viewer-sdk", async () => ({
+  ...(await vi.importActual("@ipab/viewer-sdk")),
+  runViewer: runner.run,
 }));
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -11,7 +11,7 @@ afterEach(() => {
   process.exitCode = 0;
 });
 describe("Bug App entry lifecycle", { tags: ["mock"] }, () => {
-  it("runs the Open Editor and surfaces startup failure as a nonzero exit", async () => {
+  it("runs the Viewer and surfaces startup failure as a nonzero exit", async () => {
     vi.stubGlobal("ipab", {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const failure of [undefined, new Error("Startup failed"), "failed"]) {

@@ -95,11 +95,22 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
         body: "Edited through the real zero-port MCP channel.",
         authors: ["Confirmed author"],
       };
-      await call(
-        "update_draft",
-        { expectedModelHash: read.hash, draft: changed },
-        true,
-      );
+      for (const [tool, args] of [
+        ["update_draft", { expectedModelHash: read.hash, draft: changed }],
+        ["save", {}],
+        ["load_bundle", { bundleCid: imported, force: true }],
+        ["set_citations", { citations: [{ locator: "draft.title" }] }],
+      ] as const) {
+        const denied = await work.client.callTool({
+          name: "session_ui_call",
+          arguments: { sessionId, tool, arguments: args },
+        });
+        expect(denied.isError, JSON.stringify(denied)).toBe(true);
+      }
+      await call("update_draft", {
+        expectedModelHash: read.hash,
+        draft: changed,
+      });
       expect(
         z.object({ draft: draftSchema }).parse(await call("read_draft")).draft,
       ).toEqual(changed);
@@ -119,7 +130,7 @@ describe("Weekly editor CAR", { tags: ["release-e2e"] }, () => {
           bundleCid: z.string(),
           revision: z.number(),
         })
-        .parse(await call("save", {}, true));
+        .parse(await call("save"));
       expect(saved.revision).toBe(1);
       await work.command([
         "--swarm",

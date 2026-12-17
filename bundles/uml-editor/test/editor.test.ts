@@ -6,11 +6,11 @@ import {
   validateSnapshotBytes,
 } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk/editor";
-import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+  createViewerMcpServer,
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
 import {
   createOrderCheckoutSampleDocument,
   type UmlDocument,
@@ -70,7 +70,7 @@ async function createEditorFixture(
   let submittedCid: string | undefined;
   let currentRemoteCid = inputCid;
 
-  const storage: OpenStorage = {
+  const storage: ViewerStorage = {
     open(cid) {
       const files = states.get(cid);
       if (!files) {
@@ -146,14 +146,14 @@ async function createEditorFixture(
       : {}),
   };
 
-  const session = await createOpenSession({
-    editor: umlEditor,
+  const session = await createViewerSession({
+    viewer: umlEditor,
     bundleCid: inputCid,
     storage,
     ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
   });
 
-  const server = createEditorMcpServer(umlEditor, session, {
+  const server = createViewerMcpServer(umlEditor, session, {
     readAppAsset: (entry) => {
       if (entry === "resources/mcp/index.html") {
         return Promise.resolve(
@@ -220,7 +220,7 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
 
   it("performs lossless load/save round-trip and enforces size and validation guards", async () => {
     const sample = createOrderCheckoutSampleDocument();
-    const makeReader = (bytes: Uint8Array): OpenBundleReader => ({
+    const makeReader = (bytes: Uint8Array): ViewerBundleReader => ({
       cid: "bafy-test",
       typeCid: "bafy-type",
       type: umlEditorCodec.type,
@@ -272,7 +272,7 @@ describe("UML Editor schema & codec", { tags: ["unit"] }, () => {
     expect(reloaded).toEqual(sample);
 
     // Existing manifest.preview updates in place without re-emitting previewPath
-    const existingPreviewReader: OpenBundleReader = {
+    const existingPreviewReader: ViewerBundleReader = {
       ...makeReader(new Uint8Array()),
       manifest: {
         title: "Test",
@@ -356,7 +356,7 @@ describe(
   "TC-016: UML Editor serialized operators, save lifecycle, conflict, and read-only boundary",
   { tags: ["unit"] },
   () => {
-    it("hides all write operators and save in readOnly: true sessions", async () => {
+    it("hides all write operators and save in readOnly: true sessions while keeping queries, load_bundle, and set_citations", async () => {
       const fx = await createEditorFixture(
         createOrderCheckoutSampleDocument(),
         { readOnly: true },
@@ -366,12 +366,138 @@ describe(
           (t) => t.name,
         );
         expect(toolNames).toContain("get_document_summary");
+        expect(toolNames).toContain("load_bundle");
+        expect(toolNames).toContain("set_citations");
         expect(toolNames).toContain("session_state");
         expect(toolNames).toContain("close");
         expect(toolNames).toContain("session_suspend");
         expect(toolNames).not.toContain("save");
         expect(toolNames).not.toContain("upsert_state");
         expect(toolNames).not.toContain("import_mermaid");
+      } finally {
+        await fx.dispose();
+      }
+    });
+
+    it("enforces Agent-only visibility for operators/save/load_bundle/set_citations and supports set_citations & load_bundle(force)", async () => {
+      const sample = createOrderCheckoutSampleDocument();
+      const fx = await createEditorFixture(sample);
+      try {
+        const listed = await fx.client.listTools();
+        const byName = new Map(listed.tools.map((t) => [t.name, t]));
+        const visibilityOf = (name: string) =>
+          (
+            byName.get(name)?._meta as
+              { ui?: { visibility?: string[] } } | undefined
+          )?.ui?.visibility;
+
+        // Read-only queries are visible to both model and app
+        expect(visibilityOf("get_document_summary")).toEqual(["model", "app"]);
+        expect(
+          byName.get("get_document_summary")?.annotations?.readOnlyHint,
+        ).toBe(true);
+        expect(visibilityOf("inspect_element")).toEqual(["model", "app"]);
+
+        // Write operators, save, load_bundle, and set_citations are Agent-only
+        for (const agentOnlyTool of [
+          "upsert_state",
+          "update_document_meta",
+          "save",
+          "load_bundle",
+          "set_citations",
+        ]) {
+          expect(visibilityOf(agentOnlyTool), agentOnlyTool).toEqual(["model"]);
+        }
+
+        // Session lifecycle tools remain App-only
+        for (const appOnlyTool of [
+          "session_state",
+          "close",
+          "session_suspend",
+        ]) {
+          expect(visibilityOf(appOnlyTool), appOnlyTool).toEqual(["app"]);
+        }
+
+        // set_citations updates citations directive without bumping revision or dirty state
+        const citeRes = await fx.client.callTool({
+          name: "set_citations",
+          arguments: {
+            citations: [
+              {
+                locator: "uml/view/view-order-state/state/pending",
+                label: "Pending",
+                kind: "state",
+              },
+              {
+                locator:
+                  "uml/view/view-checkout-seq/message/msg-authorize-payment",
+                label: "authorizePayment()",
+                kind: "message",
+              },
+            ],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+            scroll: false,
+          },
+        });
+        expect(citeRes.isError, JSON.stringify(citeRes)).not.toBe(true);
+        expect(fx.session.revision).toBe(0);
+        expect(fx.session.dirty).toBe(false);
+        const stateAfterCite = await fx.client.callTool({
+          name: "session_state",
+          arguments: {},
+        });
+        expect(stateAfterCite.structuredContent).toMatchObject({
+          meta: {
+            revision: 0,
+            dirty: false,
+            citations: {
+              seq: 1,
+              panelOpen: true,
+              picking: true,
+              focus: 2,
+              scroll: false,
+            },
+          },
+        });
+
+        // Create an alternate bundle snapshot in storage to test load_bundle(force)
+        const alternateDoc = structuredClone(sample);
+        alternateDoc.title = "Reloaded Order Flow";
+        const alternateCid = await fx.storage.save({
+          baseCid: fx.inputCid,
+          files: {
+            "diagram.json": new TextEncoder().encode(
+              `${JSON.stringify(alternateDoc, null, 2)}\n`,
+            ),
+          },
+        });
+
+        // Make session dirty first -> load_bundle without force is rejected
+        const editRes = await fx.client.callTool({
+          name: "update_document_meta",
+          arguments: { title: "Unsaved Draft Title" },
+        });
+        expect(editRes.isError).not.toBe(true);
+        expect(fx.session.dirty).toBe(true);
+
+        const blockedLoad = await fx.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: alternateCid },
+        });
+        expect(blockedLoad.isError).toBe(true);
+        expect(fx.session.model.title).toBe("Unsaved Draft Title");
+
+        // load_bundle with force: true discards unsaved edits and switches bundleCid in place
+        const forcedLoad = await fx.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: alternateCid, force: true },
+        });
+        expect(forcedLoad.isError, JSON.stringify(forcedLoad)).not.toBe(true);
+        expect(fx.session.dirty).toBe(false);
+        expect(fx.session.confirmedCid).toBe(alternateCid);
+        expect(fx.session.model.title).toBe("Reloaded Order Flow");
       } finally {
         await fx.dispose();
       }

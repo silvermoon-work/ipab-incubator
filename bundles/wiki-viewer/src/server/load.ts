@@ -1,5 +1,5 @@
 import { parseData } from "@ipab/bundle/data";
-import { readOpenFile, type OpenBundleReader } from "@ipab/open-sdk/viewer";
+import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   parseWikiManifest,
   type WikiFullModel,
@@ -45,7 +45,7 @@ function decodeUtf8(bytes: Uint8Array, path: string): string {
 }
 
 export async function loadWikiBundle(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<WikiModel> {
   const signal = options.signal ?? new AbortController().signal;
@@ -53,7 +53,7 @@ export async function loadWikiBundle(
   const readOptions = { signal };
 
   const entryStream = await bundle.readFile(bundle.manifest.entry, readOptions);
-  const entryBytes = await readOpenFile(
+  const entryBytes = await readViewerFile(
     entryStream,
     MAX_MANIFEST_BYTES,
     signal,
@@ -96,7 +96,7 @@ export async function loadWikiBundle(
   for (const path of sortedPaths) {
     signal.throwIfAborted();
     const stream = await bundle.readFile(path, readOptions);
-    const bytes = await readOpenFile(stream, MAX_PAGE_BYTES, signal);
+    const bytes = await readViewerFile(stream, MAX_PAGE_BYTES, signal);
     const content = decodeUtf8(bytes, path);
     rawFiles.push({
       path,

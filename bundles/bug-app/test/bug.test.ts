@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+import { createViewerMcpServer } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   BUG_VIEW_URI,
   bugCodec,
-  bugEditor,
+  bugViewer,
   readMediaChunk,
   supportedTypes,
 } from "../src/app.js";
@@ -25,8 +25,8 @@ import { example, fixture, sessionFixture } from "./fixtures.js";
 describe("portable Bug contract", { tags: ["unit"] }, () => {
   it("uses one exact type and round-trips edits and attachments without losing unrelated files", async () => {
     const { session, patches, snapshots, submitted } = await sessionFixture();
-    expect(await supportedTypes(bugEditor)).toHaveLength(1);
-    expect((await supportedTypes(bugEditor))[0]!.typeCid).toBe(
+    expect(await supportedTypes(bugViewer)).toHaveLength(1);
+    expect((await supportedTypes(bugViewer))[0]!.typeCid).toBe(
       session.bundle.typeCid,
     );
     const previous = session.model.bug;
@@ -227,7 +227,7 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
           },
         },
       }),
-    ).rejects.toThrow("attachment upload");
+    ).rejects.toThrow("attach_media");
     for (const [section, data] of [
       [25, "eA=="],
       [0, ""],
@@ -271,13 +271,13 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
     await session.abort();
   });
 
-  it("exposes rc.4 MCP editor queries, operators, multi-file view resource, save, and close", async () => {
+  it("exposes Viewer MCP queries, operators, multi-file view resource, save, and close", async () => {
     const { session, submitted } = await sessionFixture();
     const html = await readFile(
       new URL("../index.html", import.meta.url),
       "utf8",
     );
-    const server = createEditorMcpServer(bugEditor, session, {
+    const server = createViewerMcpServer(bugViewer, session, {
       readAppAsset: (path) => {
         expect(path).toBe("resources/mcp/index.html");
         return Promise.resolve(new TextEncoder().encode(html));
@@ -288,7 +288,25 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
     try {
       await server.connect(right);
       await client.connect(left);
-      const tools = (await client.listTools()).tools.map((tool) => tool.name);
+      const definitions = (await client.listTools()).tools;
+      const tools = definitions.map((tool) => tool.name);
+      for (const name of ["read_bug", "read_media"]) {
+        expect(definitions.find((tool) => tool.name === name)).toMatchObject({
+          annotations: { readOnlyHint: true },
+          _meta: { ui: { visibility: ["model", "app"] } },
+        });
+      }
+      for (const name of [
+        "update_bug",
+        "attach_media",
+        "save",
+        "load_bundle",
+        "set_citations",
+      ]) {
+        expect(definitions.find((tool) => tool.name === name)).toMatchObject({
+          _meta: { ui: { visibility: ["model"] } },
+        });
+      }
       expect(tools).toEqual(
         expect.arrayContaining([
           "read_bug",
@@ -297,6 +315,8 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
           "attach_media",
           "session_state",
           "save",
+          "load_bundle",
+          "set_citations",
           "close",
         ]),
       );
@@ -326,8 +346,45 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
         arguments: { path, offset: 0 },
       });
       expect(chunk.structuredContent).toEqual({ data: "AQID", size: 3 });
+      const revision = session.revision;
+      const citations = await client.callTool({
+        name: "set_citations",
+        arguments: {
+          citations: [{ locator: "bug.title", ref: 1 }],
+          panelOpen: true,
+          picking: true,
+          focus: 1,
+          scroll: false,
+        },
+      });
+      expect(citations.isError).not.toBe(true);
+      expect(session.state().meta.citations).toMatchObject({
+        citations: [{ locator: "bug.title", ref: 1 }],
+        panelOpen: true,
+        picking: true,
+        focus: 1,
+      });
+      expect(session.revision).toBe(revision);
+      expect(session.dirty).toBe(true);
+      const denied = await client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: session.bundle.cid },
+      });
+      expect(denied.isError).toBe(true);
       const saved = await client.callTool({ name: "save", arguments: {} });
       expect(saved.structuredContent).toMatchObject({ status: "saved" });
+      const previousCid = session.confirmedCid;
+      await session.apply("update_bug", {
+        previous: session.model.bug,
+        bug: { ...session.model.bug, title: "Unsaved Agent edit" },
+      });
+      const loaded = await client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: previousCid, force: true },
+      });
+      expect(loaded.isError).not.toBe(true);
+      expect(session.dirty).toBe(false);
+      expect(session.model.bug.title).not.toBe("Unsaved Agent edit");
       const closed = await client.callTool({ name: "close", arguments: {} });
       expect(closed.structuredContent).toMatchObject({ status: "closed" });
       expect(submitted).toHaveLength(1);

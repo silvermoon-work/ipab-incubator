@@ -59,12 +59,12 @@ export async function buildApp() {
       format: "esm",
       target: "node22.20",
     });
-    const { draftEditor, supportedTypes } = await import(
+    const { draftViewer, supportedTypes } = await import(
       pathToFileURL(definition).href
     );
     await prepareApp(root, {
       replace: true,
-      supportedTypes: (await supportedTypes(draftEditor)).map(
+      supportedTypes: (await supportedTypes(draftViewer)).map(
         (item) => item.type,
       ),
     });

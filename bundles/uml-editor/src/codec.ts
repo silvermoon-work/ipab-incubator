@@ -9,12 +9,13 @@ import {
   type BundlePreviewSnapshot,
 } from "@ipab/bundle/data";
 import {
-  readOpenFile,
-  type BundleCodec,
+  pathsConflict,
+  readViewerFile,
   type BundleTypeDefinition,
-  type OpenFilePatch,
-  type OpenSavePatch,
-} from "@ipab/open-sdk/editor";
+  type ViewerCodec,
+  type ViewerFilePatch,
+  type ViewerSavePatch,
+} from "@ipab/viewer-sdk";
 import {
   assertValidUmlDocument,
   parseUmlDocument,
@@ -41,16 +42,6 @@ function truncatePreviewText(text: string, maxLength: number): string {
     return text;
   }
   return `${text.slice(0, maxLength - 3)}...`;
-}
-
-function pathsConflict(a: string, b: string): boolean {
-  const lowerA = a.toLowerCase();
-  const lowerB = b.toLowerCase();
-  return (
-    lowerA === lowerB ||
-    lowerA.startsWith(`${lowerB}/`) ||
-    lowerB.startsWith(`${lowerA}/`)
-  );
 }
 
 function resolvePreviewAssetDir(
@@ -119,7 +110,7 @@ export async function buildUmlCardPreviewPatch(
     readonly forbiddenThumbnailPaths?: readonly string[];
     readonly signal?: AbortSignal;
   } = {},
-): Promise<OpenFilePatch> {
+): Promise<ViewerFilePatch> {
   options.signal?.throwIfAborted();
   const previewPath = safePath(options.previewPath ?? DEFAULT_UML_PREVIEW_PATH);
   const [thumbnail, renderedSnapshots] = await Promise.all([
@@ -192,14 +183,14 @@ export async function buildUmlCardPreviewPatch(
   return Object.freeze(patch);
 }
 
-export const umlEditorCodec: BundleCodec<UmlDocument, OpenSavePatch> = {
+export const umlEditorCodec: ViewerCodec<UmlDocument, ViewerSavePatch> = {
   type: umlStudioType,
   async load(bundle, { signal }) {
     const stream = await bundle.readFile(
       bundle.manifest.entry,
       signal ? { signal } : {},
     );
-    const bytes = await readOpenFile(stream, MAX_UML_DOCUMENT_BYTES, signal);
+    const bytes = await readViewerFile(stream, MAX_UML_DOCUMENT_BYTES, signal);
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const raw: unknown = JSON.parse(text);
     const parsed = parseUmlDocument(raw);
@@ -223,7 +214,7 @@ export const umlEditorCodec: BundleCodec<UmlDocument, OpenSavePatch> = {
       forbiddenThumbnailPaths: [bundle.manifest.entry, bundle.manifest.type],
       ...(signal ? { signal } : {}),
     });
-    const files: OpenFilePatch = {
+    const files: ViewerFilePatch = {
       [bundle.manifest.entry]: bytes,
       ...previewPatch,
     };

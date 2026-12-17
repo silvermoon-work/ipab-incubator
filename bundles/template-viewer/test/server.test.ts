@@ -1,15 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenStorage,
-} from "@ipab/open-sdk";
-import {
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerStorage,
   createViewerMcpServer,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
-import { runViewer } from "@ipab/open-sdk/viewer";
+  runViewer,
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -22,7 +20,7 @@ import {
   VIEWER_RESOURCE_URI,
 } from "../src/server/app.js";
 
-vi.mock("@ipab/open-sdk/viewer", async (importOriginal) => {
+vi.mock("@ipab/viewer-sdk", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
@@ -32,6 +30,8 @@ vi.mock("@ipab/open-sdk/viewer", async (importOriginal) => {
 
 const SAMPLE_CID =
   "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+const UPDATED_CID =
+  "bafybeifdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
 
 const BASE_TEMPLATE_YAML = [
   "version: 1",
@@ -65,14 +65,14 @@ function streamOf(text: string): ReadableStream<Uint8Array> {
   });
 }
 
-async function createMemoryStorage(): Promise<OpenStorage> {
+async function createMemoryStorage(): Promise<ViewerStorage> {
   const typeCid = (await encodeSchema(templateBundleType)).cid.toString();
   const files: Record<string, string> = {
     "template.yaml": BASE_TEMPLATE_YAML,
     "project/package.json.liquid": '{"name": {{ name | json }}}',
     "project/README.md": "# Hello\n",
   };
-  const bundle: OpenBundleReader = {
+  const bundle: ViewerBundleReader = {
     cid: SAMPLE_CID,
     typeCid,
     type: structuredClone(templateBundleType),
@@ -93,6 +93,13 @@ async function createMemoryStorage(): Promise<OpenStorage> {
   };
   return {
     open(cid) {
+      if (cid === UPDATED_CID) {
+        return Promise.resolve({
+          ...bundle,
+          cid,
+          manifest: { ...bundle.manifest, title: "Updated Template" },
+        });
+      }
       if (cid !== SAMPLE_CID) {
         return Promise.reject(new Error(`Unexpected CID: ${cid}`));
       }
@@ -113,6 +120,7 @@ describe("Template Viewer MCP App startup", { tags: ["mock"] }, () => {
     vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: SAMPLE_CID,
+      revision: 0,
     });
     const fresh = await import("../src/server/app.js");
     await import("../src/server/main.js");
@@ -147,8 +155,8 @@ describe(
       const declaredTypes = await supportedTypes(templateViewer);
       expect(declaredTypes).toHaveLength(1);
       const storage = await createMemoryStorage();
-      const session = await createOpenSession({
-        editor: templateViewer,
+      const session = await createViewerSession({
+        viewer: templateViewer,
         bundleCid: SAMPLE_CID,
         storage,
         readOnly: true,
@@ -180,11 +188,24 @@ describe(
         expect(tools.map((tool) => tool.name)).toEqual([
           "show_template",
           "read_template",
+          "load_bundle",
+          "set_citations",
           "session_state",
           "close",
+          "session_suspend",
         ]);
         expect(tools.map((tool) => tool.name)).not.toContain("save");
-        expect(tools.map((tool) => tool.name)).not.toContain("session_suspend");
+        for (const name of ["show_template", "read_template"]) {
+          expect(tools.find((tool) => tool.name === name)).toMatchObject({
+            annotations: { readOnlyHint: true },
+            _meta: { ui: { visibility: ["model", "app"] } },
+          });
+        }
+        for (const name of ["load_bundle", "set_citations"]) {
+          expect(tools.find((tool) => tool.name === name)).toMatchObject({
+            _meta: { ui: { visibility: ["model"] } },
+          });
+        }
 
         const { resources } = await client.listResources();
         expect(resources).toEqual([
@@ -213,6 +234,64 @@ describe(
         expect(read.structuredContent).toMatchObject({
           model: { title: "Demo Template" },
         });
+
+        const cited = await client.callTool({
+          name: "set_citations",
+          arguments: {
+            citations: [
+              { locator: "template:metadata", ref: 1 },
+              { locator: "parameter:name", ref: 2 },
+            ],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+          },
+        });
+        expect(cited.isError).not.toBe(true);
+        expect(session.state().meta).toMatchObject({
+          revision: 0,
+          dirty: false,
+          confirmedCid: SAMPLE_CID,
+          citations: {
+            seq: 1,
+            citations: [
+              { locator: "template:metadata", ref: 1 },
+              { locator: "parameter:name", ref: 2 },
+            ],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+          },
+        });
+        const loaded = await client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: UPDATED_CID },
+        });
+        expect(loaded.isError).not.toBe(true);
+        expect(loaded.structuredContent).toMatchObject({
+          model: { title: "Updated Template", cid: UPDATED_CID },
+          meta: {
+            revision: 1,
+            dirty: false,
+            readOnly: true,
+            confirmedCid: UPDATED_CID,
+          },
+        });
+        const refreshed = await client.callTool({
+          name: "show_template",
+          arguments: {},
+        });
+        expect(refreshed.structuredContent).toMatchObject({
+          revision: 1,
+          bundleCid: UPDATED_CID,
+          title: "Updated Template",
+        });
+        const rejectedLoad = await client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: "missing-bundle" },
+        });
+        expect(rejectedLoad.isError).toBe(true);
+        expect(session.revision).toBe(1);
 
         const resource = await client.readResource({
           uri: VIEWER_RESOURCE_URI,

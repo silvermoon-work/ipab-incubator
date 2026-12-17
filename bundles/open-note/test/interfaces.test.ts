@@ -1,29 +1,27 @@
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  runEditor,
-  type OpenHostContext,
-} from "@ipab/open-sdk";
-import {
-  createEditorMcpServer,
+  createViewerSession,
+  runViewer,
+  type ViewerHostContext,
+  createViewerMcpServer,
   IPAB_MCP_CHANNEL_NAME,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
-  noteEditor,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
+  noteViewer,
 } from "../src/app.js";
 import { cid, fixture, sessionFixture } from "./fixtures.js";
 
-type HostChannel = Awaited<ReturnType<OpenHostContext["openChannel"]>>;
+type HostChannel = Awaited<ReturnType<ViewerHostContext["openChannel"]>>;
 type HostMessage = Parameters<HostChannel["send"]>[0];
-type HostVfsNode = Awaited<ReturnType<OpenHostContext["get"]>>;
+type HostVfsNode = Awaited<ReturnType<ViewerHostContext["get"]>>;
 
 function createChannelPair(): {
   serverChannel: HostChannel;
@@ -124,7 +122,7 @@ async function createMockHostContext(version = 1) {
     [cid, { ...source.files }],
   ]);
   const appFiles: Record<string, Uint8Array> = {
-    [NOTE_EDITOR_ASSET_PATH]: new TextEncoder().encode(
+    [NOTE_VIEWER_ASSET_PATH]: new TextEncoder().encode(
       '<!doctype html><html><body><div id="open-note-root"></div></body></html>',
     ),
   };
@@ -185,7 +183,7 @@ async function createMockHostContext(version = 1) {
     return Promise.resolve();
   });
 
-  const context: OpenHostContext = {
+  const context: ViewerHostContext = {
     abiVersion: 1,
     appCid: APP_CID,
     capabilities: new Set(["channels", "open-session"]),
@@ -224,7 +222,7 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
           ),
         ),
       );
-      const server = createEditorMcpServer(noteEditor, session, {
+      const server = createViewerMcpServer(noteViewer, session, {
         readAppAsset,
       });
       const client = new Client({ name: "test", version: "1" });
@@ -234,7 +232,7 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
         await server.connect(serverTransport);
         await client.connect(clientTransport);
         const resources = (await client.listResources()).resources;
-        expect(resources.map((resource) => resource.name)).toEqual(["editor"]);
+        expect(resources.map((resource) => resource.name)).toEqual(["viewer"]);
         expect(
           (
             await client.callTool({
@@ -338,7 +336,7 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
     await session.close();
 
     const second = await sessionFixture();
-    const server = createEditorMcpServer(noteEditor, second.session);
+    const server = createViewerMcpServer(noteViewer, second.session);
     const client = new Client({ name: "close-dirty", version: "1" });
     const [left, right] = InMemoryTransport.createLinkedPair();
     try {
@@ -371,7 +369,11 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
       }),
     };
     await expect(
-      createOpenSession({ editor: noteEditor, bundleCid: cid, storage: wrong }),
+      createViewerSession({
+        viewer: noteViewer,
+        bundleCid: cid,
+        storage: wrong,
+      }),
     ).rejects.toThrow();
   });
 
@@ -379,8 +381,8 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
     "runs full openChannel(ipab.mcp) lifecycle for v%s: read, update, save, close",
     async (version) => {
       const host = await createMockHostContext(version);
-      const runningPromise = runEditor({
-        editor: noteEditor,
+      const runningPromise = runViewer({
+        viewer: noteViewer,
         context: host.context,
         bundleCid: cid,
       });
@@ -405,10 +407,10 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
         await client.connect(createClientTransport(host.clientChannel));
 
         const editorRes = await client.readResource({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
         });
         expect(editorRes.contents[0]).toMatchObject({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
           mimeType: MCP_APPS_MIME_TYPE,
           text: expect.stringContaining("open-note-root") as unknown,
         });
@@ -510,8 +512,8 @@ describe("single-track Note MCP Editor interface", { tags: ["mock"] }, () => {
 
   it("closes without save over openChannel(ipab.mcp) by submitting inputCid and discarding unsaved edits", async () => {
     const host = await createMockHostContext(1);
-    const runningPromise = runEditor({
-      editor: noteEditor,
+    const runningPromise = runViewer({
+      viewer: noteViewer,
       context: host.context,
       bundleCid: cid,
     });

@@ -292,9 +292,36 @@ describe(
             ),
         ).toBe(true);
 
-        // Save new Checkpoint CID
-        const savedRes = await work.client.callTool({
+        // Verify Agent-only set_citations works over real zero-port MCP channel
+        const cited = await work.client.callTool({
+          name: "session_call",
+          arguments: {
+            sessionId,
+            tool: "set_citations",
+            arguments: {
+              citations: [
+                {
+                  locator: "uml/view/view-order-state/state/cancelled",
+                  label: "Cancelled",
+                  kind: "state",
+                },
+              ],
+              panelOpen: true,
+              focus: 1,
+            },
+          },
+        });
+        expect(cited.isError, JSON.stringify(cited)).not.toBe(true);
+
+        // Save new Checkpoint CID via Agent-only session_call (UI session_ui_call must not allow save)
+        const uiSaveDenied = await work.client.callTool({
           name: "session_ui_call",
+          arguments: { sessionId, tool: "save", arguments: {} },
+        });
+        expect(uiSaveDenied.isError).toBe(true);
+
+        const savedRes = await work.client.callTool({
+          name: "session_call",
           arguments: { sessionId, tool: "save", arguments: {} },
         });
         expect(savedRes.isError, JSON.stringify(savedRes)).not.toBe(true);

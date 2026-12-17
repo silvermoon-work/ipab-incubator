@@ -10,10 +10,13 @@ import {
 } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type {
-  McpAppHostContext,
-  ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
+import {
+  mountViewerSelection,
+  type ViewerSelectionController,
+  type McpAppHostContext,
+  type ViewerRuntime,
+} from "@ipab/viewer-sdk/view";
+import { citationFocus, citationPage, wikiTarget } from "./citations.js";
 import {
   isWikiModel,
   isWikiPageRecord,
@@ -103,29 +106,68 @@ function MarkdownView({
 
   // Fresh slugger per render so heading IDs match extracted TOC IDs 1:1.
   const nextSlug = createHeadingSlugger();
+  const blockTarget = (
+    kind: string,
+    offset: number | undefined,
+    children: ReactNode,
+  ) => wikiTarget(page.path, kind, String(offset ?? 0), textOf(children));
 
   const renderHeading = (level: 1 | 2 | 3 | 4 | 5 | 6, children: ReactNode) => {
     const id = nextSlug(textOf(children));
+    const target = wikiTarget(page.path, "heading", id, textOf(children));
     switch (level) {
       case 1:
-        return <h1 id={id}>{children}</h1>;
+        return (
+          <h1 id={id} {...target}>
+            {children}
+          </h1>
+        );
       case 2:
-        return <h2 id={id}>{children}</h2>;
+        return (
+          <h2 id={id} {...target}>
+            {children}
+          </h2>
+        );
       case 3:
-        return <h3 id={id}>{children}</h3>;
+        return (
+          <h3 id={id} {...target}>
+            {children}
+          </h3>
+        );
       case 4:
-        return <h4 id={id}>{children}</h4>;
+        return (
+          <h4 id={id} {...target}>
+            {children}
+          </h4>
+        );
       case 5:
-        return <h5 id={id}>{children}</h5>;
+        return (
+          <h5 id={id} {...target}>
+            {children}
+          </h5>
+        );
       case 6:
-        return <h6 id={id}>{children}</h6>;
+        return (
+          <h6 id={id} {...target}>
+            {children}
+          </h6>
+        );
     }
   };
 
   return (
     <div className="wiki-prose">
       {frontmatter !== null && (
-        <details className="wiki-frontmatter">
+        <details
+          className="wiki-frontmatter"
+          {...wikiTarget(
+            page.path,
+            "metadata",
+            "frontmatter",
+            "Metadata",
+            frontmatter,
+          )}
+        >
           <summary>Metadata</summary>
           <pre>{frontmatter}</pre>
         </details>
@@ -135,14 +177,53 @@ function MarkdownView({
         skipHtml
         urlTransform={(url) => url}
         components={{
+          p: ({ children, node }) => (
+            <p
+              {...blockTarget(
+                "paragraph",
+                node?.position?.start.offset,
+                children,
+              )}
+            >
+              {children}
+            </p>
+          ),
+          blockquote: ({ children, node }) => (
+            <blockquote
+              {...blockTarget("quote", node?.position?.start.offset, children)}
+            >
+              {children}
+            </blockquote>
+          ),
+          pre: ({ children, node }) => (
+            <pre
+              {...blockTarget("code", node?.position?.start.offset, children)}
+            >
+              {children}
+            </pre>
+          ),
+          li: ({ children, node }) => (
+            <li
+              {...blockTarget(
+                "list-item",
+                node?.position?.start.offset,
+                children,
+              )}
+            >
+              {children}
+            </li>
+          ),
           h1: ({ children }) => renderHeading(1, children),
           h2: ({ children }) => renderHeading(2, children),
           h3: ({ children }) => renderHeading(3, children),
           h4: ({ children }) => renderHeading(4, children),
           h5: ({ children }) => renderHeading(5, children),
           h6: ({ children }) => renderHeading(6, children),
-          table: ({ children }) => (
-            <div className="wiki-table-wrap">
+          table: ({ children, node }) => (
+            <div
+              className="wiki-table-wrap"
+              {...blockTarget("table", node?.position?.start.offset, children)}
+            >
               <table>{children}</table>
             </div>
           ),
@@ -197,7 +278,10 @@ function CodePageView({ page }: { readonly page: WikiPageRecord }) {
           {String(lineCount)} lines
         </span>
       </div>
-      <pre className="wiki-code-pre">
+      <pre
+        className="wiki-code-pre"
+        {...wikiTarget(page.path, "code", "content", page.title, page.content)}
+      >
         <code>{page.content}</code>
       </pre>
     </div>
@@ -205,10 +289,16 @@ function CodePageView({ page }: { readonly page: WikiPageRecord }) {
 }
 
 export interface WikiAppProps {
-  readonly runtime: ViewerViewRuntime<WikiModel>;
+  readonly runtime: ViewerRuntime<WikiModel>;
 }
 
 export function WikiApp({ runtime }: WikiAppProps) {
+  const [sessionState, setSessionState] = useState(runtime.current);
+  const sessionStateRef = useRef(sessionState);
+  sessionStateRef.current = sessionState;
+  const selectionRef = useRef<ViewerSelectionController | null>(null);
+  const selectionListenerRef = useRef<((state: unknown) => void) | null>(null);
+  const lastCitationSeqRef = useRef(0);
   const [model, setModel] = useState<WikiModel | null>(() =>
     isWikiModel(runtime.current.model) ? runtime.current.model : null,
   );
@@ -261,6 +351,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
     return initial;
   });
   const [activeHeadingId, setActiveHeadingId] = useState<string>("");
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   const mainScrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -336,14 +427,35 @@ export function WikiApp({ runtime }: WikiAppProps) {
   // Subscribe to session model and host theme updates.
   useEffect(() => {
     const unsubState = runtime.subscribe((next) => {
+      const previous = sessionStateRef.current;
+      sessionStateRef.current = next;
+      setSessionState(next);
       if (isWikiModel(next.model)) {
         const nextModel = next.model;
         setModel(nextModel);
         setError("");
-        setPageCache((prev) => ({
-          ...prev,
-          [nextModel.initialPage.path]: nextModel.initialPage,
-        }));
+        const replaced =
+          next.meta.revision !== previous.meta.revision ||
+          next.meta.bundle.cid !== previous.meta.bundle.cid;
+        if (replaced) {
+          setPageCache({ [nextModel.initialPage.path]: nextModel.initialPage });
+          setActivePath(nextModel.home);
+          setNavHistory(createNavHistory(nextModel.home));
+          setCollapsedGroups(
+            Object.fromEntries(
+              nextModel.nav.map((group) => [group.id, group.collapsed]),
+            ),
+          );
+          setLoadingPath(null);
+          setPageLoadError("");
+          setRemoteSearch(null);
+          lastRemoteSeqRef.current = 0;
+        } else {
+          setPageCache((prev) => ({
+            ...prev,
+            [nextModel.initialPage.path]: nextModel.initialPage,
+          }));
+        }
         setActivePath((prev) => {
           const resolved = Object.hasOwn(nextModel.pageIndex, prev)
             ? prev
@@ -480,10 +592,12 @@ export function WikiApp({ runtime }: WikiAppProps) {
       }
 
       const toolName = notifyServer ? "navigate_page" : "read_page";
+      const requestRevision = runtime.current.meta.revision;
       if (!cached || notifyServer) {
         void runtime
           .query(toolName, { path: targetPath })
           .then((result) => {
+            if (runtime.current.meta.revision !== requestRevision) return;
             const sc = result.structuredContent;
             if (isWikiPageRecord(sc)) {
               setPageCache((prev) => ({ ...prev, [sc.path]: sc }));
@@ -502,6 +616,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
             }
           })
           .catch((err: unknown) => {
+            if (runtime.current.meta.revision !== requestRevision) return;
             setLoadingPath((curr) => (curr === targetPath ? null : curr));
             if (!cached) {
               setPageLoadError(
@@ -524,6 +639,72 @@ export function WikiApp({ runtime }: WikiAppProps) {
     },
     [applyPageNavigation],
   );
+
+  useEffect(() => {
+    const selection = mountViewerSelection(
+      {
+        // Deliver session updates after React has mounted the cited page's DOM.
+        current: { meta: { ...runtime.current.meta, citations: null } },
+        scheduleModelContext: (params, options) =>
+          runtime.scheduleModelContext(params, options),
+        subscribe(listener) {
+          selectionListenerRef.current = listener;
+          return () => {
+            selectionListenerRef.current = null;
+          };
+        },
+      },
+      {
+        strategy: { type: "dom", root: shellRef.current ?? document },
+        zIndex: { overlay: 18, dock: 30 },
+      },
+    );
+    selectionRef.current = selection;
+    return () => {
+      selection.dispose();
+      selectionRef.current = null;
+    };
+  }, [runtime]);
+
+  useEffect(() => {
+    const directive = sessionState.meta.citations;
+    if (directive && directive.seq > lastCitationSeqRef.current) {
+      const locator = citationFocus(
+        directive,
+        selectionRef.current?.getSnapshot().items ?? [],
+      );
+      const path = locator ? citationPage(locator) : null;
+      if (path && model && Object.hasOwn(model.pageIndex, path)) {
+        if (path !== activePath) {
+          setSidebarOpen(true);
+          setTocOpen(true);
+          setSearchQuery("");
+          navigateTo(path);
+          return;
+        }
+        const group = model.nav.find((group) =>
+          group.items.some((item) => item.path === path),
+        );
+        if (
+          !sidebarOpen ||
+          !tocOpen ||
+          searchQuery ||
+          (group && collapsedGroups[group.id])
+        ) {
+          setSidebarOpen(true);
+          setTocOpen(true);
+          setSearchQuery("");
+          expandGroupForPath(path);
+          return;
+        }
+        expandGroupForPath(path);
+        if (!activePage || loadingPath === path) return;
+      }
+      lastCitationSeqRef.current = directive.seq;
+    }
+    selectionListenerRef.current?.(sessionState);
+    selectionRef.current?.syncDom();
+  });
 
   const stepHistory = useCallback(
     (delta: -1 | 1) => {
@@ -661,7 +842,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
 
   if (error) {
     return (
-      <div className="wiki-shell" data-theme={theme}>
+      <div ref={shellRef} className="wiki-shell" data-theme={theme}>
         <div className="wiki-error-banner" role="alert">
           {error}
         </div>
@@ -671,7 +852,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
 
   if (!model || !activeSummary) {
     return (
-      <div className="wiki-shell" data-theme={theme}>
+      <div ref={shellRef} className="wiki-shell" data-theme={theme}>
         <div className="wiki-status-msg" role="status">
           Loading wiki...
         </div>
@@ -695,7 +876,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
     : "Forward (Alt+→)";
 
   return (
-    <div className="wiki-shell" data-theme={theme}>
+    <div ref={shellRef} className="wiki-shell" data-theme={theme}>
       <header className="wiki-topbar">
         <div className="wiki-topbar-left">
           <button
@@ -752,6 +933,15 @@ export function WikiApp({ runtime }: WikiAppProps) {
           )}
         </div>
         <div className="wiki-topbar-right">
+          <span
+            className="wiki-session-status"
+            role="status"
+            title={`confirmedCid: ${sessionState.meta.confirmedCid}`}
+          >
+            revision {sessionState.meta.revision} · dirty{" "}
+            {String(sessionState.meta.dirty)} · confirmedCid{" "}
+            {sessionState.meta.confirmedCid}
+          </span>
           {tocHeadings.length > 0 && (
             <button
               type="button"
@@ -835,6 +1025,13 @@ export function WikiApp({ runtime }: WikiAppProps) {
                         <button
                           type="button"
                           className="wiki-search-hit"
+                          {...wikiTarget(
+                            hit.path,
+                            "search",
+                            "result",
+                            hit.title,
+                            hit.snippet,
+                          )}
                           data-active={hit.path === activePath}
                           onClick={() => {
                             navigateTo(hit.path);
@@ -899,6 +1096,13 @@ export function WikiApp({ runtime }: WikiAppProps) {
                                 <button
                                   type="button"
                                   className="wiki-nav-item-btn"
+                                  {...wikiTarget(
+                                    item.path,
+                                    "nav",
+                                    "page",
+                                    item.title,
+                                    item.description ?? item.title,
+                                  )}
                                   data-active={item.path === activePath}
                                   title={item.description ?? item.title}
                                   onClick={() => {
@@ -940,7 +1144,16 @@ export function WikiApp({ runtime }: WikiAppProps) {
               Loading page...
             </div>
           ) : (
-            <article className="wiki-article-wrap">
+            <article
+              className="wiki-article-wrap"
+              {...wikiTarget(
+                activePage.path,
+                "page",
+                "content",
+                activePage.title,
+                activePage.content,
+              )}
+            >
               <div className="wiki-page-meta">
                 <span className="wiki-page-path">{activePage.path}</span>
                 {activePage.backlinks.length > 0 && (
@@ -976,6 +1189,12 @@ export function WikiApp({ runtime }: WikiAppProps) {
                         key={ref.path}
                         type="button"
                         className="wiki-backlink-card"
+                        {...wikiTarget(
+                          activePage.path,
+                          "backlink",
+                          ref.path,
+                          ref.title,
+                        )}
                         onClick={() => {
                           navigateTo(ref.path);
                         }}
@@ -1056,6 +1275,12 @@ export function WikiApp({ runtime }: WikiAppProps) {
                     <button
                       type="button"
                       className="wiki-toc-btn"
+                      {...wikiTarget(
+                        activePath,
+                        "toc",
+                        heading.id,
+                        heading.text,
+                      )}
                       data-level={heading.level}
                       data-active={activeHeadingId === heading.id}
                       onClick={() => {

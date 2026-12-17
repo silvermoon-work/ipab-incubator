@@ -6,9 +6,10 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   McpAppHostContext,
-  ViewerViewRuntime,
-  ViewerViewState,
-} from "@ipab/open-sdk/viewer/view";
+  ViewerRuntime,
+  ViewerSessionState,
+  ViewerSessionMeta,
+} from "@ipab/viewer-sdk/view";
 import {
   canonicalTemplateSchemaCid,
   type TemplateBundleViewData,
@@ -122,10 +123,16 @@ function fakeViewerRuntime(
   initialModel: TemplateBundleViewData,
   initialHostContext: McpAppHostContext = {},
 ) {
-  let state: ViewerViewState<TemplateBundleViewData> = {
+  let state: ViewerSessionState<TemplateBundleViewData> = {
     model: initialModel,
     meta: {
       status: "open",
+      revision: 0,
+      dirty: false,
+      confirmedCid: initialModel.cid ?? "bafytemplate",
+      readOnly: true,
+      target: null,
+      pendingDraft: null,
       bundle: {
         cid: initialModel.cid ?? "bafytemplate",
         typeCid: initialModel.schemaCid,
@@ -135,11 +142,15 @@ function fakeViewerRuntime(
   };
   let hostContext: McpAppHostContext = { ...initialHostContext };
   const stateListeners = new Set<
-    (next: ViewerViewState<TemplateBundleViewData>) => void
+    (next: ViewerSessionState<TemplateBundleViewData>) => void
   >();
   const hostListeners = new Set<(next: McpAppHostContext) => void>();
+  const scheduleModelContext = vi
+    .fn<ViewerRuntime<TemplateBundleViewData>["scheduleModelContext"]>()
+    .mockResolvedValue(undefined);
+  const query = vi.fn<ViewerRuntime<TemplateBundleViewData>["query"]>();
 
-  const runtime: ViewerViewRuntime<TemplateBundleViewData> = {
+  const runtime: ViewerRuntime<TemplateBundleViewData> = {
     get current() {
       return state;
     },
@@ -158,20 +169,24 @@ function fakeViewerRuntime(
         hostListeners.delete(listener);
       };
     },
-    scheduleModelContext: vi.fn().mockResolvedValue(undefined),
+    scheduleModelContext,
+    sendMessage: vi.fn().mockResolvedValue(undefined),
     createEmbeddedSessionHostBridge: () => {
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
-    query: vi.fn(),
+    query,
     close: vi.fn().mockResolvedValue(undefined),
   };
 
   return {
     runtime,
-    emitState(nextModel: unknown) {
+    scheduleModelContext,
+    query,
+    emitState(nextModel: unknown, meta: Partial<ViewerSessionMeta> = {}) {
       state = {
         ...state,
         model: nextModel as TemplateBundleViewData,
+        meta: { ...state.meta, ...meta },
       };
       for (const listener of [...stateListeners]) {
         listener(state);
@@ -279,7 +294,332 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     ).toBe("dark");
   });
 
-  it("handles invalid initial model and boots via bootViewerView handshake", async () => {
+  it("picks numbered DOM citations, syncs local previews, copies refs and disposes selection", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(fixture);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+    const selectionHost = document.querySelector("[data-ipab-selection-host]")!;
+    const shadow = selectionHost.shadowRoot!;
+    for (const locator of [
+      "template:metadata",
+      "parameter:name",
+      "file:package.json",
+      "preview:package.json",
+    ]) {
+      const target = container.querySelector(
+        `[data-ipab-target="${locator}"]`,
+      )!;
+      expect(target).not.toBeNull();
+      expect(target.getAttribute("data-ipab-label")).toBeTruthy();
+      expect(target.getAttribute("data-ipab-kind")).toBeTruthy();
+      expect(target.getAttribute("data-ipab-excerpt")).toBeTruthy();
+    }
+
+    await act(async () => {
+      shadow
+        .querySelector<HTMLButtonElement>('[data-action="toggle-panel"]')!
+        .click();
+      container.querySelector<HTMLElement>(".tv-title")!.click();
+      container
+        .querySelector<HTMLElement>('[data-ipab-target="parameter:name"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      harness.scheduleModelContext.mock.calls.at(-1)?.[0]?.structuredContent,
+    ).toMatchObject({
+      revision: 0,
+      bundleCid: "bafytemplate",
+      citations: [
+        { ref: 1, locator: "template:metadata" },
+        { ref: 2, locator: "parameter:name" },
+      ],
+    });
+    expect(shadow.querySelectorAll(".item")).toHaveLength(2);
+    expect(shadow.querySelector(".list")?.textContent).toContain("[1]");
+    expect(shadow.querySelector(".list")?.textContent).toContain("[2]");
+    await act(async () => {
+      shadow
+        .querySelector<HTMLButtonElement>(
+          '[data-locator="parameter:name"] [data-action="copy"]',
+        )!
+        .click();
+      shadow.querySelector<HTMLButtonElement>('[data-action="pick"]')!.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("[2]");
+    await act(async () => {
+      const input = container.querySelector<HTMLInputElement>("#param-name")!;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(input, "cited-preview");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".tv-code")?.textContent).toContain(
+      "cited-preview",
+    );
+    expect(
+      harness.scheduleModelContext.mock.calls.at(-1)?.[0]?.structuredContent,
+    ).toMatchObject({
+      citations: [
+        { ref: 1, locator: "template:metadata" },
+        {
+          ref: 2,
+          locator: "parameter:name",
+          excerpt: "string: cited-preview",
+        },
+      ],
+    });
+    expect(
+      container.querySelector('[aria-label="Session state"]')?.textContent,
+    ).toContain("dirty: false");
+    expect(harness.query).not.toHaveBeenCalled();
+    await act(async () => {
+      disposeView?.();
+      disposeView = undefined;
+      await Promise.resolve();
+    });
+    expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
+  });
+
+  it("reveals Agent citations before focus and resets citations on bundle reload", async () => {
+    const nested: TemplateBundleViewData = {
+      ...fixture,
+      files: [
+        ...fixture.files,
+        {
+          ...fixture.files[1]!,
+          sourcePath: "project/src/deep/info.ts",
+          outputPath: "src/deep/info.ts",
+          content: "export const info = true;",
+        },
+      ],
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(nested);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-ipab-target="directory:src"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-ipab-target="file:src/deep/info.ts"]'),
+    ).toBeNull();
+    await act(async () => {
+      harness.emitState(nested, {
+        citations: {
+          seq: 1,
+          citations: [
+            { locator: "file:src/deep/info.ts", ref: 1 },
+            { locator: "parameter:name", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 1,
+        },
+      });
+      await Promise.resolve();
+    });
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )!.shadowRoot!;
+    expect(
+      container
+        .querySelector('[data-ipab-target="directory:src"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+      "src/deep/info.ts",
+    );
+    expect(shadow.querySelector<HTMLElement>(".panel")?.hidden).toBe(false);
+    expect(
+      shadow
+        .querySelector('[data-locator="file:src/deep/info.ts"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+    expect(
+      shadow.querySelector('[data-action="pick"]')?.getAttribute("aria-label"),
+    ).toBe("Done");
+
+    await act(async () => {
+      harness.emitState(nested, {
+        citations: { seq: 2, focus: 2, scroll: false, picking: false },
+      });
+      await Promise.resolve();
+    });
+    expect(
+      shadow
+        .querySelector('[data-locator="parameter:name"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+    await act(async () => {
+      harness.emitState(nested, {
+        citations: {
+          seq: 3,
+          citations: [
+            { locator: "source:package.json", ref: 1 },
+            { locator: "preview:package.json", ref: 2 },
+          ],
+          focus: 2,
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(container.querySelectorAll(".tv-split-col")).toHaveLength(2);
+    expect(
+      container.querySelector('[data-ipab-target="source:package.json"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-ipab-target="preview:package.json"]'),
+    ).not.toBeNull();
+    expect(
+      shadow
+        .querySelector('[data-locator="preview:package.json"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+
+    await act(async () => {
+      harness.emitState(fixture, {
+        revision: 1,
+        confirmedCid: "bafyupdated",
+        bundle: { ...harness.runtime.current.meta.bundle, cid: "bafyupdated" },
+        citations: null,
+      });
+      await Promise.resolve();
+    });
+    expect(shadow.querySelectorAll(".item")).toHaveLength(0);
+    const status = container.querySelector(
+      '[aria-label="Session state"]',
+    )?.textContent;
+    expect(status).toContain("revision: 1");
+    expect(status).toContain("dirty: false");
+    expect(status).toContain("confirmedCid: bafyupdated");
+    expect(harness.query).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale citation paths while preserving collapsed folders and local preview inputs", async () => {
+    const nested: TemplateBundleViewData = {
+      ...fixture,
+      files: [
+        ...fixture.files,
+        {
+          ...fixture.files[1]!,
+          sourcePath: "project/docs/README.md",
+          outputPath: "docs/README.md",
+        },
+      ],
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(nested);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-ipab-target="directory:docs"]',
+        )!
+        .click();
+      const input = container.querySelector<HTMLInputElement>("#param-name")!;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(input, "local-project");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+    const updated: TemplateBundleViewData = {
+      ...nested,
+      definition: {
+        ...nested.definition,
+        parameters: {
+          ...nested.definition.parameters,
+          license: { type: "string", default: "MIT" },
+        },
+      },
+    };
+    await act(async () => {
+      harness.emitState(updated, {
+        revision: 1,
+        citations: {
+          seq: 1,
+          citations: [{ locator: "parameter:license" }],
+          focus: 1,
+          panelOpen: true,
+        },
+      });
+      await Promise.resolve();
+    });
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )!.shadowRoot!;
+    expect(
+      container.querySelector<HTMLInputElement>("#param-name")?.value,
+    ).toBe("local-project");
+    expect(
+      container.querySelector<HTMLInputElement>("#param-license")?.value,
+    ).toBe("MIT");
+    expect(
+      shadow
+        .querySelector('[data-locator="parameter:license"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+
+    for (const [index, locator] of [
+      "source:removed.ts",
+      "file:removed.ts",
+    ].entries()) {
+      await act(async () => {
+        harness.emitState(updated, {
+          citations: { seq: index + 2, focus: locator, scroll: false },
+        });
+        await Promise.resolve();
+      });
+      expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+        "package.json",
+      );
+      expect(
+        container
+          .querySelector('[data-ipab-target="directory:docs"]')
+          ?.getAttribute("aria-expanded"),
+      ).toBe("false");
+      expect(container.querySelector(".tv-code")?.textContent).toContain(
+        "local-project",
+      );
+    }
+
+    await act(async () => {
+      harness.emitState(updated, {
+        citations: { seq: 4, citations: [], panelOpen: false, picking: false },
+      });
+      await Promise.resolve();
+    });
+    expect(shadow.querySelectorAll(".item")).toHaveLength(0);
+    expect(shadow.querySelector<HTMLElement>(".panel")?.hidden).toBe(true);
+    expect(harness.query).not.toHaveBeenCalled();
+    expect(harness.runtime.current.meta.dirty).toBe(false);
+  });
+
+  it("handles invalid initial model and boots via bootViewer handshake", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const invalidHarness = fakeViewerRuntime({} as TemplateBundleViewData);
@@ -297,7 +637,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       await Promise.resolve();
     });
 
-    // Full bootViewerView protocol handshake with fake host window
+    // Full bootViewer protocol handshake with fake host window
     const listeners = new Set<(event: MessageEvent) => void>();
     const posted: Array<Record<string, unknown>> = [];
     const parentTarget = {
@@ -326,6 +666,12 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
                   model: fixture,
                   meta: {
                     status: "open",
+                    revision: 0,
+                    dirty: false,
+                    confirmedCid: "bafytemplate",
+                    readOnly: true,
+                    target: null,
+                    pendingDraft: null,
                     bundle: {
                       cid: "bafytemplate",
                       typeCid: canonicalTemplateSchemaCid,
@@ -363,6 +709,10 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       const handle = await mountMcpTemplateView(container, {
         window: fakeWindow,
         document,
+        targetOrigin: "https://viewer.example",
+        requestTimeoutMs: 2000,
+        debounceMs: 0,
+        fallbackPollIntervalMs: 60_000,
       });
       disposeView = () => {
         handle.dispose();
@@ -799,7 +1149,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     ).toContain("src/app/index.ts");
   });
 
-  it("renders startup errors when bootViewerView rejects", async () => {
+  it("renders startup errors when bootViewer rejects", async () => {
     const container = document.createElement("div");
     document.body.append(container);
 

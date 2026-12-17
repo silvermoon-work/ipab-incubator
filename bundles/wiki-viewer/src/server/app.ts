@@ -5,7 +5,7 @@ import {
   type SchemaParser,
   type ViewerCodec,
   type ViewerQuery,
-} from "@ipab/open-sdk/viewer";
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import wikiSchema from "../../schemas/wiki.json" with { type: "json" };
 import {
@@ -16,7 +16,7 @@ import {
 import { normalizeWikiPath, searchWiki } from "../shared/wiki-index.js";
 import { getFullWikiModel, loadWikiBundle } from "./load.js";
 
-export { supportedTypes } from "@ipab/open-sdk/viewer";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const WIKI_VIEWER_URI = "ui://ipab-wiki-viewer/viewer" as const;
 export const WIKI_VIEWER_ENTRY = "resources/mcp/index.html" as const;
@@ -40,6 +40,7 @@ export const wikiCodec: ViewerCodec<WikiModel> = {
 interface ActivePageState {
   readonly path: string;
   readonly seq: number;
+  readonly bundleCid: string;
 }
 
 const activePageBySession = new Map<string, ActivePageState>();
@@ -61,10 +62,18 @@ function getActivePage(
   sessionId: string | null,
 ): ActivePageState {
   const existing = activePageBySession.get(sessionKey(sessionId));
-  if (existing && Object.hasOwn(model.pageIndex, existing.path)) {
+  if (
+    existing &&
+    existing.bundleCid === model.cid &&
+    Object.hasOwn(model.pageIndex, existing.path)
+  ) {
     return existing;
   }
-  return { path: model.home, seq: 0 };
+  return {
+    path: model.home,
+    seq: existing ? existing.seq + 1 : 0,
+    bundleCid: model.cid,
+  };
 }
 
 function setActivePage(
@@ -77,6 +86,7 @@ function setActivePage(
   const next: ActivePageState = {
     path,
     seq: prev.path === path ? prev.seq : prev.seq + 1,
+    bundleCid: model.cid,
   };
   activePageBySession.set(key, next);
   return next;

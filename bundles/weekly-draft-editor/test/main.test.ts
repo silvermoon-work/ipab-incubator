@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runEditor } from "@ipab/open-sdk/editor";
-import type * as OpenSdkEditor from "@ipab/open-sdk/editor";
+import { runViewer } from "@ipab/viewer-sdk";
+import type * as ViewerSdk from "@ipab/viewer-sdk";
+import { draftViewer } from "../src/app.js";
 
-vi.mock("@ipab/open-sdk/editor", async (original) => ({
-  ...(await original<typeof OpenSdkEditor>()),
-  runEditor: vi.fn(),
+vi.mock("@ipab/viewer-sdk", async (original) => ({
+  ...(await original<typeof ViewerSdk>()),
+  runViewer: vi.fn(),
 }));
 afterEach(() => {
   process.exitCode = undefined;
@@ -13,15 +14,15 @@ afterEach(() => {
   vi.resetModules();
 });
 describe("Weekly startup errors", { tags: ["mock"] }, () => {
-  it("runs the zero-port MCP editor until closed", async () => {
-    vi.mocked(runEditor).mockResolvedValue({
+  it("runs the zero-port MCP viewer until closed", async () => {
+    vi.mocked(runViewer).mockResolvedValue({
       status: "closed",
       bundleCid: "bafy-test",
       revision: 0,
     });
     await import("../src/main.js");
     await vi.waitFor(() => {
-      expect(runEditor).toHaveBeenCalled();
+      expect(runViewer).toHaveBeenCalledWith({ viewer: draftViewer });
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -29,7 +30,7 @@ describe("Weekly startup errors", { tags: ["mock"] }, () => {
     "reports failures on stderr (%j)",
     async (failure) => {
       vi.stubGlobal("ipab", { appCid: "app" });
-      vi.mocked(runEditor).mockRejectedValue(failure);
+      vi.mocked(runViewer).mockRejectedValue(failure);
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       await import("../src/main.js");
       await vi.waitFor(() => {

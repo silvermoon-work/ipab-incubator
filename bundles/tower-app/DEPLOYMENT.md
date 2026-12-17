@@ -1,5 +1,10 @@
 # Tower of Consensus Workbench (`@ipab/tower-app` v2) · 部署与验收指引（Deployment）
 
+> 本文保留为 v2 历史部署记录，不再作为当前版本的操作指引。
+> 当前 Viewer SDK 工作台为只读视图，写入、确认共识和保存均通过 Agent；
+> 不再提供文中旧版前端编辑与保存入口。当前构建、工具和 Citation 验收说明见
+> [README](./README.md)。
+
 本文档用于跨设备同步后的**一键验收环境准备**（可直接交给本机 Agent
 执行）以及 **Director 实操验收指引**（覆盖 v2 全 YAML、三层异构单根自闭环 CAR
 与 `ipab.embed/v1` 嵌入式 App 渲染）。

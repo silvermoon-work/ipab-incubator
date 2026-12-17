@@ -32,7 +32,7 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
-    "@ipab/open-sdk": "catalog:",
+    "@ipab/viewer-sdk": "catalog:",
     "@resvg/resvg-wasm": "catalog:",
     "@xyflow/react": "catalog:",
     "dejavu-fonts-ttf": "catalog:",

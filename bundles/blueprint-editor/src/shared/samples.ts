@@ -1,6 +1,6 @@
 import type { BundleType } from "@ipab/bundle/data";
 import { encodeBundleCar, memoryTree } from "@ipab/bundle-builder";
-import { createCardPreviewPatch } from "@ipab/open-sdk/editor";
+import { createCardPreviewPatch } from "@ipab/viewer-sdk";
 import {
   buildBlueprintPreviewDescription,
   DEFAULT_BLUEPRINT_PREVIEW_PATH,

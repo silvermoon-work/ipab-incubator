@@ -1,19 +1,16 @@
 import "@xyflow/react/dist/style.css";
 import "@ipab/uml-core/ui.css";
-import {
-  bootEditorView,
-  type EditorViewRuntime,
-} from "@ipab/open-sdk/editor/view";
+import { bootViewer, type ViewerRuntime } from "@ipab/viewer-sdk/view";
 import type { UmlDocument } from "@ipab/uml-core";
 import { UmlStudioApp } from "@ipab/uml-core/ui";
 import { createRoot } from "react-dom/client";
 
 export function mountUmlEditor(
   container: HTMLElement,
-  runtime: EditorViewRuntime<UmlDocument>,
+  runtime: ViewerRuntime<UmlDocument>,
 ): () => void {
   const root = createRoot(container);
-  root.render(<UmlStudioApp mode="editor" runtime={runtime} />);
+  root.render(<UmlStudioApp runtime={runtime} />);
   return () => {
     root.unmount();
   };
@@ -26,7 +23,7 @@ export async function startUmlEditor(
   if (!container) {
     throw new Error("Missing editor root element: #app");
   }
-  return bootEditorView<UmlDocument, HTMLElement>({
+  return bootViewer<UmlDocument, HTMLElement>({
     appInfo: { name: "ipab-uml-editor", version: "1.0.0" },
     container,
     mount: mountUmlEditor,

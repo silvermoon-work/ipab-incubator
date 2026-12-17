@@ -1,4 +1,4 @@
-import { runViewer } from "@ipab/open-sdk/viewer";
+import { runViewer } from "@ipab/viewer-sdk";
 import { wikiViewer } from "./app.js";
 
 /* c8 ignore start */

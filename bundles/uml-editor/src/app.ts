@@ -1,4 +1,4 @@
-import { defineEditor, type CallToolResult } from "@ipab/open-sdk/editor";
+import { defineViewer, type CallToolResult } from "@ipab/viewer-sdk";
 import {
   alignStateNodes,
   autoLayoutStateView,
@@ -72,7 +72,7 @@ import { renderViewSnapshot } from "@ipab/uml-core/render";
 import { z } from "zod";
 import { umlEditorCodec } from "./codec.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const UML_EDITOR_URI = "ui://ipab-uml/editor" as const;
 
@@ -202,7 +202,7 @@ function structuredResult(data: unknown): CallToolResult {
   };
 }
 
-export const umlEditor = defineEditor({
+export const umlEditor = defineViewer({
   name: "ipab-uml-editor",
   version: "1.0.0",
   model: { parse: parseUmlDocument },
@@ -646,7 +646,8 @@ export const umlEditor = defineEditor({
     {
       name: "uml-editor",
       resourceUri: UML_EDITOR_URI,
-      description: "Writable IPAB UML Studio multi-diagram editor",
+      description:
+        "Read-only IPAB UML Studio multi-diagram view with bidirectional citations and Agent-only editing",
       entry: "resources/mcp/index.html",
     },
   ],

@@ -1,7 +1,4 @@
-import {
-  bootViewerView,
-  type ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
+import { bootViewer, type ViewerRuntime } from "@ipab/viewer-sdk/view";
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { WikiModel } from "../shared/model.js";
@@ -10,7 +7,7 @@ import { WikiApp } from "./WikiApp.js";
 
 export function mountWikiViewer(
   container: HTMLElement,
-  runtime: ViewerViewRuntime<WikiModel>,
+  runtime: ViewerRuntime<WikiModel>,
 ): () => void {
   const root = createRoot(container);
   root.render(createElement(WikiApp, { runtime }));
@@ -26,7 +23,7 @@ export async function startWikiViewer(
   if (!container) {
     throw new Error("Missing #wiki-root mount point.");
   }
-  return bootViewerView<WikiModel, HTMLElement>({
+  return bootViewer<WikiModel, HTMLElement>({
     appInfo: { name: "ipab-wiki-viewer", version: "0.1.0" },
     container,
     mount: mountWikiViewer,

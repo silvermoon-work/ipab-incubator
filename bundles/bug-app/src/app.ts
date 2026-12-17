@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import {
-  defineEditor,
-  readOpenFile,
-  type BundleCodec,
-} from "@ipab/open-sdk/editor";
+  defineViewer,
+  readViewerFile,
+  type ViewerCodec,
+  type ViewerFilePatch,
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import type from "../schemas/bug.json" with { type: "json" };
 import {
@@ -22,9 +23,9 @@ import {
   type BugModel,
 } from "./model.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
-export const BUG_VIEW_URI = "ui://ipab-bug/editor" as const;
+export const BUG_VIEW_URI = "ui://ipab-bug/viewer" as const;
 
 const empty = z.object({}).strict();
 
@@ -44,11 +45,11 @@ export const attachSchema = z
   })
   .strict();
 
-export const bugCodec: BundleCodec<BugModel> = {
+export const bugCodec: ViewerCodec<BugModel, ViewerFilePatch> = {
   type,
   async load(bundle, { signal }) {
     const options = signal ? { signal } : {};
-    const bytes = await readOpenFile(
+    const bytes = await readViewerFile(
       await bundle.readFile(bundle.manifest.entry, options),
       ENTRY_LIMIT,
       signal,
@@ -60,7 +61,7 @@ export const bugCodec: BundleCodec<BugModel> = {
     let total = 0;
     for (const ref of referencedMedia(bug)) {
       signal?.throwIfAborted();
-      const data = await readOpenFile(
+      const data = await readViewerFile(
         await bundle.readFile(ref.path, options),
         MEDIA_LIMIT - total,
         signal,
@@ -82,7 +83,7 @@ export const bugCodec: BundleCodec<BugModel> = {
     for (const { path } of referencedMedia(model.bug)) {
       const bytes = Buffer.from(model.media[path]!, "base64");
       if (bundle.files.includes(path)) {
-        const previous = await readOpenFile(
+        const previous = await readViewerFile(
           await bundle.readFile(path, signal ? { signal } : {}),
           MEDIA_LIMIT,
           signal,
@@ -129,9 +130,7 @@ export function applyUpdateBug(
   for (const media of referencedMedia(next)) {
     const previous = prevRefs.find((ref) => ref.path === media.path);
     if (!previous || previous.contentType !== media.contentType) {
-      throw new Error(
-        "Add media using the attachment upload, not a file path.",
-      );
+      throw new Error("Add media using attach_media, not a file path.");
     }
   }
   const nextMedia = Object.fromEntries(
@@ -159,7 +158,7 @@ export function applyAttachMedia(
   return bugModel.parse({ bug: nextBug, media: nextMedia });
 }
 
-export const bugEditor = defineEditor({
+export const bugViewer = defineViewer({
   name: "ipab-bug",
   version: "1.0.0",
   model: bugModel,
@@ -200,9 +199,9 @@ export const bugEditor = defineEditor({
   },
   views: [
     {
-      name: "bug-editor",
+      name: "bug-viewer",
       resourceUri: BUG_VIEW_URI,
-      description: "Bug desk report editor with local image and video evidence",
+      description: "Read-only Bug report with local image and video evidence",
       entry: "resources/mcp/index.html",
     },
   ],

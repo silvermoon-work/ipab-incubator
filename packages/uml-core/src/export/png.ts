@@ -1,4 +1,4 @@
-import type { CallToolResult } from "@ipab/open-sdk/viewer";
+import type { CallToolResult } from "@ipab/viewer-sdk";
 import { initWasm, Resvg } from "@resvg/resvg-wasm";
 import type { UmlDocument } from "../schema.js";
 import { loadResvgFontBuffers, loadResvgWasmBytes } from "./png-assets.js";
@@ -158,7 +158,7 @@ export async function renderSvgToPng(
  * Render a full UML State/Sequence view or cropped `elementIds` subgraph to an
  * MCP `CallToolResult` containing an inline `image/png` block and geometry
  * metadata, automatically downscaling when needed to stay under the 768 KiB
- * `@ipab/open-sdk` tool result budget.
+ * `@ipab/viewer-sdk` tool result budget.
  */
 export async function renderViewSnapshot(
   doc: UmlDocument,

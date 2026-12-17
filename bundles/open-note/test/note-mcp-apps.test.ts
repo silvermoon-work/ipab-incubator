@@ -2,25 +2,25 @@ import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { safePath } from "@ipab/bundle/data";
 import {
-  createEditorMcpServer,
+  createViewerMcpServer,
   MAX_MCP_APP_ASSET_BYTES,
   MCP_APPS_MIME_TYPE,
-} from "@ipab/open-sdk/mcp-apps";
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  NOTE_EDITOR_ASSET_PATH,
-  NOTE_EDITOR_VIEW_URI,
-  noteEditor,
+  NOTE_VIEWER_ASSET_PATH,
+  NOTE_VIEWER_VIEW_URI,
+  noteViewer,
 } from "../src/app.js";
 import { cid, sessionFixture } from "./fixtures.js";
 
 async function connectMcp(
   session: Awaited<ReturnType<typeof sessionFixture>>["session"],
-  options?: Parameters<typeof createEditorMcpServer>[2],
+  options?: Parameters<typeof createViewerMcpServer>[2],
 ) {
-  const server = createEditorMcpServer(noteEditor, session, options);
+  const server = createViewerMcpServer(noteViewer, session, options);
   const client = new Client({ name: "open-note-mcp-test", version: "1.0.0" });
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(right);
@@ -55,8 +55,10 @@ describe(
           "show_note",
           "read_entry",
           "update_note",
-          "session_state",
           "save",
+          "load_bundle",
+          "set_citations",
+          "session_state",
           "close",
           "session_suspend",
         ]);
@@ -64,43 +66,51 @@ describe(
         const byName = new Map(tools.map((t) => [t.name, t]));
         expect(byName.get("show_note")?._meta).toEqual({
           ui: {
-            resourceUri: NOTE_EDITOR_VIEW_URI,
+            resourceUri: NOTE_VIEWER_VIEW_URI,
             visibility: ["model", "app"],
           },
-          "ui/resourceUri": NOTE_EDITOR_VIEW_URI,
+          "ui/resourceUri": NOTE_VIEWER_VIEW_URI,
         });
         expect(byName.get("read_entry")?._meta).toEqual({
           ui: { visibility: ["model", "app"] },
         });
         expect(byName.get("update_note")?._meta).toEqual({
-          ui: { visibility: ["model", "app"] },
+          ui: { visibility: ["model"] },
         });
         expect(byName.get("session_state")?._meta).toEqual({
           ui: { visibility: ["app"] },
         });
         expect(byName.get("save")?._meta).toEqual({
-          ui: { visibility: ["model", "app"] },
+          ui: { visibility: ["model"] },
         });
+        for (const name of ["load_bundle", "set_citations"]) {
+          expect(byName.get(name)?._meta).toEqual({
+            ui: { visibility: ["model"] },
+          });
+        }
+        for (const name of ["show_note", "read_entry"]) {
+          expect(byName.get(name)?.annotations?.readOnlyHint).toBe(true);
+        }
         expect(byName.get("close")?._meta).toEqual({
           ui: { visibility: ["app"] },
         });
 
         const { resources } = await mcp.client.listResources();
-        const editorRes = resources.find((r) => r.uri === NOTE_EDITOR_VIEW_URI);
+        const editorRes = resources.find((r) => r.uri === NOTE_VIEWER_VIEW_URI);
         expect(editorRes).toBeDefined();
         expect(editorRes?.mimeType).toBe(MCP_APPS_MIME_TYPE);
 
         const htmlRes = await mcp.client.readResource({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
         });
         expect(readAppAsset).toHaveBeenCalledWith(
-          NOTE_EDITOR_ASSET_PATH,
+          NOTE_VIEWER_ASSET_PATH,
           expect.objectContaining({
             signal: expect.any(AbortSignal) as unknown,
           }),
         );
         expect(htmlRes.contents[0]).toMatchObject({
-          uri: NOTE_EDITOR_VIEW_URI,
+          uri: NOTE_VIEWER_VIEW_URI,
           mimeType: MCP_APPS_MIME_TYPE,
           _meta: {
             ui: {
@@ -198,6 +208,148 @@ describe(
           text: "# Heading\n\nBody",
         });
         expect(session.status).toBe("closed");
+      } finally {
+        await mcp.close();
+        await session.abort();
+      }
+    });
+
+    it("loads Bundles in place, rejecting dirty/pending-draft loads unless force is explicit", async () => {
+      const { session, saves } = await sessionFixture();
+      const mcp = await connectMcp(session);
+      try {
+        await mcp.client.callTool({
+          name: "update_note",
+          arguments: { title: "Checkpoint", text: "Saved body" },
+        });
+        await mcp.client.callTool({ name: "save", arguments: {} });
+        const checkpointCid = session.confirmedCid;
+        await mcp.client.callTool({
+          name: "update_note",
+          arguments: { title: "Unsaved", text: "Must not disappear" },
+        });
+        for (const force of [undefined, false]) {
+          const rejected = await mcp.client.callTool({
+            name: "load_bundle",
+            arguments: {
+              bundleCid: cid,
+              ...(force === undefined ? {} : { force }),
+            },
+          });
+          expect(rejected.isError).toBe(true);
+          expect(session.model.title).toBe("Unsaved");
+          expect(session.revision).toBe(2);
+          expect(session.confirmedCid).toBe(checkpointCid);
+        }
+        const forced = await mcp.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: cid, force: true },
+        });
+        expect(forced.isError).toBe(false);
+        expect(forced.structuredContent).toMatchObject({
+          meta: {
+            revision: 3,
+            dirty: false,
+            confirmedCid: cid,
+            bundle: { cid },
+          },
+        });
+        const loaded = await mcp.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: checkpointCid },
+        });
+        expect(loaded.isError).toBe(false);
+        expect(session.model).toEqual({
+          title: "Checkpoint",
+          text: "Saved body",
+        });
+        expect(session.revision).toBe(4);
+        expect(saves).toHaveLength(1);
+      } finally {
+        await mcp.close();
+        await session.abort();
+      }
+
+      const pending = await sessionFixture(1, {
+        pendingDraft: { note: { title: "Local draft", text: "Body" } },
+      });
+      const pendingMcp = await connectMcp(pending.session);
+      try {
+        expect(
+          (
+            await pendingMcp.client.callTool({
+              name: "load_bundle",
+              arguments: { bundleCid: cid },
+            })
+          ).isError,
+        ).toBe(true);
+        expect(pending.session.pendingDraft).not.toBeNull();
+        expect(
+          (
+            await pendingMcp.client.callTool({
+              name: "load_bundle",
+              arguments: { bundleCid: cid, force: true },
+            })
+          ).isError,
+        ).toBe(false);
+        expect(pending.session.pendingDraft).toBeNull();
+      } finally {
+        await pendingMcp.close();
+        await pending.session.abort();
+      }
+    });
+
+    it("sets and clears Agent citation directives without modifying document state", async () => {
+      const { session } = await sessionFixture();
+      const mcp = await connectMcp(session);
+      try {
+        const model = session.model;
+        const directive = {
+          citations: [
+            { locator: "title", ref: 1 },
+            { locator: "block-1", ref: 2 },
+          ],
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+          scroll: false,
+        };
+        const result = await mcp.client.callTool({
+          name: "set_citations",
+          arguments: directive,
+        });
+        expect(result.isError).toBe(false);
+        expect(result.structuredContent).toMatchObject({
+          revision: 0,
+          bundleCid: cid,
+          citations: { seq: 1, ...directive },
+        });
+        expect(session.model).toEqual(model);
+        expect(session.revision).toBe(0);
+        expect(session.dirty).toBe(false);
+        expect(session.confirmedCid).toBe(cid);
+        expect(
+          (
+            await mcp.client.callTool({
+              name: "set_citations",
+              arguments: { focus: 0 },
+            })
+          ).isError,
+        ).toBe(true);
+        expect(
+          (
+            await mcp.client.callTool({
+              name: "set_citations",
+              arguments: { citations: [], panelOpen: false, picking: false },
+            })
+          ).isError,
+        ).toBe(false);
+        expect(session.state().meta.citations).toMatchObject({
+          seq: 2,
+          citations: [],
+          panelOpen: false,
+          picking: false,
+        });
       } finally {
         await mcp.close();
         await session.abort();
@@ -350,6 +502,11 @@ describe(
         const names = tools.map((tool) => tool.name);
         expect(names).toContain("restore_draft");
         expect(names).toContain("discard_draft");
+        for (const name of ["restore_draft", "discard_draft"]) {
+          expect(tools.find((tool) => tool.name === name)?._meta).toEqual({
+            ui: { visibility: ["model"] },
+          });
+        }
 
         const restored = await mcp.client.callTool({
           name: "restore_draft",
@@ -376,7 +533,7 @@ describe(
   "open-note prebuild inline HTML & ipab.yaml validation (TC-22)",
   { tags: ["release-e2e"] },
   () => {
-    it("includes only mcp resources in ipab.yaml and produces safe offline inline editor.html", async () => {
+    it("includes only mcp resources in ipab.yaml and produces safe offline inline viewer.html", async () => {
       const yamlText = await readFile(
         fileURLToPath(new URL("../ipab.yaml", import.meta.url)),
         "utf8",
@@ -390,7 +547,7 @@ describe(
       for (const rel of [
         "resources/app.cjs",
         "resources/supported-schemas.car",
-        "resources/mcp/editor.html",
+        "resources/mcp/viewer.html",
       ]) {
         expect(() => safePath(rel)).not.toThrow();
         const info = await stat(`${preparedDir}/${rel}`);
@@ -398,7 +555,7 @@ describe(
       }
 
       const htmlBytes = await readFile(
-        `${preparedDir}/resources/mcp/editor.html`,
+        `${preparedDir}/resources/mcp/viewer.html`,
       );
       expect(htmlBytes.byteLength).toBeGreaterThan(0);
       expect(htmlBytes.byteLength).toBeLessThan(MAX_MCP_APP_ASSET_BYTES);

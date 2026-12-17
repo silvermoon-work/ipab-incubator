@@ -123,6 +123,14 @@ body,
   flex-shrink: 0;
 }
 
+.wiki-session-status {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
 .wiki-btn {
   display: inline-flex;
   align-items: center;

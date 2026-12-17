@@ -29,12 +29,6 @@ export function canGoForward(state: NavHistoryState): boolean {
   return state.index >= 0 && state.index < state.entries.length - 1;
 }
 
-export function currentHistoryEntry(
-  state: NavHistoryState,
-): NavHistoryEntry | null {
-  return state.entries[state.index] ?? null;
-}
-
 export function previousHistoryEntry(
   state: NavHistoryState,
 ): NavHistoryEntry | null {

@@ -76,6 +76,8 @@ body,
 
 /* Top Toolbar */
 .uml-toolbar {
+  position: relative;
+  z-index: 50;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -851,4 +853,30 @@ body,
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.uml-body > main {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.uml-body > .uml-sidebar {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.uml-body > .uml-inspector {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+.uml-inspector-details {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
+.uml-studio [data-cited="true"] {
+  outline: 2px solid var(--uml-accent);
+  outline-offset: 2px;
 }

@@ -1,8 +1,8 @@
 import {
-  readOpenFile,
+  readViewerFile,
   type BundleTypeDefinition,
   type ViewerCodec,
-} from "@ipab/open-sdk/viewer";
+} from "@ipab/viewer-sdk";
 import {
   assertValidUmlDocument,
   parseUmlDocument,
@@ -21,7 +21,7 @@ export const umlViewerCodec: ViewerCodec<UmlDocument> = {
       bundle.manifest.entry,
       signal ? { signal } : {},
     );
-    const bytes = await readOpenFile(stream, MAX_UML_DOCUMENT_BYTES, signal);
+    const bytes = await readViewerFile(stream, MAX_UML_DOCUMENT_BYTES, signal);
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     const raw: unknown = JSON.parse(text);
     const parsed = parseUmlDocument(raw);

@@ -39,8 +39,6 @@ export interface FloatingCapsuleProps {
   readonly consensusCount: number;
   readonly totalCount: number;
   readonly menuOpen: boolean;
-  readonly inFlightCount: number;
-  readonly hasSaveError: boolean;
   readonly position: Point2D;
   readonly isDragging: boolean;
   readonly onPointerDown: PointerEventHandler<HTMLButtonElement>;
@@ -58,8 +56,6 @@ export function FloatingCapsule({
   consensusCount,
   totalCount,
   menuOpen,
-  inFlightCount,
-  hasSaveError,
   position,
   isDragging,
   onPointerDown,
@@ -74,7 +70,6 @@ export function FloatingCapsule({
     ? "blueprint"
     : (activeLayer?.status ?? "missing");
   const statusColor = CAPSULE_STATUS_COLORS[tone];
-  const isSaving = inFlightCount > 0;
 
   const title = isBlueprint
     ? "Blueprint · 塔结构"
@@ -99,8 +94,10 @@ export function FloatingCapsule({
       data-testid="floating-capsule"
       data-capsule-tone={tone}
       data-status-color={statusColor}
-      data-saving={isSaving ? "true" : "false"}
-      data-save-error={hasSaveError ? "true" : "false"}
+      data-ipab-target="tower:progress"
+      data-ipab-label={title}
+      data-ipab-kind="progress"
+      data-ipab-excerpt={`${CAPSULE_STATUS_SHORT_LABEL[tone]} ${badge}`}
       aria-expanded={menuOpen}
       aria-haspopup="dialog"
       aria-label={`${title}（${CAPSULE_STATUS_SHORT_LABEL[tone]}）`}
@@ -126,7 +123,7 @@ export function FloatingCapsule({
         </svg>
       </span>
       <span
-        className={`capsule-dot dot-${tone} ${isSaving ? "is-saving" : ""} ${hasSaveError ? "has-error" : ""}`}
+        className={`capsule-dot dot-${tone}`}
         style={{ backgroundColor: statusColor }}
         data-testid="capsule-status-dot"
         data-status-color={statusColor}

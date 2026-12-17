@@ -1,4 +1,4 @@
-import { defineEditor } from "@ipab/open-sdk/editor";
+import { defineViewer } from "@ipab/viewer-sdk";
 import { z } from "zod";
 import { draftCodec } from "./format.js";
 import {
@@ -9,7 +9,7 @@ import {
 } from "./model.js";
 import type { Draft } from "./model.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const DRAFT_VIEW_URI = "ui://ipab-weekly-draft/editor" as const;
 
@@ -42,7 +42,7 @@ export function applyDraftUpdate(
   return structuredClone(input.draft);
 }
 
-export const draftEditor = defineEditor({
+export const draftViewer = defineViewer({
   name: "ipab-weekly-draft",
   version: "1.0.0",
   model: draftSchema,
@@ -87,7 +87,7 @@ export const draftEditor = defineEditor({
     {
       name: "editor",
       resourceUri: DRAFT_VIEW_URI,
-      description: "Weekly Draft Studio shared writing workspace",
+      description: "Weekly Draft Studio read-only draft and citations",
       entry: "resources/mcp/index.html",
     },
   ],

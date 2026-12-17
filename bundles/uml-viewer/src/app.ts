@@ -1,4 +1,4 @@
-import { defineViewer, type CallToolResult } from "@ipab/open-sdk/viewer";
+import { defineViewer, type CallToolResult } from "@ipab/viewer-sdk";
 import {
   exportMermaid,
   exportSvg,
@@ -15,7 +15,7 @@ import { renderViewSnapshot } from "@ipab/uml-core/render";
 import { z } from "zod";
 import { umlViewerCodec } from "./codec.js";
 
-export { supportedTypes } from "@ipab/open-sdk/viewer";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const UML_VIEWER_URI = "ui://ipab-uml/viewer" as const;
 

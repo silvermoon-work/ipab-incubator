@@ -1,6 +1,6 @@
 import { getAppContext, hasAppContext } from "@ipab/app-sdk";
-import { runEditor } from "@ipab/open-sdk/editor";
-import { createTowerEditor } from "./app.js";
+import { runViewer } from "@ipab/viewer-sdk";
+import { createTowerViewer } from "./app.js";
 import {
   createEmbedChannelBridge,
   createTowerShutdownHandler,
@@ -11,10 +11,10 @@ import { createBundleInspector } from "./inspector.js";
 const contextProvider = () => (hasAppContext() ? getAppContext() : undefined);
 const inspector = createBundleInspector(contextProvider);
 const embedBridge = createEmbedChannelBridge(contextProvider);
-const editor = createTowerEditor({ inspector, embedBridge });
+const viewer = createTowerViewer({ inspector, embedBridge });
 
-void runEditor({
-  editor,
+void runViewer({
+  viewer,
   onShutdownRequest: createTowerShutdownHandler(embedBridge),
 })
   .finally(() => embedBridge.shutdownAll(500))

@@ -3,15 +3,17 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeSchema, parseBundlePreview } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenFilePatch,
-  type OpenStorage,
-} from "@ipab/open-sdk/editor";
-import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+  createViewerSession,
+  createViewerMcpServer,
+  type ViewerBundleReader,
+  type ViewerFilePatch,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it } from "vitest";
+import { CID } from "multiformats/cid";
+import { sha256 } from "multiformats/hashes/sha2";
+import { afterEach, describe, expect, it } from "vitest";
 import blueprintSchemaJson from "../schemas/blueprint.json" with { type: "json" };
 import {
   BLUEPRINT_EDITOR_APP_NAME,
@@ -30,6 +32,19 @@ import {
 import { encodeYaml, parseYaml } from "../src/shared/yaml.js";
 
 const BUNDLE_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const INITIAL_CID = CID.createV1(
+  0x55,
+  await sha256.digest(new TextEncoder().encode("initial")),
+).toString();
+const LOADED_CID = CID.createV1(
+  0x55,
+  await sha256.digest(new TextEncoder().encode("loaded")),
+).toString();
+const cleanups: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
 
 function toStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -77,10 +92,10 @@ async function createMcpTestEnv(options: { readonly readOnly?: boolean } = {}) {
   const snapshots = new Map<
     string,
     { files: Map<string, Uint8Array>; preview?: string }
-  >([["bafy-bp-cid-1", { files: initialFiles }]]);
+  >([[INITIAL_CID, { files: initialFiles }]]);
 
-  const storage: OpenStorage = {
-    open(bundleCid): Promise<OpenBundleReader> {
+  const storage: ViewerStorage = {
+    open(bundleCid): Promise<ViewerBundleReader> {
       const entry = snapshots.get(bundleCid);
       if (!entry) throw new Error(`Unknown bundle ${bundleCid}`);
       return Promise.resolve({
@@ -108,7 +123,7 @@ async function createMcpTestEnv(options: { readonly readOnly?: boolean } = {}) {
       previewPath,
     }: {
       baseCid: string;
-      files: OpenFilePatch;
+      files: ViewerFilePatch;
       previewPath?: string;
     }) {
       const base = snapshots.get(baseCid)!;
@@ -129,14 +144,14 @@ async function createMcpTestEnv(options: { readonly readOnly?: boolean } = {}) {
     },
   };
 
-  const session = await createOpenSession({
-    editor,
-    bundleCid: "bafy-bp-cid-1",
+  const session = await createViewerSession({
+    viewer: editor,
+    bundleCid: INITIAL_CID,
     storage,
     ...(options.readOnly ? { readOnly: true } : {}),
   });
 
-  const mcpServer = createEditorMcpServer(editor, session, {
+  const mcpServer = createViewerMcpServer(editor, session, {
     readAppAsset: () =>
       Promise.resolve(
         new TextEncoder().encode("<html><body>blueprint-editor</body></html>"),
@@ -150,6 +165,11 @@ async function createMcpTestEnv(options: { readonly readOnly?: boolean } = {}) {
     version: "1.0.0",
   });
   await client.connect(clientTransport);
+  cleanups.push(async () => {
+    await client.close();
+    await mcpServer.close();
+    await session.abort();
+  });
 
   return { editor, session, storage, snapshots, client };
 }
@@ -188,6 +208,22 @@ describe(
       expect(toolByName.has("read_blueprint")).toBe(true);
       expect(toolByName.has("update_blueprint")).toBe(true);
       expect(toolByName.has("save")).toBe(true);
+      expect(toolByName.get("read_blueprint")?.annotations?.readOnlyHint).toBe(
+        true,
+      );
+      expect(toolByName.get("read_blueprint")?._meta?.["ui"]).toMatchObject({
+        visibility: ["model", "app"],
+      });
+      for (const name of [
+        "update_blueprint",
+        "save",
+        "load_bundle",
+        "set_citations",
+      ]) {
+        expect(toolByName.get(name)?._meta?.["ui"]).toMatchObject({
+          visibility: ["model"],
+        });
+      }
 
       const readToolMeta = toolByName.get("read_blueprint")?._meta as
         { ui?: { resourceUri?: string } } | undefined;
@@ -333,7 +369,7 @@ describe(
         revision: number;
       };
       expect(saveSc.status).toBe("saved");
-      expect(saveSc.bundleCid).not.toBe("bafy-bp-cid-1");
+      expect(saveSc.bundleCid).not.toBe(INITIAL_CID);
       expect(saveSc.revision).toBeGreaterThan(0);
 
       // Reload persisted Bundle CID and verify YAML + preview + zero App binaries
@@ -357,6 +393,99 @@ describe(
       expect(reloadedPreview.layout).toBe("compact");
       expect(reloadedPreview.description).toContain("共 3 层");
       expect(reloadedPreview.description).toContain("L3 开放探索(Stk)");
+      expect(env.session.state().meta.confirmedCid).toBe(saveSc.bundleCid);
+      expect(env.session.state().meta.dirty).toBe(false);
+    });
+
+    it("loads bundles in place, rejecting dirty changes unless force is true", async () => {
+      const env = await createMcpTestEnv();
+      const updates: number[] = [];
+      env.session.subscribe((state) => updates.push(state.meta.revision));
+      const next = {
+        ...INITIAL_2_LAYER_BLUEPRINT,
+        title: "来自 Agent 的新版本",
+      };
+      env.snapshots.set(LOADED_CID, {
+        files: new Map([["blueprint.yaml", encodeYaml(next)]]),
+      });
+      await env.session.apply("update_blueprint", {
+        expectedModelHash: hashBlueprintModel(INITIAL_2_LAYER_BLUEPRINT),
+        title: "未保存",
+        layers: INITIAL_2_LAYER_BLUEPRINT.layers,
+      });
+      const revision = env.session.revision;
+      const rejected = await env.client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: LOADED_CID },
+      });
+      expect(rejected.isError).toBe(true);
+      expect(env.session.model.title).toBe("未保存");
+      expect(env.session.revision).toBe(revision);
+      const loaded = await env.client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: LOADED_CID, force: true },
+      });
+      expect(loaded.isError).not.toBe(true);
+      expect(env.session.model).toEqual(next);
+      expect(env.session.state().meta).toMatchObject({
+        revision: revision + 1,
+        dirty: false,
+        confirmedCid: LOADED_CID,
+        bundle: { cid: LOADED_CID },
+      });
+      expect(updates).toContain(revision + 1);
+      const cleanLoad = await env.client.callTool({
+        name: "load_bundle",
+        arguments: { bundleCid: INITIAL_CID, force: false },
+      });
+      expect(cleanLoad.isError).not.toBe(true);
+      expect(env.session.model).toEqual(INITIAL_2_LAYER_BLUEPRINT);
+    });
+
+    it("pushes, focuses and clears citations without changing model revision or dirty state", async () => {
+      const env = await createMcpTestEnv({ readOnly: true });
+      const before = env.session.state();
+      const citations = [
+        {
+          locator: "blueprint/layers/l1-brief/prompt",
+          ref: 1,
+          label: "需求规则",
+          kind: "field",
+          excerpt: "明确目标与范围。",
+        },
+        {
+          locator: "blueprint",
+          ref: 2,
+          region: { x: 0, y: 0, width: 0.5, height: 0.5, unit: "ratio" },
+        },
+      ];
+      const result = await env.client.callTool({
+        name: "set_citations",
+        arguments: {
+          citations,
+          panelOpen: true,
+          picking: true,
+          focus: 2,
+          scroll: false,
+        },
+      });
+      expect(result.isError).not.toBe(true);
+      expect(env.session.state().meta.citations).toMatchObject({
+        citations,
+        panelOpen: true,
+        picking: true,
+        focus: 2,
+        scroll: false,
+      });
+      expect(env.session.state().meta.revision).toBe(before.meta.revision);
+      expect(env.session.state().meta.dirty).toBe(before.meta.dirty);
+      expect(env.session.model).toEqual(before.model);
+      const clear = await env.client.callTool({
+        name: "set_citations",
+        arguments: { citations: [], panelOpen: false, picking: false },
+      });
+      expect(clear.isError).not.toBe(true);
+      expect(env.session.state().meta.citations?.citations).toEqual([]);
     });
 
     it("blocks update_blueprint in readOnly sessions", async () => {
@@ -365,6 +494,9 @@ describe(
       const toolNames = list.tools.map((tool) => tool.name);
       expect(toolNames).toContain("read_blueprint");
       expect(toolNames).not.toContain("update_blueprint");
+      expect(toolNames).not.toContain("save");
+      expect(toolNames).toContain("load_bundle");
+      expect(toolNames).toContain("set_citations");
 
       const blocked = await env.client.callTool({
         name: "update_blueprint",

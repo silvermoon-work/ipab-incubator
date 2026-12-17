@@ -2,14 +2,12 @@ import type {
   EmbedControlParamsInput,
   EmbedDegradedReason,
   EmbeddedSessionFrameState,
-  EmbedRpcRequest,
   EmbedSessionHandle,
-  EmbedSessionSnapshot,
 } from "@ipab/mcp-apps-sdk/view";
 import type {
   EmbeddedSessionHostBridge,
-  OpenEmbeddedSessionHostBridgeOptions,
-} from "@ipab/open-sdk/editor/view";
+  ViewerEmbeddedSessionHostBridgeOptions,
+} from "@ipab/viewer-sdk/view";
 import { useEffect, useRef, useState } from "react";
 import {
   CONSENSUS_LEVEL_LABEL,
@@ -25,7 +23,7 @@ import type { TowerEmbedTransportClient } from "./api.js";
 import type { EmbedLifecycleGate, EmbedSlotKey } from "./layout.js";
 
 export type HostBridgeFactory = (
-  options: OpenEmbeddedSessionHostBridgeOptions,
+  options: ViewerEmbeddedSessionHostBridgeOptions,
 ) => EmbeddedSessionHostBridge;
 
 export type AppSourceKind =
@@ -46,7 +44,6 @@ export interface EmbeddedSessionFrameProps {
   readonly transportClient: TowerEmbedTransportClient;
   readonly lifecycleGate: EmbedLifecycleGate;
   readonly createHostBridge: HostBridgeFactory;
-  readonly onBundleSaved: (newCid: string) => void;
   readonly expectedSchemaCid?: string | null;
   readonly deliverableInspection?: DeliverableInspection;
   readonly previewCard?: DeliverablePreviewCard | null;
@@ -139,8 +136,7 @@ export function describeEmbedError(
     case "EMBED_READ_ONLY":
       return {
         title: "当前处于只读嵌入模式（EMBED_READ_ONLY）",
-        detail:
-          "如需编辑并保存修改，请在悬浮菜单「会话」Tab 中切换为「可编辑」。",
+        detail: "工作台及嵌入式视图仅供浏览，修改与保存请交由 Agent 执行。",
       };
     case "EMBED_NO_UI":
       return {
@@ -219,29 +215,6 @@ export function describeDegradedReason(
   }
 }
 
-export function extractSavedBundleCidFromRpc(
-  req: EmbedRpcRequest,
-  resPayload: unknown,
-): string | null {
-  if (req.payload.method !== "tools/call") return null;
-  const toolName = req.payload.params?.["name"];
-  if (toolName !== "save" && toolName !== "open_save") return null;
-  if (!resPayload || typeof resPayload !== "object") return null;
-  const result = (resPayload as Record<string, unknown>)["result"];
-  if (!result || typeof result !== "object") return null;
-  const sc = (result as Record<string, unknown>)["structuredContent"];
-  if (!sc || typeof sc !== "object") return null;
-  const record = sc as Record<string, unknown>;
-  if (
-    record["status"] === "saved" &&
-    typeof record["bundleCid"] === "string" &&
-    record["bundleCid"].length > 0
-  ) {
-    return record["bundleCid"];
-  }
-  return null;
-}
-
 function summarizePrompt(prompt: string): string {
   const singleLine = prompt.replace(/\s+/g, " ").trim();
   return singleLine.length > 140 ? `${singleLine.slice(0, 137)}…` : singleLine;
@@ -262,7 +235,6 @@ export function EmbeddedSessionFrame({
   transportClient,
   lifecycleGate,
   createHostBridge,
-  onBundleSaved,
   expectedSchemaCid,
   deliverableInspection,
   previewCard,
@@ -275,11 +247,8 @@ export function EmbeddedSessionFrame({
   const bridgeRef = useRef<EmbeddedSessionHostBridge | null>(null);
   const activeEmbedIdRef = useRef<string | null>(null);
   const generationRef = useRef<number>(0);
-  const lastReportedCidRef = useRef<string>(bundleCid);
   const viewportHeightRef = useRef<number>(viewportHeight);
   viewportHeightRef.current = viewportHeight;
-  const onSavedRef = useRef(onBundleSaved);
-  onSavedRef.current = onBundleSaved;
 
   const [phase, setPhase] = useState<
     "opening" | "mounting" | "ready" | "fallback"
@@ -294,10 +263,6 @@ export function EmbeddedSessionFrame({
   const openCommand = resolvedAppCid
     ? `ipab open ${bundleCid} --app ${resolvedAppCid}`
     : `ipab open ${bundleCid}`;
-
-  useEffect(() => {
-    lastReportedCidRef.current = bundleCid;
-  }, [bundleCid]);
 
   // Hot-update fullscreen height on window.resize without reopening child session
   useEffect(() => {
@@ -358,15 +323,6 @@ export function EmbeddedSessionFrame({
     setPhase("opening");
     setFallback(null);
 
-    const reportSavedCid = (candidate: string | null | undefined) => {
-      if (!candidate) return;
-      if (candidate === bundleCid || candidate === lastReportedCidRef.current) {
-        return;
-      }
-      lastReportedCidRef.current = candidate;
-      onSavedRef.current(candidate);
-    };
-
     const mountHandle = (handle: EmbedSessionHandle) => {
       if (generationRef.current !== myGen) {
         void lifecycleGate.enqueueCleanup(async () => {
@@ -421,17 +377,7 @@ export function EmbeddedSessionFrame({
           viewportHeightRef.current,
         ),
         transport: {
-          async rpc(req) {
-            const response = await transportClient.embedRpc(req);
-            const savedCid = extractSavedBundleCidFromRpc(
-              req,
-              response.payload,
-            );
-            if (savedCid) {
-              reportSavedCid(savedCid);
-            }
-            return response;
-          },
+          rpc: (req) => transportClient.embedRpc(req),
           events(req) {
             return transportClient.embedEvents(req);
           },
@@ -463,14 +409,6 @@ export function EmbeddedSessionFrame({
           if (generationRef.current !== myGen) return;
           setPhase("ready");
           setFallback(null);
-        },
-        onStatusChanged(snapshot: EmbedSessionSnapshot) {
-          if (generationRef.current !== myGen) return;
-          if (!snapshot.dirty) {
-            const candidate =
-              snapshot.retainedBundleCid ?? snapshot.confirmedCid;
-            reportSavedCid(candidate);
-          }
         },
         onClosed(event) {
           if (generationRef.current !== myGen) return;
@@ -610,6 +548,11 @@ export function EmbeddedSessionFrame({
       data-slot-key={slotKey}
       data-target-kind={targetKind}
       data-embed-phase={phase}
+      data-ipab-target={`embed:${slotKey}`}
+      data-ipab-label={targetLabel}
+      data-ipab-kind={targetKind}
+      data-ipab-excerpt={bundleCid}
+      tabIndex={-1}
     >
       <div
         ref={containerRef}
@@ -652,6 +595,11 @@ export function EmbeddedSessionFrame({
               ? "capability_not_granted"
               : fallback.code
           }
+          data-ipab-target={`embed:${slotKey}:status`}
+          data-ipab-label={fallback.title}
+          data-ipab-kind="status"
+          data-ipab-excerpt={fallback.detail}
+          tabIndex={-1}
         >
           <div className="fallback-card">
             <div className="fallback-banner">
@@ -757,7 +705,14 @@ export function EmbeddedSessionFrame({
                     </thead>
                     <tbody>
                       {blueprint.layers.map((layer, idx) => (
-                        <tr key={layer.id}>
+                        <tr
+                          key={layer.id}
+                          data-ipab-target={`embed:blueprint:layer:${layer.id}`}
+                          data-ipab-label={layer.name}
+                          data-ipab-kind="layer"
+                          data-ipab-excerpt={layer.prompt}
+                          tabIndex={-1}
+                        >
                           <td className="col-seq">L{idx + 1}</td>
                           <td>
                             <strong>{layer.name}</strong>
@@ -787,7 +742,22 @@ export function EmbeddedSessionFrame({
               </div>
             ) : (
               <div className="deliverable-fallback-section">
-                <div className="preview-card-block">
+                <div
+                  className="preview-card-block"
+                  data-ipab-target={`embed:${slotKey}:card`}
+                  data-ipab-label={
+                    effectivePreview?.title ??
+                    deliverableInspection?.title ??
+                    targetLabel
+                  }
+                  data-ipab-kind="card"
+                  data-ipab-excerpt={
+                    effectivePreview?.description ??
+                    deliverableInspection?.description ??
+                    bundleCid
+                  }
+                  tabIndex={-1}
+                >
                   {effectivePreview?.thumbnail?.dataUrl ? (
                     <img
                       src={effectivePreview.thumbnail.dataUrl}
@@ -843,7 +813,15 @@ export function EmbeddedSessionFrame({
                     <span className="fallback-section-label">顶层文件清单</span>
                     <ul className="file-chip-list">
                       {deliverableInspection.files.map((file) => (
-                        <li key={file} className="file-chip">
+                        <li
+                          key={file}
+                          className="file-chip"
+                          data-ipab-target={`embed:${slotKey}:file:${file}`}
+                          data-ipab-label={file}
+                          data-ipab-kind="file"
+                          data-ipab-excerpt={file}
+                          tabIndex={-1}
+                        >
                           <code>{file}</code>
                         </li>
                       ))}

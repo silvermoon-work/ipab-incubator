@@ -1,11 +1,11 @@
 import type { BundleType } from "@ipab/bundle/data";
 import {
   createCardPreviewPatch,
-  readOpenFile,
-  type BundleCodec,
-  type OpenBundleReader,
-  type OpenSavePatch,
-} from "@ipab/open-sdk/editor";
+  readViewerFile,
+  type ViewerCodec,
+  type ViewerBundleReader,
+  type ViewerSavePatch,
+} from "@ipab/viewer-sdk";
 import typeDefinition from "../../schemas/tower-project.json" with { type: "json" };
 import {
   DEFAULT_BLUEPRINT_BUNDLE_TYPE,
@@ -61,7 +61,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 async function readYamlFile(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   path: string,
   signal?: AbortSignal,
 ): Promise<unknown> {
@@ -69,18 +69,18 @@ async function readYamlFile(
     throw new Error(`Missing required Tower Bundle file: ${path}`);
   }
   const stream = await bundle.readFile(path, signal ? { signal } : {});
-  const bytes = await readOpenFile(stream, MAX_FILE_BYTES, signal);
+  const bytes = await readViewerFile(stream, MAX_FILE_BYTES, signal);
   return parseYaml(bytes);
 }
 
 async function tryReadBytes(
-  bundle: OpenBundleReader,
+  bundle: ViewerBundleReader,
   path: string,
   signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
   if (!bundle.files.includes(path)) return null;
   const stream = await bundle.readFile(path, signal ? { signal } : {});
-  return readOpenFile(stream, MAX_FILE_BYTES, signal);
+  return readViewerFile(stream, MAX_FILE_BYTES, signal);
 }
 
 function encodeBoundedYaml(value: unknown, label: string): Uint8Array {
@@ -127,7 +127,7 @@ function buildPreviewDescription(
 
 export function createTowerCodec(
   options: TowerCodecOptions = {},
-): BundleCodec<TowerModel, OpenSavePatch> {
+): ViewerCodec<TowerModel, ViewerSavePatch> {
   const now = options.now ?? (() => new Date());
   const maxInlineFiles = options.maxInlineFiles ?? DEFAULT_INLINE_MAX_FILES;
   const maxInlineBytes = options.maxInlineBytes ?? DEFAULT_INLINE_MAX_BYTES;
@@ -193,7 +193,7 @@ export function createTowerCodec(
       });
     },
 
-    async save(model, { bundle, signal }): Promise<OpenSavePatch> {
+    async save(model, { bundle, signal }): Promise<ViewerSavePatch> {
       signal?.throwIfAborted();
       const validatedProject = towerProjectEntrySchema.parse(model.project);
       const validatedBlueprint = towerBlueprintSchema.parse(model.blueprint);
@@ -556,5 +556,5 @@ export function createTowerCodec(
   };
 }
 
-export const towerCodec: BundleCodec<TowerModel, OpenSavePatch> =
+export const towerCodec: ViewerCodec<TowerModel, ViewerSavePatch> =
   createTowerCodec();

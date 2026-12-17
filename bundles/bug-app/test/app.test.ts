@@ -9,7 +9,7 @@ import { bugSchema } from "../src/model.js";
 
 describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
   it(
-    "hosts the multi-file editor through Daemon MCP and persists evidence through real IPC",
+    "hosts the read-only Viewer through Daemon MCP and persists Agent edits through real IPC",
     {
       timeout: 60_000,
     },
@@ -115,9 +115,10 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const uiCall = async (
           tool: string,
           args: Record<string, unknown> = {},
+          agent = false,
         ) => {
           const result = await work.client.callTool({
-            name: "session_ui_call",
+            name: agent ? "session_call" : "session_ui_call",
             arguments: {
               sessionId: session.sessionId,
               tool,
@@ -131,15 +132,50 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         const initial = z
           .object({ bug: bugSchema })
           .parse(await uiCall("read_bug")).bug;
-        await uiCall("attach_media", {
-          previous: initial,
-          section: initial.reproSteps.length + 1,
-          media: {
-            contentType: "image/png",
-            alt: "Screenshot of the actual result",
+        const forbiddenCalls: Array<[string, Record<string, unknown>]> = [
+          [
+            "update_bug",
+            {
+              previous: initial,
+              bug: { ...initial, title: "Forbidden UI edit" },
+            },
+          ],
+          [
+            "attach_media",
+            {
+              previous: initial,
+              section: 0,
+              media: { contentType: "image/png", alt: "Forbidden UI evidence" },
+              data: "AQID",
+            },
+          ],
+          ["save", {}],
+          ["load_bundle", { bundleCid: input.cid, force: true }],
+          [
+            "set_citations",
+            { citations: [{ locator: "bug.title" }], panelOpen: true },
+          ],
+        ];
+        for (const [tool, args] of forbiddenCalls) {
+          const denied = await work.client.callTool({
+            name: "session_ui_call",
+            arguments: { sessionId: session.sessionId, tool, arguments: args },
+          });
+          expect(denied.isError, tool).toBe(true);
+        }
+        await uiCall(
+          "attach_media",
+          {
+            previous: initial,
+            section: initial.reproSteps.length + 1,
+            media: {
+              contentType: "image/png",
+              alt: "Screenshot of the actual result",
+            },
+            data: "AQID",
           },
-          data: "AQID",
-        });
+          true,
+        );
         const current = z
           .object({ bug: bugSchema })
           .parse(await uiCall("read_bug")).bug;
@@ -150,7 +186,7 @@ describe("real Bug App CAR", { tags: ["release-e2e"] }, () => {
         });
         const saved = z
           .object({ status: z.literal("saved"), bundleCid: z.string() })
-          .parse(await uiCall("save"));
+          .parse(await uiCall("save", {}, true));
         const closed = z
           .object({ status: z.literal("closed"), bundleCid: z.string() })
           .parse(await uiCall("close"));

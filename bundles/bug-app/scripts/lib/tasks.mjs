@@ -72,12 +72,12 @@ export async function buildApp() {
       format: "esm",
       target: "node22.20",
     });
-    const { bugEditor, supportedTypes } = await import(
+    const { bugViewer, supportedTypes } = await import(
       pathToFileURL(definition).href
     );
     await prepareApp(root, {
       replace: true,
-      supportedTypes: (await supportedTypes(bugEditor)).map(
+      supportedTypes: (await supportedTypes(bugViewer)).map(
         (item) => item.type,
       ),
     });

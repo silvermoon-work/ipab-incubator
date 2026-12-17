@@ -10,20 +10,20 @@ import {
 } from "@ipab/app-sdk";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenBundleReader,
-  type OpenFilePatch,
-  type OpenStorage,
-} from "@ipab/open-sdk/editor";
-import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+  createViewerSession,
+  type ViewerBundleReader,
+  type ViewerFilePatch,
+  type ViewerStorage,
+} from "@ipab/viewer-sdk";
+import { createViewerMcpServer } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
 import {
-  createTowerEditor,
+  createTowerViewer,
   supportedTypes,
   TOWER_VIEW_URI,
-  towerEditor,
+  towerViewer,
 } from "../src/server/app.js";
 import {
   createEmbedChannelBridge,
@@ -777,7 +777,7 @@ describe(
         vfs,
       });
       const embedBridge = createEmbedChannelBridge(() => noCapCtx);
-      const editor = createTowerEditor({
+      const editor = createTowerViewer({
         inspector,
         embedBridge,
         now: () => new Date("2026-12-15T07:00:00.000Z"),
@@ -787,8 +787,8 @@ describe(
         .toString();
 
       let submitted: string | undefined;
-      const storage: OpenStorage = {
-        open(bundleCid): Promise<OpenBundleReader> {
+      const storage: ViewerStorage = {
+        open(bundleCid): Promise<ViewerBundleReader> {
           const files = snapshots.get(bundleCid);
           if (!files) throw new Error(`Unknown bundle ${bundleCid}`);
           return Promise.resolve({
@@ -809,7 +809,7 @@ describe(
             },
           });
         },
-        save({ baseCid, files }: { baseCid: string; files: OpenFilePatch }) {
+        save({ baseCid, files }: { baseCid: string; files: ViewerFilePatch }) {
           const base = snapshots.get(baseCid)!;
           const next = new Map(base);
           for (const [k, v] of Object.entries(files)) next.set(k, v);
@@ -837,15 +837,15 @@ describe(
     }
 
     it("exposes streamlined v3 toolset without record_supervisor_acceptance, supports dual focus, put_blueprint, update_blueprint materialization, unified confirm_consensus, and lossless save/reopen", async () => {
-      expect(await supportedTypes(towerEditor)).toHaveLength(1);
+      expect(await supportedTypes(towerViewer)).toHaveLength(1);
       const env = await createV3TestSessionEnv();
-      const session = await createOpenSession({
-        editor: env.editor,
+      const session = await createViewerSession({
+        viewer: env.editor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
 
-      const mcp = createEditorMcpServer(env.editor, session, {
+      const mcp = createViewerMcpServer(env.editor, session, {
         readAppAsset: () =>
           Promise.resolve(
             new TextEncoder().encode("<html><body>tower-v3</body></html>"),
@@ -884,9 +884,27 @@ describe(
           "add_feedback",
           "resolve_feedback",
           "save",
+          "load_bundle",
+          "set_citations",
           "close",
         ]),
       );
+      for (const name of Object.keys(env.editor.queries ?? {})) {
+        expect(toolByName.get(name)?._meta?.["ui"]).toMatchObject({
+          visibility: ["model", "app"],
+        });
+        expect(toolByName.get(name)?.annotations?.readOnlyHint).toBe(true);
+      }
+      for (const name of [
+        ...Object.keys(env.editor.operators ?? {}),
+        "save",
+        "load_bundle",
+        "set_citations",
+      ]) {
+        expect(toolByName.get(name)?._meta?.["ui"]).toMatchObject({
+          visibility: ["model"],
+        });
+      }
       expect(toolByName.get("update_blueprint")?.description).toMatch(
         /MUST NOT call this autonomously/i,
       );
@@ -1282,8 +1300,8 @@ describe(
       expect(savedMap.has(`${savedSlotPath}/.bundle-type.yaml`)).toBe(true);
       expect(savedMap.has(`${savedSlotPath}/.bundle-preview.yaml`)).toBe(true);
 
-      const reopened = await createOpenSession({
-        editor: env.editor,
+      const reopened = await createViewerSession({
+        viewer: env.editor,
         bundleCid: saved.bundleCid,
         storage: env.storage,
       });
@@ -1302,10 +1320,158 @@ describe(
       expect(env.getSubmitted()).toBe(saved.bundleCid);
     });
 
+    it("keeps a read-only offline Viewer session browseable without exposing Agent writes or save", async () => {
+      const env = await createV3TestSessionEnv();
+      const session = await createViewerSession({
+        viewer: towerViewer,
+        bundleCid: "bafy-tower-init",
+        storage: env.storage,
+        readOnly: true,
+      });
+      const mcp = createViewerMcpServer(towerViewer, session);
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await mcp.connect(serverTransport);
+      const client = new Client({ name: "tower-read-only", version: "1.0.0" });
+      await client.connect(clientTransport);
+      try {
+        const names = (await client.listTools()).tools.map((tool) => tool.name);
+        for (const name of [
+          ...Object.keys(towerViewer.operators ?? {}),
+          "save",
+        ])
+          expect(names).not.toContain(name);
+        expect(names).toContain("load_bundle");
+        expect(names).toContain("set_citations");
+        const tower = await session.query("read_tower", {});
+        expect(tower.structuredContent).toMatchObject({
+          embedAvailable: false,
+          appCid: null,
+        });
+        const layer = await session.query("read_layer", {
+          layerId: "l1-brief",
+        });
+        expect(layer.structuredContent?.["inspection"]).toMatchObject({
+          reachable: false,
+        });
+        const focus = await session.query("get_focus_context", {});
+        expect(focus.structuredContent?.["activeLayer"]).not.toBeNull();
+        await expect(
+          session.apply("add_feedback", {
+            expectedModelHash: tower.structuredContent?.["hash"],
+            layerId: "l1-brief",
+            message: "blocked",
+          }),
+        ).rejects.toThrow(/read.only/i);
+        expect(session.dirty).toBe(false);
+      } finally {
+        await client.close();
+        await mcp.close();
+        await session.close();
+      }
+    });
+
+    it("supports Agent-only citations and load_bundle with explicit dirty-state force, without dirtying citation updates", async () => {
+      const env = await createV3TestSessionEnv();
+      const session = await createViewerSession({
+        viewer: env.editor,
+        bundleCid: "bafy-tower-init",
+        storage: env.storage,
+      });
+      const reloadCid = (await encodeSchema(env.editor.codecs[0].type)).cid
+        .toV1()
+        .toString();
+      env.snapshots.set(reloadCid, env.snapshots.get("bafy-tower-init")!);
+      const mcp = createViewerMcpServer(env.editor, session);
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await mcp.connect(serverTransport);
+      const client = new Client({ name: "tower-agent", version: "1.0.0" });
+      await client.connect(clientTransport);
+      try {
+        const before = session.state().meta;
+        const result = await client.callTool({
+          name: "set_citations",
+          arguments: {
+            citations: [
+              { locator: "layer:l1-brief", ref: 1 },
+              { locator: "blueprint", ref: 2 },
+            ],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+          },
+        });
+        expect(result.isError).not.toBe(true);
+        expect(session.state().meta).toMatchObject({
+          revision: before.revision,
+          dirty: false,
+          citations: {
+            seq: 1,
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+            citations: [
+              { locator: "layer:l1-brief", ref: 1 },
+              { locator: "blueprint", ref: 2 },
+            ],
+          },
+        });
+        const hash = (await session.query("read_tower", {})).structuredContent![
+          "hash"
+        ];
+        const edit = await client.callTool({
+          name: "add_feedback",
+          arguments: {
+            expectedModelHash: hash,
+            layerId: "l1-brief",
+            message: "Agent feedback",
+          },
+        });
+        expect(edit.isError).not.toBe(true);
+        expect(session.dirty).toBe(true);
+        const blocked = await client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: reloadCid },
+        });
+        expect(blocked.isError).toBe(true);
+        expect(session.dirty).toBe(true);
+        const forced = await client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: reloadCid, force: true },
+        });
+        expect(forced.isError).not.toBe(true);
+        expect(session.dirty).toBe(false);
+        expect(session.confirmedCid).toBe(reloadCid);
+        expect(session.revision).toBeGreaterThan(before.revision);
+        expect(
+          session.model.deliverables["l1-brief"]!.feedback.some(
+            (feedback) => feedback.message === "Agent feedback",
+          ),
+        ).toBe(false);
+        await client.callTool({
+          name: "set_citations",
+          arguments: { citations: [], panelOpen: false, picking: false },
+        });
+        expect(session.state().meta.citations).toMatchObject({
+          citations: [],
+          panelOpen: false,
+          picking: false,
+        });
+        const saved = await client.callTool({ name: "save", arguments: {} });
+        expect(saved.isError).not.toBe(true);
+        expect(session.dirty).toBe(false);
+      } finally {
+        await client.close();
+        await mcp.close();
+        await session.close();
+      }
+    });
+
     it("exercises createRuntimeTowerClient, refresh_deliverables all, offline read_tower, and MCP error guards", async () => {
       const env = await createV3TestSessionEnv();
-      const session = await createOpenSession({
-        editor: env.editor,
+      const session = await createViewerSession({
+        viewer: env.editor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -1337,7 +1503,7 @@ describe(
       };
       expect(refreshedAll.reduced.layers[2]?.status).toBe("awaiting_consensus");
 
-      // Test createRuntimeTowerClient against a lightweight EditorViewRuntime wrapper over session
+      // Test createRuntimeTowerClient against a lightweight ViewerRuntime wrapper over session
       const listeners = new Set<
         (state: ReturnType<typeof session.state>) => void
       >();
@@ -1354,12 +1520,12 @@ describe(
         },
         query: (name: string, args: Record<string, unknown>) =>
           session.query(name, args),
-        apply: async (name: string, args: Record<string, unknown>) => {
-          const applied = await session.apply(name, args);
-          return applied.result;
+        hostContext: {},
+        subscribeHostContext: () => () => undefined,
+        sendMessage: () => Promise.resolve(),
+        close: async () => {
+          await session.close();
         },
-        save: () => session.save(),
-        close: () => session.close(),
         scheduleModelContext: (ctx: unknown) => {
           scheduledContexts.push(ctx);
           return Promise.resolve();
@@ -1369,11 +1535,7 @@ describe(
         },
       };
 
-      const client = createRuntimeTowerClient(
-        mockRuntime as unknown as Parameters<
-          typeof createRuntimeTowerClient
-        >[0],
-      );
+      const client = createRuntimeTowerClient(mockRuntime);
       expect(client.initial.blueprint.version).toBe(1);
 
       const received: TowerSnapshot[] = [];
@@ -1403,46 +1565,18 @@ describe(
       client.publishFocusContext(fresh, { target: "blueprint", layerId: null });
       expect(scheduledContexts).toHaveLength(1);
 
-      const afterPutBp = await client.putBlueprint({
-        expectedModelHash: fresh.hash,
-        bundleCid: env.bpNewCid,
-      });
-      expect(afterPutBp.blueprint.title).toBe("独立绑定 Blueprint v2");
-
-      const afterPutD1 = await client.putDeliverable({
-        expectedModelHash: afterPutBp.hash,
-        layerId: "l1-brief",
-        bundleCid: "bafy-d1-v2",
-        updatedBy: "embedded_app",
-      });
-      const afterConfirm = await client.confirmConsensus({
-        expectedModelHash: afterPutD1.hash,
-        layerId: "l1-brief",
-        level: "director",
-      });
-      const afterFb = await client.addFeedback({
-        expectedModelHash: afterConfirm.hash,
-        layerId: "l2-architecture",
-        message: "client feedback",
-      });
-      const fbId = afterFb.deliverables["l2-architecture"]!.feedback[0]!.id;
-      const afterResolve = await client.resolveFeedback({
-        expectedModelHash: afterFb.hash,
-        layerId: "l2-architecture",
-        feedbackId: fbId,
-      });
-      const afterBpUpdate = await client.updateBlueprint({
-        expectedModelHash: afterResolve.hash,
-        layers: afterResolve.blueprint.layers,
-        changeSummary: "client bp update",
-      });
-      const afterRefresh = await client.refreshDeliverables({
-        includeBlueprint: true,
-      });
-      expect(afterRefresh.hash).toBe(afterBpUpdate.hash);
-
-      const saveRes = await client.save();
-      expect(saveRes.status).toBe("saved");
+      for (const name of [
+        "putBlueprint",
+        "putDeliverable",
+        "confirmConsensus",
+        "addFeedback",
+        "resolveFeedback",
+        "updateBlueprint",
+        "refreshDeliverables",
+        "save",
+      ]) {
+        expect(client).not.toHaveProperty(name);
+      }
       await client.closeSession();
     });
 
@@ -1898,7 +2032,7 @@ describe(
       );
 
       // Tiny quota editor (maxInlineFiles: 1) forces external-ref fallback on put_deliverable / put_blueprint
-      const quotaEditor = createTowerEditor({
+      const quotaEditor = createTowerViewer({
         inspector: env.inspector,
         embedBridge: activeEmbedBridge,
         maxInlineFiles: 1,
@@ -1906,8 +2040,8 @@ describe(
         now: () => new Date("2026-12-15T08:00:00.000Z"),
         blueprintTypeDef: DEFAULT_BLUEPRINT_BUNDLE_TYPE,
       });
-      const quotaSession = await createOpenSession({
-        editor: quotaEditor,
+      const quotaSession = await createViewerSession({
+        viewer: quotaEditor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -2041,12 +2175,12 @@ describe(
       await quotaSession.close();
 
       // Offline editor (no VFS source at all) can still read_tower, update_blueprint, and save cleanly
-      const offlineEditor = createTowerEditor({
+      const offlineEditor = createTowerViewer({
         inspector: createBundleInspector(undefined),
         embedBridge: createEmbedChannelBridge(() => undefined),
       });
-      const offlineSession = await createOpenSession({
-        editor: offlineEditor,
+      const offlineSession = await createViewerSession({
+        viewer: offlineEditor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -2105,11 +2239,11 @@ describe(
         .toV1()
         .toString();
 
-      // Build a minimal OpenBundleReader helper
+      // Build a minimal ViewerBundleReader helper
       const makeReader = (
         filesMap: Record<string, Uint8Array>,
         previewPath?: string,
-      ): OpenBundleReader => ({
+      ): ViewerBundleReader => ({
         cid: "bafy-test-bundle",
         typeCid: towerTypeCid,
         type: towerType,
@@ -2324,7 +2458,7 @@ describe(
                   },
         });
       });
-      const minEditor = createTowerEditor({
+      const minEditor = createTowerViewer({
         inspector: env.inspector,
         embedBridge: createEmbedChannelBridge(() =>
           makeMockAppContext({
@@ -2333,8 +2467,8 @@ describe(
           }),
         ),
       });
-      const minSession = await createOpenSession({
-        editor: minEditor,
+      const minSession = await createViewerSession({
+        viewer: minEditor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -2567,8 +2701,8 @@ describe(
       );
 
       // 8. app.ts with AbortSignal on queries/operators + confirm_consensus resolving open feedback + unknown layerId guard
-      const sigSession = await createOpenSession({
-        editor: env.editor,
+      const sigSession = await createViewerSession({
+        viewer: env.editor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -2800,8 +2934,8 @@ describe(
       });
 
       // app.ts: put_deliverable on brand-new layer without prior meta, read_layer on orphan without inspection
-      const newMetaSession = await createOpenSession({
-        editor: env.editor,
+      const newMetaSession = await createViewerSession({
+        viewer: env.editor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });
@@ -2829,8 +2963,8 @@ describe(
         updatedBy: "director",
       });
       // Also verify app.ts read_tower when all layers are consensus & orphan has no bundleCid & blueprint has no description
-      const allDoneSession = await createOpenSession({
-        editor: env.editor,
+      const allDoneSession = await createViewerSession({
+        viewer: env.editor,
         bundleCid: "bafy-tower-init",
         storage: env.storage,
       });

@@ -9,22 +9,19 @@ import type {
 } from "@ipab/mcp-apps-sdk/view";
 import type {
   CallToolResult,
-  EditorViewRuntime,
+  ViewerRuntime,
   EmbeddedSessionHostBridge,
   McpAppModelContextParams,
-  OpenEmbeddedSessionHostBridgeOptions,
-  OpenSaveResult,
-  OpenSessionMeta,
-  OpenSessionViewState,
-} from "@ipab/open-sdk/editor/view";
+  ViewerEmbeddedSessionHostBridgeOptions,
+  ViewerSessionMeta,
+  ViewerSessionState,
+} from "@ipab/viewer-sdk/view";
 import type { EmbedOpenResult } from "../server/embed-bridge.js";
 import {
   hashTowerModel,
   resolveBlueprintAppCid,
   type BlueprintInspection,
-  type BlueprintLayer,
   type BlueprintSlotMeta,
-  type ConsensusLevel,
   type DeliverableInspection,
   type DeliverablePreviewCard,
   type FocusState,
@@ -47,7 +44,7 @@ export interface TowerSnapshot {
   readonly embedAvailable: boolean;
   readonly appCid: string | null;
   readonly focus: FocusState;
-  readonly meta: OpenSessionMeta;
+  readonly meta: ViewerSessionMeta;
 }
 
 export interface TowerEmbedTransportClient {
@@ -60,59 +57,13 @@ export interface TowerEmbedTransportClient {
 export interface TowerClient extends TowerEmbedTransportClient {
   readonly initial: TowerSnapshot;
   createEmbeddedSessionHostBridge(
-    options: OpenEmbeddedSessionHostBridgeOptions,
+    options: ViewerEmbeddedSessionHostBridgeOptions,
   ): EmbeddedSessionHostBridge;
   subscribe(listener: (snapshot: TowerSnapshot) => void): () => void;
   refreshSnapshot(): Promise<TowerSnapshot>;
   readLayerPreview(bundleCid: string): Promise<DeliverablePreviewCard | null>;
-  putDeliverable(input: {
-    expectedModelHash: string;
-    layerId: string;
-    bundleCid: string;
-    targetUri?: string;
-    swarm?: string;
-    title?: string;
-    updatedBy: "director" | "supervisor" | "worker" | "embedded_app";
-  }): Promise<TowerSnapshot>;
-  putBlueprint(input: {
-    expectedModelHash: string;
-    bundleCid: string;
-    updatedBy?: "director" | "supervisor" | "embedded_app";
-    changeSummary?: string;
-  }): Promise<TowerSnapshot>;
-  refreshDeliverables(input?: {
-    layerId?: string;
-    includeBlueprint?: boolean;
-  }): Promise<TowerSnapshot>;
-  confirmConsensus(input: {
-    expectedModelHash: string;
-    layerId: string;
-    level?: ConsensusLevel;
-    note?: string;
-    resolveOpenFeedback?: boolean;
-  }): Promise<TowerSnapshot>;
-  updateBlueprint(input: {
-    expectedModelHash: string;
-    title?: string;
-    description?: string;
-    layers: BlueprintLayer[];
-    actor?: "director" | "supervisor_authorized";
-    changeSummary: string;
-  }): Promise<TowerSnapshot>;
-  addFeedback(input: {
-    expectedModelHash: string;
-    layerId: string;
-    message: string;
-    anchor?: string;
-  }): Promise<TowerSnapshot>;
-  resolveFeedback(input: {
-    expectedModelHash: string;
-    layerId?: string;
-    feedbackId: string;
-  }): Promise<TowerSnapshot>;
   setFocus(input: { focus: FocusState }): Promise<void>;
   publishFocusContext(snapshot: TowerSnapshot, focus: FocusState): void;
-  save(): Promise<OpenSaveResult>;
   closeSession(): Promise<void>;
 }
 
@@ -148,7 +99,7 @@ function defaultBlueprintInspection(
 }
 
 export function snapshotFromViewState(
-  state: OpenSessionViewState<TowerModel>,
+  state: ViewerSessionState<TowerModel>,
   extras?: {
     readonly blueprintInspection?: BlueprintInspection;
     readonly inspections?: Readonly<Record<string, DeliverableInspection>>;
@@ -192,7 +143,7 @@ function assertToolOk(result: CallToolResult, fallback: string): void {
 
 function extractServerSnapshot(
   result: CallToolResult,
-  meta: OpenSessionMeta,
+  meta: ViewerSessionMeta,
 ): TowerSnapshot | null {
   const sc = result.structuredContent as
     Partial<ServerSnapshotPayload> | undefined;
@@ -312,7 +263,7 @@ export function buildFocusModelContext(
 }
 
 export function createRuntimeTowerClient(
-  runtime: EditorViewRuntime<TowerModel>,
+  runtime: ViewerRuntime<TowerModel>,
 ): TowerClient {
   let cachedExtras: {
     blueprintInspection?: BlueprintInspection;
@@ -338,26 +289,20 @@ export function createRuntimeTowerClient(
   };
 
   const queryTower = async (): Promise<TowerSnapshot> => {
+    const state = runtime.current;
     const result = await runtime.query("read_tower", {});
     assertToolOk(result, "Query read_tower failed.");
+    if (
+      runtime.current.meta.revision !== state.meta.revision ||
+      runtime.current.meta.bundle.cid !== state.meta.bundle.cid
+    ) {
+      return snapshotFromViewState(runtime.current);
+    }
     const parsed = extractServerSnapshot(result, runtime.current.meta);
     if (parsed) {
       return rememberExtras(parsed);
     }
-    return snapshotFromViewState(runtime.current, cachedExtras);
-  };
-
-  const applyOp = async (
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<TowerSnapshot> => {
-    const result = await runtime.apply(name, args);
-    assertToolOk(result, `Operator ${name} failed.`);
-    const parsed = extractServerSnapshot(result, runtime.current.meta);
-    if (parsed) {
-      return rememberExtras(parsed);
-    }
-    return snapshotFromViewState(runtime.current, cachedExtras);
+    throw new Error("Invalid read_tower response: missing Tower snapshot.");
   };
 
   const queryRaw = async <T>(
@@ -376,18 +321,25 @@ export function createRuntimeTowerClient(
     createEmbeddedSessionHostBridge: (options) =>
       runtime.createEmbeddedSessionHostBridge(options),
     subscribe(listener) {
-      return runtime.subscribe((next) => {
+      let active = true;
+      let sequence = 0;
+      const unsubscribe = runtime.subscribe((next) => {
+        const request = ++sequence;
         listener(snapshotFromViewState(next, cachedExtras));
         if (next.meta.status === "open") {
           void queryTower()
             .then((fresh) => {
-              listener(fresh);
+              if (active && request === sequence) listener(fresh);
             })
-            .catch(() => {
-              // Ignore transient refresh failure; local view state is already shown.
+            .catch((error: unknown) => {
+              console.error("Tower snapshot refresh failed", error);
             });
         }
       });
+      return () => {
+        active = false;
+        unsubscribe();
+      };
     },
     refreshSnapshot: queryTower,
     async readLayerPreview(bundleCid) {
@@ -404,25 +356,19 @@ export function createRuntimeTowerClient(
       queryRaw<EmbedEventsResponse>("embed_events", { ...request }),
     embedDetach: (request) =>
       queryRaw<EmbedDetachResult>("embed_detach", { ...request }),
-    putDeliverable: (input) => applyOp("put_deliverable", input),
-    putBlueprint: (input) => applyOp("put_blueprint", input),
-    refreshDeliverables: (input) =>
-      applyOp("refresh_deliverables", input ?? {}),
-    confirmConsensus: (input) => applyOp("confirm_consensus", input),
-    updateBlueprint: (input) => applyOp("update_blueprint", input),
-    addFeedback: (input) => applyOp("add_feedback", input),
-    resolveFeedback: (input) => applyOp("resolve_feedback", input),
     setFocus: async (input) => {
       cachedExtras = { ...cachedExtras, focus: input.focus };
       await queryRaw("set_focus", input);
     },
     publishFocusContext(snapshot, focus) {
-      void runtime.scheduleModelContext(
-        buildFocusModelContext(snapshot, focus),
-        { debounceMs: 120 },
-      );
+      void runtime
+        .scheduleModelContext(buildFocusModelContext(snapshot, focus), {
+          debounceMs: 120,
+        })
+        .catch((error: unknown) => {
+          console.error("Tower focus context failed", error);
+        });
     },
-    save: () => runtime.save(),
     closeSession: async () => {
       await runtime.close();
     },

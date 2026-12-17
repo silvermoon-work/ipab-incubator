@@ -1,4 +1,4 @@
-import { runViewer } from "@ipab/open-sdk/viewer";
+import { runViewer } from "@ipab/viewer-sdk";
 import { umlViewer } from "./app.js";
 
 void runViewer({ viewer: umlViewer }).catch((error: unknown) => {

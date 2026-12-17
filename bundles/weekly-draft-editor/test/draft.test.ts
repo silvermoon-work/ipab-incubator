@@ -3,17 +3,17 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { encodeSchema } from "@ipab/bundle/data";
 import {
-  createOpenSession,
-  type OpenStorage,
-  type OpenTargetHostSaveResult,
-} from "@ipab/open-sdk/editor";
-import { createEditorMcpServer } from "@ipab/open-sdk/mcp-apps";
+  createViewerSession,
+  createViewerMcpServer,
+  type ViewerStorage,
+  type ViewerTargetHostSaveResult,
+} from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   DRAFT_VIEW_URI,
   applyDraftUpdate,
-  draftEditor,
+  draftViewer,
   readDraftOutputSchema,
   supportedTypes,
 } from "../src/app.js";
@@ -47,7 +47,7 @@ async function fixture(
     onSaveTarget?: (params: {
       cid: string;
       expectCid: string;
-    }) => Promise<OpenTargetHostSaveResult>;
+    }) => Promise<ViewerTargetHostSaveResult>;
   } = {},
 ) {
   const typeCid = (await encodeSchema(draftCodec.type)).cid.toString();
@@ -65,7 +65,7 @@ async function fixture(
   ]);
   let submitted: string | undefined;
   let currentRemoteCid = original;
-  const storage: OpenStorage = {
+  const storage: ViewerStorage = {
     open(cid) {
       const files = states.get(cid);
       if (!files) throw new Error("Missing snapshot");
@@ -140,8 +140,8 @@ async function fixture(
         }
       : {}),
   };
-  const session = await createOpenSession({
-    editor: draftEditor,
+  const session = await createViewerSession({
+    viewer: draftViewer,
     bundleCid: original,
     storage,
   });
@@ -160,7 +160,7 @@ async function fixture(
 describe("Weekly contribution draft", { tags: ["unit"] }, () => {
   it("reports unchanged save on unmodified draft, blocks incomplete handoff, and submits inputCid on close", async () => {
     const work = await fixture();
-    expect(await supportedTypes(draftEditor)).toHaveLength(1);
+    expect(await supportedTypes(draftViewer)).toHaveLength(1);
     expect(await work.session.save()).toMatchObject({
       status: "unchanged",
       bundleCid: work.original,
@@ -258,8 +258,8 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       new Uint8Array([17, 18]),
     );
 
-    const reopened = await createOpenSession({
-      editor: draftEditor,
+    const reopened = await createViewerSession({
+      viewer: draftViewer,
       storage: work.storage,
       bundleCid: snapshot.bundleCid,
     });
@@ -383,13 +383,13 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
     expect(html).not.toMatch(/https?:\/\/[^"\s]*\.js/i);
   });
 
-  it("uses rc.4 createEditorMcpServer for reading, editing, handoff, save, and close", async () => {
+  it("exposes read-only app queries and Agent-only edit, save, load_bundle and citations tools", async () => {
     const work = await fixture(filled);
     const html = await readFile(
       new URL("../index.html", import.meta.url),
       "utf8",
     );
-    const server = createEditorMcpServer(draftEditor, work.session, {
+    const server = createViewerMcpServer(draftViewer, work.session, {
       readAppAsset: (path) => {
         expect(path).toBe("resources/mcp/index.html");
         return Promise.resolve(new TextEncoder().encode(html));
@@ -409,9 +409,31 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
           "update_draft",
           "session_state",
           "save",
+          "load_bundle",
+          "set_citations",
           "close",
         ]),
       );
+      for (const name of [
+        "read_draft",
+        "validate_submission",
+        "prepare_contribution",
+      ]) {
+        expect(tools.find((tool) => tool.name === name)).toMatchObject({
+          annotations: { readOnlyHint: true },
+          _meta: { ui: { visibility: ["model", "app"] } },
+        });
+      }
+      for (const name of [
+        "update_draft",
+        "save",
+        "load_bundle",
+        "set_citations",
+      ]) {
+        expect(tools.find((tool) => tool.name === name)?._meta).toMatchObject({
+          ui: { visibility: ["model"] },
+        });
+      }
       const view = await client.readResource({ uri: DRAFT_VIEW_URI });
       expect(view.contents[0]!.mimeType).toBe("text/html;profile=mcp-app");
       expect(
@@ -421,14 +443,14 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         name: "update_draft",
         arguments: {
           expectedModelHash: hashDraft(filled),
-          draft: { ...filled, title: "Human edit" },
+          draft: { ...filled, title: "Agent edit" },
         },
       });
       const response = await client.callTool({
         name: "read_draft",
         arguments: {},
       });
-      expect(JSON.stringify(response)).toContain("Human edit");
+      expect(JSON.stringify(response)).toContain("Agent edit");
       expect(
         (
           await client.callTool({
@@ -445,9 +467,87 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         (await client.callTool({ name: "prepare_contribution", arguments: {} }))
           .isError,
       ).not.toBe(true);
+      const beforeCitations = work.session.state();
+      expect(
+        (
+          await client.callTool({
+            name: "set_citations",
+            arguments: {
+              citations: [
+                { locator: "draft.title" },
+                { locator: "draft.body.1" },
+              ],
+              panelOpen: true,
+              picking: true,
+              focus: 2,
+              scroll: false,
+            },
+          })
+        ).isError,
+      ).not.toBe(true);
+      expect(work.session.state()).toMatchObject({
+        model: beforeCitations.model,
+        meta: {
+          revision: beforeCitations.meta.revision,
+          dirty: true,
+          citations: {
+            seq: 1,
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+            scroll: false,
+            citations: [
+              { locator: "draft.title" },
+              { locator: "draft.body.1" },
+            ],
+          },
+        },
+      });
+      for (const force of [undefined, false]) {
+        expect(
+          (
+            await client.callTool({
+              name: "load_bundle",
+              arguments: {
+                bundleCid: work.original,
+                ...(force === undefined ? {} : { force }),
+              },
+            })
+          ).isError,
+        ).toBe(true);
+        expect(work.session.model.title).toBe("Agent edit");
+      }
       expect(
         (await client.callTool({ name: "save", arguments: {} })).isError,
       ).not.toBe(true);
+      const savedCid = work.session.confirmedCid;
+      await work.session.apply("update_draft", {
+        expectedModelHash: hashDraft(work.session.model),
+        draft: { ...filled, title: "Unsaved Agent edit" },
+      });
+      expect(
+        (
+          await client.callTool({
+            name: "load_bundle",
+            arguments: { bundleCid: work.original, force: true },
+          })
+        ).isError,
+      ).not.toBe(true);
+      expect(work.session.model).toEqual(filled);
+      expect(work.session.state().meta).toMatchObject({
+        dirty: false,
+        confirmedCid: work.original,
+        bundle: { cid: work.original },
+      });
+      expect(
+        (
+          await client.callTool({
+            name: "load_bundle",
+            arguments: { bundleCid: savedCid },
+          })
+        ).isError,
+      ).not.toBe(true);
+      expect(work.session.model.title).toBe("Agent edit");
       expect(
         (await client.callTool({ name: "close", arguments: {} })).isError,
       ).not.toBe(true);

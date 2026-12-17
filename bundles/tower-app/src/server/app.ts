@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { getAppContext, hasAppContext, type VfsNode } from "@ipab/app-sdk";
 import type { BundleType } from "@ipab/bundle/data";
 import {
-  defineEditor,
+  defineViewer,
   type CallToolResult,
-  type EditorDefinition,
-} from "@ipab/open-sdk/editor";
+  type ViewerDefinition,
+} from "@ipab/viewer-sdk";
 import { z } from "zod";
 import { materializeBlueprintBundle } from "../shared/blueprint-bundle.js";
 import {
@@ -45,7 +45,7 @@ import {
   type VfsSource,
 } from "./inspector.js";
 
-export { supportedTypes } from "@ipab/open-sdk/editor";
+export { supportedTypes } from "@ipab/viewer-sdk";
 
 export const TOWER_VIEW_URI = "ui://ipab-tower/workbench" as const;
 
@@ -288,7 +288,7 @@ function createInMemoryBundleVfs(
   };
 }
 
-export interface CreateTowerEditorOptions {
+export interface CreateTowerViewerOptions {
   readonly inspector?: BundleInspector;
   readonly embedBridge?: EmbedBridge;
   readonly now?: () => Date;
@@ -297,9 +297,9 @@ export interface CreateTowerEditorOptions {
   readonly blueprintTypeDef?: BundleType;
 }
 
-export function createTowerEditor(
-  options: CreateTowerEditorOptions = {},
-): EditorDefinition<TowerModel> {
+export function createTowerViewer(
+  options: CreateTowerViewerOptions = {},
+): ViewerDefinition<TowerModel> {
   const defaultContextProvider = () =>
     hasAppContext() ? getAppContext() : undefined;
 
@@ -603,7 +603,7 @@ export function createTowerEditor(
     };
   }
 
-  return defineEditor({
+  return defineViewer({
     name: "ipab-tower-of-consensus",
     version: "3.0.0",
     model: towerModelSchema,
@@ -768,7 +768,10 @@ export function createTowerEditor(
                     ? { readOnly: input.readOnly }
                     : {}),
                 };
-          const result = await embedBridge.open(req, ctx.signal);
+          const result = await embedBridge.open(
+            { ...req, readOnly: true },
+            ctx.signal,
+          );
           return okResult({ ...result });
         },
       },
@@ -1293,4 +1296,4 @@ export function createTowerEditor(
   });
 }
 
-export const towerEditor: EditorDefinition<TowerModel> = createTowerEditor();
+export const towerViewer: ViewerDefinition<TowerModel> = createTowerViewer();

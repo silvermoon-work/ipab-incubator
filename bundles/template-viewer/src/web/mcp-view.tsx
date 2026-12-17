@@ -1,12 +1,15 @@
-import { createElement, useEffect, useState } from "react";
+import { createElement, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
-  bootViewerView,
-  type BootViewerViewOptions,
+  bootViewer,
+  mountViewerSelection,
+  type BootViewerOptions,
   type McpAppHostContext,
   type ViewerViewMount,
-  type ViewerViewRuntime,
-} from "@ipab/open-sdk/viewer/view";
+  type ViewerRuntime,
+  type ViewerSelectionController,
+} from "@ipab/viewer-sdk/view";
 import {
   isTemplateBundleViewData,
   type TemplateBundleViewData,
@@ -36,10 +39,13 @@ function renderStartupError(container: HTMLElement, message: string): void {
 }
 
 export interface McpTemplateAppProps {
-  readonly runtime: ViewerViewRuntime<TemplateBundleViewData>;
+  readonly runtime: ViewerRuntime<TemplateBundleViewData>;
 }
 
 export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const selectionRef = useRef<ViewerSelectionController | null>(null);
+  const [meta, setMeta] = useState(runtime.current.meta);
   const [data, setData] = useState<TemplateBundleViewData | null>(() =>
     isTemplateBundleViewData(runtime.current.model)
       ? runtime.current.model
@@ -56,31 +62,69 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
 
   useEffect(() => {
     const unsubState = runtime.subscribe((next) => {
-      if (isTemplateBundleViewData(next.model)) {
-        setData(next.model);
-        setError("");
-      } else {
-        setError("Invalid template viewer payload.");
-      }
+      // Commit revealed citation targets before the selection subscriber focuses them.
+      flushSync(() => {
+        const directive = next.meta.citations;
+        setMeta({
+          ...next.meta,
+          ...(directive
+            ? {
+                citations: {
+                  ...directive,
+                  citations:
+                    directive.citations ??
+                    selectionRef.current?.getSnapshot().items ??
+                    [],
+                },
+              }
+            : {}),
+        });
+        if (isTemplateBundleViewData(next.model)) {
+          setData(next.model);
+          setError("");
+        } else {
+          setError("Invalid template viewer payload.");
+        }
+      });
     });
     const unsubHost = runtime.subscribeHostContext((context) => {
       setTheme((prev) => resolveTheme(context, prev));
     });
+    const selection = mountViewerSelection(runtime, {
+      strategy: { type: "dom", root: containerRef.current! },
+      zIndex: { overlay: 20, dock: 30 },
+    });
+    selectionRef.current = selection;
     return () => {
+      selection.dispose();
+      selectionRef.current = null;
       unsubState();
       unsubHost();
     };
   }, [runtime]);
 
   return (
-    <div className="mcp-template-shell" data-theme={theme}>
+    <div ref={containerRef} className="mcp-template-shell" data-theme={theme}>
+      <div
+        className="tv-session-status"
+        role="status"
+        aria-label="Session state"
+      >
+        Read-only · revision: {meta.revision} · dirty: {String(meta.dirty)} ·
+        confirmedCid: <code>{meta.confirmedCid}</code>
+      </div>
       {error && (
         <p className="tv-render-error" role="alert">
           {error}
         </p>
       )}
       {data
-        ? createElement(viewer, { data })
+        ? createElement(viewer, {
+            key: meta.bundle.cid,
+            data,
+            citations: meta.citations,
+            onDomChange: () => selectionRef.current?.syncDom(),
+          })
         : !error && (
             <p className="tv-empty" role="status">
               Loading template preview...
@@ -102,12 +146,12 @@ export const mountTemplateView: ViewerViewMount<
 };
 
 export interface MountMcpTemplateViewOptions {
-  readonly boot?: typeof bootViewerView;
-  readonly window?: BootViewerViewOptions<
+  readonly boot?: typeof bootViewer;
+  readonly window?: BootViewerOptions<
     TemplateBundleViewData,
     HTMLElement
   >["window"];
-  readonly document?: BootViewerViewOptions<
+  readonly document?: BootViewerOptions<
     TemplateBundleViewData,
     HTMLElement
   >["document"];
@@ -121,7 +165,7 @@ export async function mountMcpTemplateView(
   container: HTMLElement,
   options: MountMcpTemplateViewOptions = {},
 ): Promise<{ dispose(): void }> {
-  const boot = options.boot ?? bootViewerView;
+  const boot = options.boot ?? bootViewer;
   try {
     return await boot<TemplateBundleViewData, HTMLElement>({
       appInfo: { name: APP_NAME, version: APP_VERSION },

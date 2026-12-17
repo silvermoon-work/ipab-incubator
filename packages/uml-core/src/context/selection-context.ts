@@ -1,4 +1,4 @@
-import type { McpAppModelContextParams } from "@ipab/open-sdk/viewer/view";
+import type { McpAppModelContextParams } from "@ipab/viewer-sdk/view";
 import {
   formatTransitionLabel,
   type UmlDocument,

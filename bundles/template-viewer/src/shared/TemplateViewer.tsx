@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import type { ViewerCitationsDirective } from "@ipab/viewer-sdk/view";
 import { buildRenderCommand, type ShellKind } from "./cli-command.js";
 import { buildFileTree, type FileTreeNode } from "./file-tree.js";
 import {
@@ -57,7 +58,15 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
+export function TemplateViewer({
+  data,
+  citations,
+  onDomChange,
+}: {
+  data: TemplateBundleViewData;
+  citations?: ViewerCitationsDirective | null | undefined;
+  onDomChange?: (() => void) | undefined;
+}) {
   const paramNames = useMemo(
     () => orderedParameterNames(data.definition),
     [data.definition],
@@ -77,6 +86,55 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
   const [commandStatus, setCommandStatus] = useState<string>("");
   const [fileStatus, setFileStatus] = useState<string>("");
   const [exportStatus, setExportStatus] = useState<string>("");
+
+  useLayoutEffect(() => {
+    if (!citations) return;
+    const focused =
+      typeof citations.focus === "string"
+        ? citations.focus
+        : citations.citations?.find(
+            (item, index) => (item.ref ?? index + 1) === citations.focus,
+          )?.locator;
+    const locators = [
+      ...(citations.citations?.map((item) => item.locator) ?? []),
+      ...(focused ? [focused] : []),
+    ];
+    setCollapsedDirs((previous) => {
+      const next = new Set(previous);
+      for (const dir of previous) {
+        if (
+          locators.some((locator) =>
+            ["file:", "preview:", "source:", "directory:"].some((prefix) =>
+              locator.startsWith(`${prefix}${dir}/`),
+            ),
+          )
+        ) {
+          next.delete(dir);
+        }
+      }
+      return next.size === previous.size ? previous : next;
+    });
+    const preview = [focused, ...locators].find(
+      (locator) =>
+        locator?.startsWith("preview:") || locator?.startsWith("source:"),
+    );
+    if (preview) {
+      const path = preview.slice(preview.indexOf(":") + 1);
+      if (data.files.some((file) => file.outputPath === path)) {
+        setSelectedPath(path);
+        setViewMode("split");
+      }
+    } else if (focused?.startsWith("file:")) {
+      const path = focused.slice("file:".length);
+      if (data.files.some((file) => file.outputPath === path)) {
+        setSelectedPath(path);
+      }
+    }
+  }, [citations, data.files]);
+
+  useEffect(() => {
+    onDomChange?.();
+  });
 
   // Preserve user edits across folder-watch reloads while adopting added/removed parameters.
   useEffect(() => {
@@ -172,6 +230,10 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
               >
                 <button
                   type="button"
+                  data-ipab-target={`directory:${node.path}`}
+                  data-ipab-label={node.path}
+                  data-ipab-kind="directory"
+                  data-ipab-excerpt={`${node.path}/`}
                   className={`tv-dir-item${isCollapsed && node.hasError ? " has-error" : ""}`}
                   style={{ paddingLeft: `${8 + depth * 14}px` }}
                   aria-expanded={!isCollapsed}
@@ -208,6 +270,10 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
             >
               <button
                 type="button"
+                data-ipab-target={`file:${entry.file.outputPath}`}
+                data-ipab-label={entry.file.outputPath}
+                data-ipab-kind="file"
+                data-ipab-excerpt={entry.file.sourcePath}
                 className={`tv-file-item${isSelected ? " is-selected" : ""}${entry.error ? " has-error" : ""}`}
                 style={{ paddingLeft: `${22 + depth * 14}px` }}
                 title={entry.file.outputPath}
@@ -324,7 +390,14 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
     const fieldId = `param-${name}`;
 
     return (
-      <div className={`tv-field${error ? " tv-field-error" : ""}`} key={name}>
+      <div
+        className={`tv-field${error ? " tv-field-error" : ""}`}
+        key={name}
+        data-ipab-target={`parameter:${name}`}
+        data-ipab-label={name}
+        data-ipab-kind="parameter"
+        data-ipab-excerpt={`${parameter.type}: ${value}`}
+      >
         <div className="tv-field-head">
           <label className="tv-field-name" htmlFor={fieldId}>
             {name}
@@ -389,7 +462,13 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
 
   return (
     <div className="tv-shell">
-      <header className="tv-header">
+      <header
+        className="tv-header"
+        data-ipab-target="template:metadata"
+        data-ipab-label={data.title}
+        data-ipab-kind="metadata"
+        data-ipab-excerpt={`${data.title}\n${data.description}`}
+      >
         <div className="tv-header-main">
           <div className="tv-title-row">
             <h1 className="tv-title">{data.title}</h1>
@@ -546,7 +625,13 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                       <div className="tv-split-label">
                         Source ({selected.file.sourcePath})
                       </div>
-                      <pre className="tv-code">
+                      <pre
+                        className="tv-code"
+                        data-ipab-target={`source:${selected.file.outputPath}`}
+                        data-ipab-label={`Source: ${selected.file.outputPath}`}
+                        data-ipab-kind="code"
+                        data-ipab-excerpt={selected.file.content}
+                      >
                         <code>{selected.file.content}</code>
                       </pre>
                     </div>
@@ -559,14 +644,26 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                           {selected.error}
                         </div>
                       ) : (
-                        <pre className="tv-code">
+                        <pre
+                          className="tv-code"
+                          data-ipab-target={`preview:${selected.file.outputPath}`}
+                          data-ipab-label={`Preview: ${selected.file.outputPath}`}
+                          data-ipab-kind="code"
+                          data-ipab-excerpt={selected.renderedText ?? ""}
+                        >
                           <code>{selected.renderedText ?? ""}</code>
                         </pre>
                       )}
                     </div>
                   </div>
                 ) : selected.file.isLiquid && viewMode === "source" ? (
-                  <pre className="tv-code">
+                  <pre
+                    className="tv-code"
+                    data-ipab-target={`source:${selected.file.outputPath}`}
+                    data-ipab-label={`Source: ${selected.file.outputPath}`}
+                    data-ipab-kind="code"
+                    data-ipab-excerpt={selected.file.content}
+                  >
                     <code>{selected.file.content}</code>
                   </pre>
                 ) : selected.error ? (
@@ -574,7 +671,15 @@ export function TemplateViewer({ data }: { data: TemplateBundleViewData }) {
                     {selected.error}
                   </div>
                 ) : (
-                  <pre className="tv-code">
+                  <pre
+                    className="tv-code"
+                    data-ipab-target={`preview:${selected.file.outputPath}`}
+                    data-ipab-label={`Preview: ${selected.file.outputPath}`}
+                    data-ipab-kind="code"
+                    data-ipab-excerpt={
+                      selected.renderedText ?? selected.file.content
+                    }
+                  >
                     <code>
                       {selected.renderedText ?? selected.file.content}
                     </code>

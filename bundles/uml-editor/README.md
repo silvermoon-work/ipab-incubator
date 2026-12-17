@@ -1,6 +1,6 @@
 # IPAB UML Editor (`@ipab/uml-editor`)
 
-Full writable multi-diagram UML Studio Editor built on `@ipab/open-sdk/editor`
+Agent-editable multi-diagram UML Studio App Bundle built on `@ipab/viewer-sdk`
 and `@ipab/uml-core`, accompanied by a ready-to-publish Order Checkout sample
 content Bundle.
 
@@ -8,16 +8,19 @@ content Bundle.
 
 - **Zero-port `ipab.mcp` channel**: Runs inside the IPAB Daemon and serves an
   offline multi-file React + React Flow + ELK + SVG view from `resources/mcp/`.
-- **Serialized pure operators & explicit persistence**: Uses `defineEditor`,
-  `runEditor`, and `bootEditorView`. All write operators are pure transitions
-  serialized by `OpenSession`, with explicit `save` (`saved` / `unchanged` /
-  `conflict`), `close`, and `session_suspend`.
+- **Agent-only write boundary & read-only interactive View**: Uses
+  `defineViewer`, `runViewer`, and `bootViewer`. All write operators, `save`
+  (`saved` / `unchanged` / `conflict`), `load_bundle` (with `force?: boolean`),
+  and `set_citations` are registered as Agent-only (`visibility: ["model"]`).
+  The browser View renders a pure read-only UML Studio workspace with live
+  `revision` / `dirty` / `confirmedCid` status and bidirectional `[1]`/`[2]`
+  citation tagging.
 - **Exact Bundle Type**: Matches `schemas/uml-studio.json` (byte-identical to
   `packages/uml-core/schemas/uml-studio.json`), sharing the exact same Type CID
   as `@ipab/uml-viewer`.
 - **Interactive View**: `ui://ipab-uml/editor` (`resources/mcp/index.html`).
 
-## Registered Queries
+## Registered Queries (`visibility: ["model", "app"]`)
 
 - `get_document_summary` (bound to `ui://ipab-uml/editor`)
 - `get_backbone`
@@ -31,23 +34,30 @@ content Bundle.
   to an inline `image/png` snapshot with geometry metadata for visual
   inspection)
 
-## Registered Write Operators (Writable Sessions Only)
+## Built-in Viewer Tools
+
+- **Agent-only (`visibility: ["model"]`)**:
+  - `save` (writable sessions only): serializes the current model and preview
+    assets via `umlEditorCodec.save`, returning `saved` / `unchanged` /
+    `conflict`.
+  - `load_bundle`: live-syncs the open session to another Bundle CID in place
+    (supports `force?: boolean` to discard unsaved edits or a pending draft).
+  - `set_citations`: pushes bidirectional citation items, panel open/collapse,
+    picking mode, focus, and scroll directives to the open browser View without
+    bumping `revision` or `dirty`.
+- **App-only (`visibility: ["app"]`)**: `session_state`, `close`,
+  `session_suspend`.
+
+## Registered Write Operators (Agent-only, Writable Sessions Only)
 
 State layout edits rebase affected edge routes, including composite descendants
-and self-loops. Live dragging, persisted layout, SVG and PNG share the same
-State geometry and explicit node dimensions. Layout quality reports distinguish
-node spacing, label overlaps, edge/node intersections and label/edge
-intersections.
+and self-loops. Persisted layout, SVG and PNG share the same State geometry and
+explicit node dimensions. Layout quality reports distinguish node spacing, label
+overlaps, edge/node intersections and label/edge intersections.
 
-Closing a dirty editor through the UML toolbar requires an explicit choice: keep
-editing, save and close, or discard and close. A save conflict leaves the editor
-open. Host-initiated termination is outside this toolbar's control and must be
-diagnosed separately; it is not an implicit successful save.
-
-Snapshots contain `documentId`, `viewId` and a SHA-256 `modelDigest`.
-Authoritative host `sessionId`/`revision` are unavailable in the current rc.5
-Query context and are explicitly `null`; do not interpret the digest as a host
-revision or a PNG as a capture of the actual browser viewport.
+Snapshots contain `documentId`, `viewId` and a SHA-256 `modelDigest`. Do not
+interpret the digest as a host revision or a PNG as a capture of the actual
+browser viewport.
 
 - **Document & Backbone**: `update_document_meta`, `upsert_entity`,
   `delete_entity`, `upsert_event`, `delete_event`

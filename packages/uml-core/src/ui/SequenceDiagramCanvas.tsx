@@ -7,42 +7,25 @@ import {
 import { computeSequenceGeometry } from "../layout/sequence-geom.js";
 import type { SequenceView, UmlDocument } from "../schema.js";
 import { useUmlI18n } from "./i18n.js";
+import { ZoomInIcon, ZoomOutIcon } from "./icons.js";
 import {
-  ArrowDownIcon,
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  ArrowUpIcon,
-  PlusIcon,
-  ZoomInIcon,
-  ZoomOutIcon,
-} from "./icons.js";
+  citationAttributes,
+  elementLocator,
+  viewLocator,
+} from "./citations.js";
 
 export interface SequenceDiagramCanvasProps {
-  mode: "viewer" | "editor";
   document: UmlDocument;
   view: SequenceView;
   selection: UmlSelection | null;
   onSelect: (selection: UmlSelection | null) => void;
   onJumpCrossView: (link: CrossViewLink) => void;
-  onReorderParticipants?: (participantIds: string[]) => void;
-  onReorderMessages?: (messageIds: string[]) => void;
-  onAddMessage?: () => void;
 }
 
 export function SequenceDiagramCanvas(
   props: SequenceDiagramCanvasProps,
 ): ReactElement {
-  const {
-    mode,
-    document,
-    view,
-    selection,
-    onSelect,
-    onJumpCrossView,
-    onReorderParticipants,
-    onReorderMessages,
-    onAddMessage,
-  } = props;
+  const { document, view, selection, onSelect, onJumpCrossView } = props;
   const { t } = useUmlI18n();
 
   const [zoom, setZoom] = useState<number>(1);
@@ -50,32 +33,6 @@ export function SequenceDiagramCanvas(
     () => computeSequenceGeometry(document, view),
     [document, view],
   );
-
-  const orderedParticipantIds = geom.participants.map((p) => p.id);
-  const orderedMessageIds = geom.messages.map((m) => m.id);
-
-  const moveItem = (
-    list: readonly string[],
-    id: string,
-    delta: -1 | 1,
-  ): string[] | null => {
-    const idx = list.indexOf(id);
-    const target = idx + delta;
-    if (idx === -1 || target < 0 || target >= list.length) return null;
-    const copy = [...list];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(target, 0, item!);
-    return copy;
-  };
-
-  const selectedParticipantIdx =
-    selection?.elementKind === "participant"
-      ? orderedParticipantIds.indexOf(selection.elementId)
-      : -1;
-  const selectedMessageIdx =
-    selection?.elementKind === "message"
-      ? orderedMessageIds.indexOf(selection.elementId)
-      : -1;
 
   const triggerFirstCrossLink = (
     kind: "message" | "stateInvariant",
@@ -90,7 +47,7 @@ export function SequenceDiagramCanvas(
     <div
       className="uml-canvas-stage"
       data-canvas-kind="sequence"
-      data-mode={mode}
+      data-mode="viewer"
     >
       <div className="uml-canvas-subbar">
         <div className="uml-toolbar-group">
@@ -110,101 +67,6 @@ export function SequenceDiagramCanvas(
         </div>
 
         <div className="uml-seq-reorder-bar">
-          {mode === "editor" && onAddMessage && (
-            <button
-              type="button"
-              className="uml-btn uml-btn--sm"
-              title={t("seq.addMessageTitle")}
-              aria-label={t("seq.addMessageTitle")}
-              onClick={onAddMessage}
-            >
-              <PlusIcon size={14} />
-              <span>{t("seq.addMessage")}</span>
-            </button>
-          )}
-          {mode === "editor" &&
-            onReorderParticipants &&
-            selectedParticipantIdx !== -1 && (
-              <>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("seq.moveLeft")}
-                  title={t("seq.moveLeft")}
-                  disabled={selectedParticipantIdx === 0}
-                  onClick={() => {
-                    const next = moveItem(
-                      orderedParticipantIds,
-                      selection!.elementId,
-                      -1,
-                    );
-                    if (next) onReorderParticipants(next);
-                  }}
-                >
-                  <ArrowLeftIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("seq.moveRight")}
-                  title={t("seq.moveRight")}
-                  disabled={
-                    selectedParticipantIdx === orderedParticipantIds.length - 1
-                  }
-                  onClick={() => {
-                    const next = moveItem(
-                      orderedParticipantIds,
-                      selection!.elementId,
-                      1,
-                    );
-                    if (next) onReorderParticipants(next);
-                  }}
-                >
-                  <ArrowRightIcon size={14} />
-                </button>
-              </>
-            )}
-          {mode === "editor" &&
-            onReorderMessages &&
-            selectedMessageIdx !== -1 && (
-              <>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("seq.moveUp")}
-                  title={t("seq.moveUp")}
-                  disabled={selectedMessageIdx === 0}
-                  onClick={() => {
-                    const next = moveItem(
-                      orderedMessageIds,
-                      selection!.elementId,
-                      -1,
-                    );
-                    if (next) onReorderMessages(next);
-                  }}
-                >
-                  <ArrowUpIcon size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="uml-btn uml-btn--icon uml-btn--sm"
-                  aria-label={t("seq.moveDown")}
-                  title={t("seq.moveDown")}
-                  disabled={selectedMessageIdx === orderedMessageIds.length - 1}
-                  onClick={() => {
-                    const next = moveItem(
-                      orderedMessageIds,
-                      selection!.elementId,
-                      1,
-                    );
-                    if (next) onReorderMessages(next);
-                  }}
-                >
-                  <ArrowDownIcon size={14} />
-                </button>
-              </>
-            )}
-
           <button
             type="button"
             className="uml-btn uml-btn--icon uml-btn--sm"
@@ -250,6 +112,11 @@ export function SequenceDiagramCanvas(
           viewBox={`0 0 ${geom.width} ${geom.height}`}
           role="img"
           aria-label={t("seq.ariaLabel", { title: view.title })}
+          {...citationAttributes({
+            locator: viewLocator(view.id),
+            label: view.title,
+            kind: "sequence",
+          })}
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               onSelect(null);
@@ -333,6 +200,11 @@ export function SequenceDiagramCanvas(
                 className="uml-seq-clickable"
                 data-uml-id={frag.id}
                 data-uml-kind="fragment"
+                {...citationAttributes({
+                  locator: elementLocator(view.id, "fragment", frag.id),
+                  label: `${frag.kind}: ${frag.label}`,
+                  kind: "fragment",
+                })}
                 data-selected={selected ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -418,6 +290,11 @@ export function SequenceDiagramCanvas(
                 className="uml-seq-clickable"
                 data-uml-id={p.id}
                 data-uml-kind="participant"
+                {...citationAttributes({
+                  locator: elementLocator(view.id, "participant", p.id),
+                  label: p.label,
+                  kind: "participant",
+                })}
                 data-selected={selected ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -603,6 +480,11 @@ export function SequenceDiagramCanvas(
                 className="uml-seq-clickable"
                 data-uml-id={msg.id}
                 data-uml-kind="message"
+                {...citationAttributes({
+                  locator: elementLocator(view.id, "message", msg.id),
+                  label: msg.label,
+                  kind: "message",
+                })}
                 data-selected={selected ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -687,6 +569,11 @@ export function SequenceDiagramCanvas(
                 className="uml-seq-clickable"
                 data-uml-id={inv.id}
                 data-uml-kind="stateInvariant"
+                {...citationAttributes({
+                  locator: elementLocator(view.id, "stateInvariant", inv.id),
+                  label: inv.label,
+                  kind: "stateInvariant",
+                })}
                 data-selected={selected ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -737,6 +624,11 @@ export function SequenceDiagramCanvas(
                 className="uml-seq-clickable"
                 data-uml-id={note.id}
                 data-uml-kind="note"
+                {...citationAttributes({
+                  locator: elementLocator(view.id, "note", note.id),
+                  label: note.text,
+                  kind: "note",
+                })}
                 data-selected={selected ? "true" : "false"}
                 onClick={(e) => {
                   e.stopPropagation();

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import {
-  bootViewerView,
+  bootViewer,
   type McpAppHostContext,
-  type ViewerViewRuntime,
-  type ViewerViewState,
-} from "@ipab/open-sdk/viewer/view";
-import type * as OpenSdkViewerView from "@ipab/open-sdk/viewer/view";
+  type ViewerRuntime,
+  type ViewerSessionState,
+} from "@ipab/viewer-sdk/view";
+import type * as ViewerSdkView from "@ipab/viewer-sdk/view";
 import {
   createOrderCheckoutSampleDocument,
   type UmlDocument,
@@ -13,9 +13,9 @@ import {
 import { act } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-vi.mock("@ipab/open-sdk/viewer/view", async (original) => ({
-  ...(await original<typeof OpenSdkViewerView>()),
-  bootViewerView: vi.fn(),
+vi.mock("@ipab/viewer-sdk/view", async (original) => ({
+  ...(await original<typeof ViewerSdkView>()),
+  bootViewer: vi.fn(),
 }));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -53,6 +53,7 @@ beforeAll(() => {
     height: 640,
     toJSON: () => ({}),
   });
+  Element.prototype.scrollIntoView = () => {};
 });
 
 afterEach(() => {
@@ -61,41 +62,69 @@ afterEach(() => {
   vi.resetModules();
 });
 
-function createMockViewerRuntime(
-  doc: UmlDocument,
-): ViewerViewRuntime<UmlDocument> {
-  const state: ViewerViewState<UmlDocument> = {
+function createMockViewerRuntime(doc: UmlDocument) {
+  let state: ViewerSessionState<UmlDocument> = {
     model: doc,
     meta: {
+      revision: 0,
+      confirmedCid: "bafy-viewer-cid",
+      dirty: false,
+      readOnly: true,
       status: "open",
       bundle: {
         cid: "bafy-viewer-cid",
         typeCid: "bafy-uml-type",
         title: doc.title,
       },
+      target: null,
+      pendingDraft: null,
+      citations: null,
     },
   };
   const hostContext: McpAppHostContext = { theme: "light" };
-  return {
+  const listeners = new Set<(next: ViewerSessionState<UmlDocument>) => void>();
+  const scheduleModelContext = vi.fn(() => Promise.resolve());
+  const sendMessage = vi.fn(() => Promise.resolve());
+
+  const runtime: ViewerRuntime<UmlDocument> = {
     get current() {
       return state;
     },
     get hostContext() {
       return hostContext;
     },
-    subscribe: () => () => {},
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     subscribeHostContext: () => () => {},
-    scheduleModelContext: vi.fn(() => Promise.resolve()),
+    scheduleModelContext,
+    sendMessage,
     createEmbeddedSessionHostBridge: () => {
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
     query: vi.fn(() => Promise.resolve({ content: [] })),
     close: vi.fn(() => Promise.resolve()),
   };
+
+  return {
+    runtime,
+    scheduleModelContext,
+    sendMessage,
+    emit(next: ViewerSessionState<UmlDocument>) {
+      state = next;
+      for (const listener of listeners) {
+        listener(next);
+      }
+    },
+    listenerCount: () => listeners.size,
+  };
 }
 
 describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
-  it("mounts UmlStudioApp in strictly read-only viewer mode and unmounts cleanly", async () => {
+  it("mounts UmlStudioApp in read-only viewer mode, supports bidirectional citations, and unmounts cleanly", async () => {
     const { mountUmlViewer, startUmlViewer } =
       await import("../src/view/main.js");
 
@@ -103,17 +132,20 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     container.id = "app";
     document.body.append(container);
 
-    const runtime = createMockViewerRuntime(
-      createOrderCheckoutSampleDocument(),
-    );
+    const doc = createOrderCheckoutSampleDocument();
+    const mock = createMockViewerRuntime(doc);
     let unmount!: () => void;
     act(() => {
-      unmount = mountUmlViewer(container, runtime);
+      unmount = mountUmlViewer(container, mock.runtime);
     });
 
     expect(container.textContent).toContain("Order Checkout System");
     expect(container.textContent).toContain("View");
     expect(container.querySelector('[data-mode="viewer"]')).not.toBeNull();
+    expect(
+      container.querySelector("[data-session-status]")?.textContent,
+    ).toContain("revision: 0 · dirty: false · confirmedCid: bafy-viewer-cid");
+
     // No Save or Import Mermaid buttons in viewer mode
     const buttons = [...container.querySelectorAll("button")];
     expect(buttons.some((b) => b.textContent.includes("Save"))).toBe(false);
@@ -121,15 +153,53 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
       container.querySelector('button[aria-label="Import Mermaid"]'),
     ).toBeNull();
 
+    // Agent -> View: push a set_citations directive targeting a sequence message
+    const seqLocator =
+      "uml/view/view-checkout-seq/message/msg-authorize-payment";
+    act(() => {
+      mock.emit({
+        model: doc,
+        meta: {
+          ...mock.runtime.current.meta,
+          citations: {
+            seq: 1,
+            panelOpen: true,
+            focus: seqLocator,
+            citations: [
+              {
+                locator: seqLocator,
+                label: "authorizePayment(orderId, total)",
+                kind: "message",
+              },
+            ],
+          },
+        },
+      });
+    });
+
+    expect(
+      container
+        .querySelector('[data-mode="viewer"]')
+        ?.getAttribute("data-active-view"),
+    ).toBe("view-checkout-seq");
+    expect(
+      container
+        .querySelector(`[data-ipab-target="${seqLocator}"]`)
+        ?.getAttribute("data-cited"),
+    ).toBe("true");
+    // Outbound View -> Agent model context sync includes citations snapshot
+    expect(mock.scheduleModelContext).toHaveBeenCalled();
+
     act(() => {
       unmount();
     });
     expect(container.innerHTML).toBe("");
+    expect(mock.listenerCount()).toBe(0);
 
-    // Verify startUmlViewer wires bootViewerView
-    vi.mocked(bootViewerView).mockResolvedValue({ dispose: vi.fn() });
+    // Verify startUmlViewer wires bootViewer
+    vi.mocked(bootViewer).mockResolvedValue({ dispose: vi.fn() });
     await startUmlViewer(document);
-    expect(bootViewerView).toHaveBeenCalledWith({
+    expect(bootViewer).toHaveBeenCalledWith({
       appInfo: { name: "ipab-uml-viewer", version: "1.0.0" },
       container,
       mount: mountUmlViewer,
@@ -149,7 +219,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
       const container = document.createElement("div");
       container.id = "app";
       document.body.append(container);
-      vi.mocked(bootViewerView).mockRejectedValue(failure);
+      vi.mocked(bootViewer).mockRejectedValue(failure);
 
       await import("../src/view/main.js");
       await vi.waitFor(() => {
