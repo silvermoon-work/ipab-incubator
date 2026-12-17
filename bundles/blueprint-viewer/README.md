@@ -22,7 +22,7 @@ embedded App binaries:
 
 - **Standalone**: Open directly with
   `ipab open <blueprintCid> [--app <viewerAppCid>]`.
-- **Embedded**: Hosted inside `@ipab/tower-app` without declaring
+- **Embedded**: Hosted inside `@ipab/tower-viewer` without declaring
   `session.embed` itself. The browser remains read-only in every host/session
   mode. There are no editing forms, manual canvas mutations or Save buttons.
 - **Agent tools**: `read_blueprint` is a read-only query visible to model and

@@ -1,0 +1,14 @@
+entry: app.cjs
+resources:
+  - mcp
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.json
+      entry: src/main.ts
+app:
+  name: Bug Viewer
+  description:
+    Portable Bug Bundle Viewer with local image and video evidence and
+    Agent-only editing operators.

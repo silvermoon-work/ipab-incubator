@@ -5,16 +5,15 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 
 ## Incubating Bundles
 
-- [Bug Desk](bundles/bug-app/README.md) (`@ipab/bug-app`)
+- [Bug Viewer](bundles/bug-viewer/README.md) (`@ipab/bug-viewer`)
 - [Craft App](bundles/craft-app/README.md) (`@ipab/craft-app`)
-- [Tower of Consensus Workbench](bundles/tower-app/README.md)
-  (`@ipab/tower-app`,
-  [Deployment & Acceptance Guide](bundles/tower-app/DEPLOYMENT.md))
+- [Tower Viewer](bundles/tower-viewer/README.md) (`@ipab/tower-viewer`,
+  [Deployment & Acceptance Guide](bundles/tower-viewer/DEPLOYMENT.md))
 - [Blueprint Viewer](bundles/blueprint-viewer/README.md)
   (`@ipab/blueprint-viewer`)
 - [Weekly Draft Viewer](bundles/weekly-draft-viewer/README.md)
   (`@ipab/weekly-draft-viewer`)
-- [Markdown Reader](bundles/markdown-reader/README.md) (`@ipab/markdown-reader`)
+- [Markdown Viewer](bundles/markdown-viewer/README.md) (`@ipab/markdown-viewer`)
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)
@@ -41,8 +40,8 @@ published `rc` channel for the remaining core packages: CLI (including Daemon)
 `0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK `0.1.0-rc.3`, and MCP Apps SDK
 `0.1.0-rc.6`.
 
-All Viewer SDK bundles (`bug-app`, `weekly-draft-viewer`, `template-viewer`,
-`wiki-viewer`, `blueprint-viewer`, `tower-app`, `uml-viewer`) and
+All Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`, `template-viewer`,
+`wiki-viewer`, `blueprint-viewer`, `tower-viewer`, `uml-viewer`) and
 `@ipab/uml-core` use `@ipab/viewer-sdk` over the zero-port `ipab.mcp` channel.
 Browser views are strictly read-only (`bootViewer` + `mountViewerSelection`),
 displaying session status (`revision`, `dirty`, `confirmedCid`) and

@@ -130,7 +130,7 @@ export async function buildApp() {
 
     const blueprintSchema = readJson(join(root, "schemas", "blueprint.json"));
     const markdownSchema = readJson(
-      join(bundlesDir, "markdown-reader", "schemas", "markdown.json"),
+      join(bundlesDir, "markdown-viewer", "schemas", "markdown.json"),
     );
     const umlSchema = readJson(
       join(bundlesDir, "uml-viewer", "schemas", "uml-studio.json"),
