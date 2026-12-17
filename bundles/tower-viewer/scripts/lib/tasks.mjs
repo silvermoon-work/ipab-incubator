@@ -117,8 +117,8 @@ export async function buildApp() {
     );
     const suite = await buildHeteroSampleSuite({
       towerSchema: readJson(join(root, "schemas", "tower-project.json")),
-      markdownSchema: readJson(
-        join(bundlesDir, "markdown-viewer", "schemas", "markdown.json"),
+      wikiSchema: readJson(
+        join(bundlesDir, "wiki-viewer", "schemas", "wiki.json"),
       ),
       umlSchema: readJson(
         join(bundlesDir, "uml-viewer", "schemas", "uml-studio.json"),
@@ -129,8 +129,8 @@ export async function buildApp() {
       umlSampleCarBytes: readFileSync(
         join(bundlesDir, "uml-viewer", "dist", "samples", "order-checkout.car"),
       ),
-      markdownViewerAppCarBytes: readFileSync(
-        join(bundlesDir, "markdown-viewer", "dist", "app.car"),
+      wikiViewerAppCarBytes: readFileSync(
+        join(bundlesDir, "wiki-viewer", "dist", "app.car"),
       ),
       umlViewerAppCarBytes: readFileSync(
         join(bundlesDir, "uml-viewer", "dist", "app.car"),

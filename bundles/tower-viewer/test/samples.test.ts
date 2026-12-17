@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openBundle } from "@ipab/bundle";
 import { encodeSchema, type BundleType } from "@ipab/bundle/data";
+import { CID } from "multiformats/cid";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_BLUEPRINT_BUNDLE_TYPE,
@@ -17,7 +19,7 @@ import {
   SLOT_V1,
   SLOT_V2,
 } from "../src/shared/samples.js";
-import { stringifyYaml } from "../src/shared/yaml.js";
+import { parseYaml, stringifyYaml } from "../src/shared/yaml.js";
 
 const BUNDLE_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const BUNDLES_DIR = resolve(BUNDLE_ROOT, "..");
@@ -45,8 +47,8 @@ describe(
       const towerSchema = readJson<BundleType>(
         resolve(BUNDLE_ROOT, "schemas", "tower-project.json"),
       );
-      const markdownSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "markdown-viewer", "schemas", "markdown.json"),
+      const wikiSchema = readJson<BundleType>(
+        resolve(BUNDLES_DIR, "wiki-viewer", "schemas", "wiki.json"),
       );
       const umlSchema = readJson<BundleType>(
         resolve(BUNDLES_DIR, "uml-viewer", "schemas", "uml-studio.json"),
@@ -61,68 +63,67 @@ describe(
       );
 
       // Build lightweight valid CARs for external dependencies
-      const [umlSample, markdownViewerApp, umlApp, weeklyApp] =
-        await Promise.all([
-          buildCarBundle({
-            ".bundle.yaml": stringifyYaml({
-              title: "Mock UML Sample",
-              description: "UML Architecture",
-              entry: "uml.json",
-              type: ".bundle-type.yaml",
-            }),
-            ".bundle-type.yaml": `${JSON.stringify(umlSchema, null, 2)}\n`,
-            "uml.json": `${JSON.stringify({
-              schemaVersion: "1.0",
-              id: "arch-demo",
-              title: "Architecture Demo",
-              backbone: {
-                entities: [],
-                events: [],
-                stateMachines: [],
-                interactions: [],
-              },
-              views: [],
-            })}\n`,
+      const [umlSample, wikiViewerApp, umlApp, weeklyApp] = await Promise.all([
+        buildCarBundle({
+          ".bundle.yaml": stringifyYaml({
+            title: "Mock UML Sample",
+            description: "UML Architecture",
+            entry: "uml.json",
+            type: ".bundle-type.yaml",
           }),
-          buildCarBundle({
-            ".bundle.yaml": stringifyYaml({
-              title: "Mock Markdown Viewer App",
-              description: "App",
-              entry: "app.cjs",
-              type: ".bundle-type.yaml",
-            }),
-            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-            "app.cjs": "module.exports = {};\n",
+          ".bundle-type.yaml": `${JSON.stringify(umlSchema, null, 2)}\n`,
+          "uml.json": `${JSON.stringify({
+            schemaVersion: "1.0",
+            id: "arch-demo",
+            title: "Architecture Demo",
+            backbone: {
+              entities: [],
+              events: [],
+              stateMachines: [],
+              interactions: [],
+            },
+            views: [],
+          })}\n`,
+        }),
+        buildCarBundle({
+          ".bundle.yaml": stringifyYaml({
+            title: "Mock Wiki Viewer App",
+            description: "App",
+            entry: "app.cjs",
+            type: ".bundle-type.yaml",
           }),
-          buildCarBundle({
-            ".bundle.yaml": stringifyYaml({
-              title: "Mock UML App",
-              description: "App",
-              entry: "app.cjs",
-              type: ".bundle-type.yaml",
-            }),
-            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-            "app.cjs": "module.exports = { app: 'uml' };\n",
+          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+          "app.cjs": "module.exports = {};\n",
+        }),
+        buildCarBundle({
+          ".bundle.yaml": stringifyYaml({
+            title: "Mock UML App",
+            description: "App",
+            entry: "app.cjs",
+            type: ".bundle-type.yaml",
           }),
-          buildCarBundle({
-            ".bundle.yaml": stringifyYaml({
-              title: "Mock Weekly App",
-              description: "App",
-              entry: "app.cjs",
-              type: ".bundle-type.yaml",
-            }),
-            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-            "app.cjs": "module.exports = { app: 'weekly' };\n",
+          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+          "app.cjs": "module.exports = { app: 'uml' };\n",
+        }),
+        buildCarBundle({
+          ".bundle.yaml": stringifyYaml({
+            title: "Mock Weekly App",
+            description: "App",
+            entry: "app.cjs",
+            type: ".bundle-type.yaml",
           }),
-        ]);
+          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+          "app.cjs": "module.exports = { app: 'weekly' };\n",
+        }),
+      ]);
 
       const suite = await buildHeteroSampleSuite({
         towerSchema,
-        markdownSchema,
+        wikiSchema,
         umlSchema,
         weeklySchema,
         umlSampleCarBytes: umlSample.carBytes,
-        markdownViewerAppCarBytes: markdownViewerApp.carBytes,
+        wikiViewerAppCarBytes: wikiViewerApp.carBytes,
         umlViewerAppCarBytes: umlApp.carBytes,
         weeklyDraftViewerAppCarBytes: weeklyApp.carBytes,
       });
@@ -133,10 +134,52 @@ describe(
       expect(suite.schemas.blueprintSchemaCid).toBe(
         expectedBlueprintSchema.cid.toV1().toString(),
       );
+      const expectedWikiSchema = await encodeSchema(wikiSchema);
+      expect(suite.schemas.wikiSchemaCid).toBe(
+        expectedWikiSchema.cid.toV1().toString(),
+      );
+      for (const sample of [suite.l1BriefNote, suite.l1BriefNoteV2]) {
+        const bundle = await openBundle(CID.parse(sample.cid), {
+          resolveCid(cid) {
+            const block = sample.blocks.get(cid.toV1().toString());
+            if (!block)
+              throw new Error(`Missing sample block: ${cid.toString()}`);
+            return Promise.resolve(block);
+          },
+        });
+        expect(bundle.validation.status).toBe("validated");
+        expect(bundle.schema.cid.toV1().toString()).toBe(
+          suite.schemas.wikiSchemaCid,
+        );
+        expect(bundle.manifest.entry).toBe("wiki.yaml");
+        expect(bundle.files).toContain("brief.md");
+        const manifest = parseYaml(
+          new Uint8Array(
+            await new Response(
+              await bundle.readFile(bundle.manifest.entry),
+            ).arrayBuffer(),
+          ),
+        ) as Record<string, unknown>;
+        expect(manifest).toMatchObject({
+          home: "brief.md",
+          nav: [
+            {
+              title: "L1 简报",
+              items: [{ title: manifest["title"], path: "brief.md" }],
+            },
+          ],
+        });
+        const brief = await new Response(
+          await bundle.readFile("brief.md"),
+        ).text();
+        expect(brief).toContain(`# ${String(manifest["title"])}\n`);
+        expect(brief).toContain("核心目标");
+      }
+      expect(suite.l1BriefNoteV2.cid).not.toBe(suite.l1BriefNote.cid);
 
       // Verify independent Blueprint CAR matches materializeBlueprintBundle
       const demoBp = createHeteroDemoBlueprint({
-        markdownSchemaCid: suite.schemas.markdownSchemaCid,
+        wikiSchemaCid: suite.schemas.wikiSchemaCid,
         umlSchemaCid: suite.schemas.umlSchemaCid,
         weeklySchemaCid: suite.schemas.weeklySchemaCid,
       });
@@ -150,7 +193,7 @@ describe(
         suite.l1BriefNote.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        markdownViewerApp.cid,
+        wikiViewerApp.cid,
         umlApp.cid,
         weeklyApp.cid,
       ]) {
@@ -165,7 +208,7 @@ describe(
         suite.l1BriefNoteV2.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        markdownViewerApp.cid,
+        wikiViewerApp.cid,
         umlApp.cid,
         weeklyApp.cid,
       ]) {
@@ -175,7 +218,7 @@ describe(
       expect(SLOT_V2.localeCompare(SLOT_V1)).toBeGreaterThan(0);
 
       const demoModel = createHeteroTowerDemoModel({
-        markdownSchemaCid: suite.schemas.markdownSchemaCid,
+        wikiSchemaCid: suite.schemas.wikiSchemaCid,
         umlSchemaCid: suite.schemas.umlSchemaCid,
         weeklySchemaCid: suite.schemas.weeklySchemaCid,
         blueprintBundleCid: suite.blueprintDemo.cid,
@@ -187,9 +230,9 @@ describe(
         "l1-brief": {
           bundleCid: suite.l1BriefNote.cid,
           reachable: true,
-          actualSchemaCid: suite.schemas.markdownSchemaCid,
+          actualSchemaCid: suite.schemas.wikiSchemaCid,
           files: [],
-          resolvedAppCid: markdownViewerApp.cid,
+          resolvedAppCid: wikiViewerApp.cid,
           appSource: "inline",
         },
         "l2-architecture": {

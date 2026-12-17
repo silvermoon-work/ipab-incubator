@@ -4,7 +4,7 @@
     "build": {
       "dependsOn": [
         "^build",
-        "@ipab/markdown-viewer#build",
+        "@ipab/wiki-viewer#build",
         "@ipab/uml-viewer#build",
         "@ipab/weekly-draft-viewer#build"
       ]

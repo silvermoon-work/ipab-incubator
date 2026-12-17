@@ -34,7 +34,7 @@ import {
 import { reduceTowerState } from "../src/shared/reducer.js";
 import {
   buildCarBundle,
-  buildMarkdownContentCar,
+  buildWikiContentCar,
   SLOT_V1,
 } from "../src/shared/samples.js";
 import { encodeYaml, parseYaml, stringifyYaml } from "../src/shared/yaml.js";
@@ -831,8 +831,8 @@ describe(
   { tags: ["unit"] },
   () => {
     it("scans apps/blueprint and apps/layers/<layerId>, resolves 3-tier priority cleanly, and ignores legacy blueprint/apps/", async () => {
-      const appNote = await buildMarkdownContentCar({
-        schema: { contentType: "text/markdown" },
+      const appNote = await buildWikiContentCar({
+        schema: { contentType: "application/yaml" },
         bundleTitle: "Mock App Bundle",
         bundleDescription: "Shared App Bundle for CAS dedup",
         documentTitle: "App",

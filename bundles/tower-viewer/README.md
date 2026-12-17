@@ -77,18 +77,21 @@ Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用�
 ## 构建与验证
 
 工作区依赖由主控统一安装。样例 CAR 构建依赖已经构建好的
-`markdown-viewer`、`uml-viewer`、`weekly-draft-viewer` 的 App CAR，
+`wiki-viewer`、`uml-viewer`、`weekly-draft-viewer` 的 App CAR，
 以及 UML 的 `dist/samples/order-checkout.car`。完整工作区构建会按依赖顺序生成。
 
 ```sh
 pnpm --filter @ipab/tower-viewer build
 pnpm --filter @ipab/tower-viewer typecheck
 pnpm --filter @ipab/tower-viewer test
+pnpm --filter @ipab/tower-viewer test-coverage
 npx eslint bundles/tower-viewer --max-warnings=0
 npx prettier --check bundles/tower-viewer
 ```
 
-产物为 `dist/app.car` 和 `dist/samples/` 中的 Blueprint、Markdown、UML、Weekly
-与常规/重估示范塔 CAR。测试覆盖 codec 无损保存/重开、Agent operators、
+产物为 `dist/app.car` 和 `dist/samples/` 中的 Blueprint、Wiki、UML、Weekly
+与常规/重估示范塔 CAR。L1 简报采用 Wiki Schema，入口 `wiki.yaml` 通过
+`home` 和 `nav` 指向 `brief.md`，并内联 `@ipab/wiki-viewer` App。
+测试覆盖 codec 无损保存/重开、Agent operators、
 MCP visibility、save/load_bundle/force/set_citations、只读 UI、嵌入桥接与
 Citation DOM/编号同步、反向展开聚焦及卸载清理。

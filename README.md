@@ -11,7 +11,6 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
   [Deployment & Acceptance Guide](bundles/tower-viewer/DEPLOYMENT.md))
 - [Weekly Draft Viewer](bundles/weekly-draft-viewer/README.md)
   (`@ipab/weekly-draft-viewer`)
-- [Markdown Viewer](bundles/markdown-viewer/README.md) (`@ipab/markdown-viewer`)
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)

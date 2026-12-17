@@ -481,7 +481,7 @@ describe(
       ).map((b) => b.cid.toV1().toString()) as [string, string, string];
 
       const initialBp = createHeteroDemoBlueprint({
-        markdownSchemaCid: noteSchemaCid,
+        wikiSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
       });
@@ -672,7 +672,7 @@ describe(
       };
 
       const baseModel = createHeteroTowerDemoModel({
-        markdownSchemaCid: noteSchemaCid,
+        wikiSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
         blueprintBundleCid: matInitBp.cid,
@@ -703,7 +703,7 @@ describe(
         ["apps/blueprint/.bundle.yaml", encodeYaml({ title: "bp-viewer" })],
         [
           "apps/layers/l1-brief/.bundle.yaml",
-          encodeYaml({ title: "markdown-viewer" }),
+          encodeYaml({ title: "wiki-viewer" }),
         ],
       ]);
 
@@ -2263,7 +2263,7 @@ describe(
       });
 
       const baseBp = createHeteroDemoBlueprint({
-        markdownSchemaCid: noteSchemaCid,
+        wikiSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
       });
@@ -2272,7 +2272,7 @@ describe(
         DEFAULT_BLUEPRINT_BUNDLE_TYPE,
       );
       const demoModel = createHeteroTowerDemoModel({
-        markdownSchemaCid: noteSchemaCid,
+        wikiSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
         blueprintBundleCid: matBp.cid,

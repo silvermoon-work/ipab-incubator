@@ -54,7 +54,7 @@ import type {
 function makeRuntime() {
   let state: ViewerSessionState<TowerModel> = {
     model: createHeteroTowerDemoModel({
-      markdownSchemaCid: "schema-markdown",
+      wikiSchemaCid: "schema-wiki",
       umlSchemaCid: "schema-uml",
       weeklySchemaCid: "schema-weekly",
       blueprintBundleCid: "blueprint-v1",
@@ -1317,7 +1317,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
   it("renders Agent-edited rule diffs, feedback, evaluations and archived deliverables with stable citations", async () => {
     const mock = makeRuntime();
     const model = createHeteroTowerReevalModel({
-      markdownSchemaCid: "schema-markdown",
+      wikiSchemaCid: "schema-wiki",
       umlSchemaCid: "schema-uml",
       weeklySchemaCid: "schema-weekly",
       blueprintBundleCid: "blueprint-v1",
@@ -1416,7 +1416,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
       buildFocusModelContext(snapshot, { target: "layer", layerId: "l1-brief" })
         .structuredContent,
     ).toMatchObject({
-      actualSchemaCid: "schema-markdown",
+      actualSchemaCid: "schema-wiki",
       bundleCid: "deliverable-v2",
     });
   });

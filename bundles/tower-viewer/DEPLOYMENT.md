@@ -3,7 +3,7 @@
 > 本文保留为 v2 历史部署记录，不再作为当前版本的操作指引。
 > 当前 Viewer SDK 工作台为只读视图，写入、确认共识和保存均通过 Agent；
 > 不再提供文中旧版前端编辑与保存入口，且文中提及的旧包名已统一迁移/移除（当前对应
-> `@ipab/markdown-viewer`、`@ipab/uml-viewer`、
+> `@ipab/wiki-viewer`、`@ipab/uml-viewer`、
 > `@ipab/weekly-draft-viewer`）。当前构建、工具和 Citation 验收说明见
 > [README](./README.md)。
 
