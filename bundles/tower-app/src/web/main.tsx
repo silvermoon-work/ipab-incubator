@@ -29,7 +29,7 @@ export async function startTowerWorkbench(
     throw new Error("Missing #tower-root mount point.");
   }
   return bootEditorView<TowerModel, HTMLElement>({
-    appInfo: { name: "ipab-tower-of-consensus", version: "2.0.0" },
+    appInfo: { name: "ipab-tower-of-consensus", version: "3.0.0" },
     container,
     mount: mountTowerWorkbench,
   });

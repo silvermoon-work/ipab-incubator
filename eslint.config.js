@@ -41,6 +41,7 @@ export default tseslint.config(
     files: [
       "packages/*/src/ui/**/*.{ts,tsx}",
       "bundles/*/src/view/**/*.{ts,tsx}",
+      "bundles/*/src/web/**/*.{ts,tsx}",
       "packages/*/test/**/*.tsx",
       "bundles/*/test/**/*.tsx",
     ],

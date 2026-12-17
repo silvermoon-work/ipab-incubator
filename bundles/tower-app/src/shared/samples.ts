@@ -1,10 +1,13 @@
 import { encodeSchema, type BundleType } from "@ipab/bundle/data";
 import { encodeBundleCar, memoryTree } from "@ipab/bundle-builder";
 import { CID } from "multiformats/cid";
+import { materializeBlueprintBundle } from "./blueprint-bundle.js";
 import {
   hashLayerPrompt,
+  towerBlueprintSchema,
   type BlueprintLayer,
   type LayerDeliverableMeta,
+  type TowerBlueprint,
   type TowerModel,
 } from "./model.js";
 import { encodeYaml, stringifyYaml } from "./yaml.js";
@@ -264,10 +267,74 @@ export async function buildWeeklyDraftContentCar(options: {
   });
 }
 
-export interface HeteroDemoModelParams {
+export interface HeteroBlueprintParams {
   readonly noteSchemaCid: string;
   readonly umlSchemaCid: string;
   readonly weeklySchemaCid: string;
+}
+
+export function createHeteroDemoBlueprint(
+  params: HeteroBlueprintParams,
+): TowerBlueprint {
+  return towerBlueprintSchema.parse({
+    kind: "tower-blueprint",
+    version: 1,
+    title: "三层异构数字制品交付蓝图",
+    description:
+      "需求定位（Open Note）→ 架构交互（UML Studio）→ 发布周报（Weekly Draft）",
+    layers: [
+      {
+        id: "l1-brief",
+        name: "需求与构思定位",
+        expectedSchemaCid: params.noteSchemaCid,
+        typeLabel: "Open Note v1",
+        prompt: L1_BRIEF_PROMPT,
+        consensusLevel: "director",
+      },
+      {
+        id: "l2-architecture",
+        name: "系统架构与交互设计",
+        expectedSchemaCid: params.umlSchemaCid,
+        typeLabel: "UML Studio",
+        prompt: L2_ARCH_PROMPT,
+        consensusLevel: "director",
+      },
+      {
+        id: "l3-delivery",
+        name: "发布周报与交付说明",
+        expectedSchemaCid: params.weeklySchemaCid,
+        typeLabel: "Weekly Draft",
+        prompt: L3_DRAFT_PROMPT,
+        consensusLevel: "director",
+      },
+    ],
+  });
+}
+
+export function createHeteroReevalBlueprint(
+  params: HeteroBlueprintParams,
+): TowerBlueprint {
+  const base = createHeteroDemoBlueprint(params);
+  const [l1, l2, l3] = base.layers as [
+    BlueprintLayer,
+    BlueprintLayer,
+    BlueprintLayer,
+  ];
+  return towerBlueprintSchema.parse({
+    ...base,
+    layers: [
+      l1,
+      l2,
+      {
+        ...l3,
+        prompt: L3_DRAFT_PROMPT_REEVAL,
+      },
+    ],
+  });
+}
+
+export interface HeteroDemoModelParams extends HeteroBlueprintParams {
+  readonly blueprintBundleCid: string;
   readonly l1BundleCid: string;
   readonly l2BundleCid: string;
   readonly l3BundleCid: string;
@@ -276,33 +343,8 @@ export interface HeteroDemoModelParams {
 export function createHeteroTowerDemoModel(
   params: HeteroDemoModelParams,
 ): TowerModel {
-  const layers: BlueprintLayer[] = [
-    {
-      id: "l1-brief",
-      name: "需求与构思定位",
-      expectedSchemaCid: params.noteSchemaCid,
-      typeLabel: "Open Note v1",
-      prompt: L1_BRIEF_PROMPT,
-      consensusLevel: "director",
-    },
-    {
-      id: "l2-architecture",
-      name: "系统架构与交互设计",
-      expectedSchemaCid: params.umlSchemaCid,
-      typeLabel: "UML Studio",
-      prompt: L2_ARCH_PROMPT,
-      consensusLevel: "director",
-    },
-    {
-      id: "l3-delivery",
-      name: "发布周报与交付说明",
-      expectedSchemaCid: params.weeklySchemaCid,
-      typeLabel: "Weekly Draft",
-      prompt: L3_DRAFT_PROMPT,
-      consensusLevel: "director",
-    },
-  ];
-  const [l1, l2, l3] = layers as [
+  const blueprint = createHeteroDemoBlueprint(params);
+  const [l1, l2, l3] = blueprint.layers as [
     BlueprintLayer,
     BlueprintLayer,
     BlueprintLayer,
@@ -310,7 +352,7 @@ export function createHeteroTowerDemoModel(
 
   const d1Meta: LayerDeliverableMeta = {
     kind: "tower-layer-meta",
-    version: 2,
+    version: 3,
     layerId: l1.id,
     activeBundlePath: `deliverables/${l1.id}/bundles/${SLOT_V1}`,
     bundleCid: params.l1BundleCid,
@@ -338,7 +380,7 @@ export function createHeteroTowerDemoModel(
 
   const d2Meta: LayerDeliverableMeta = {
     kind: "tower-layer-meta",
-    version: 2,
+    version: 3,
     layerId: l2.id,
     activeBundlePath: `deliverables/${l2.id}/bundles/${SLOT_V1}`,
     bundleCid: params.l2BundleCid,
@@ -378,12 +420,12 @@ export function createHeteroTowerDemoModel(
 
   const d3Meta: LayerDeliverableMeta = {
     kind: "tower-layer-meta",
-    version: 2,
+    version: 3,
     layerId: l3.id,
     activeBundlePath: `deliverables/${l3.id}/bundles/${SLOT_V1}`,
     bundleCid: params.l3BundleCid,
     inlined: true,
-    title: "Tower v2 嵌入式应用改造发布周报",
+    title: "Tower v3 嵌入式应用改造发布周报",
     baseRefs: {
       [l1.id]: params.l1BundleCid,
       [l2.id]: params.l2BundleCid,
@@ -413,25 +455,21 @@ export function createHeteroTowerDemoModel(
   return {
     project: {
       kind: "tower-project",
-      version: 2,
+      version: 3,
       title: "跨类型异构共识之塔示范（Note → UML → Weekly）",
       description:
-        "3 层异构 IPAB Content Bundle 单根自闭环示范塔：L1 Open Note、L2 UML Studio（含真实 Card Preview 缩略图）、L3 Weekly Draft，各层内联对应零端口 MCP App。",
-      blueprintPath: "blueprint/blueprint.yaml",
-      focus: {
-        layerId: l2.id,
-        pane: "deliverable",
-        focusMode: false,
-      },
+        "3 层异构 IPAB Content Bundle 单根自闭环示范塔：独立 Blueprint Bundle + L1 Open Note、L2 UML Studio（含真实 Card Preview 缩略图）、L3 Weekly Draft，统一内联对应零端口 MCP App 于顶层 apps/。",
     },
-    blueprint: {
-      kind: "tower-blueprint",
-      version: 2,
-      title: "三层异构数字制品交付蓝图",
-      description:
-        "需求定位（Open Note）→ 架构交互（UML Studio）→ 发布周报（Weekly Draft）",
-      layers,
+    blueprintMeta: {
+      kind: "tower-blueprint-meta",
+      version: 3,
+      activeBundlePath: `blueprint/bundles/${SLOT_V1}`,
+      bundleCid: params.blueprintBundleCid,
+      inlined: true,
+      updatedAt: SAMPLE_TIME_V1,
+      updatedBy: "director",
     },
+    blueprint,
     deliverables: {
       [l1.id]: d1Meta,
       [l2.id]: d2Meta,
@@ -441,18 +479,18 @@ export function createHeteroTowerDemoModel(
 }
 
 export function createHeteroTowerReevalModel(
-  params: HeteroDemoModelParams & { readonly l1V2BundleCid: string },
+  params: HeteroDemoModelParams & {
+    readonly blueprintV2BundleCid: string;
+    readonly l1V2BundleCid: string;
+  },
 ): TowerModel {
   const base = createHeteroTowerDemoModel(params);
-  const [l1, l2, l3] = base.blueprint.layers as [
+  const reevalBlueprint = createHeteroReevalBlueprint(params);
+  const [l1, l2, updatedL3] = reevalBlueprint.layers as [
     BlueprintLayer,
     BlueprintLayer,
     BlueprintLayer,
   ];
-  const updatedL3: BlueprintLayer = {
-    ...l3,
-    prompt: L3_DRAFT_PROMPT_REEVAL,
-  };
 
   const l1Meta = base.deliverables[l1.id]!;
   const updatedL1Meta: LayerDeliverableMeta = {
@@ -492,7 +530,7 @@ export function createHeteroTowerReevalModel(
     },
   };
 
-  const l3Meta = base.deliverables[l3.id]!;
+  const l3Meta = base.deliverables[updatedL3.id]!;
   const updatedL3Meta: LayerDeliverableMeta = {
     ...l3Meta,
     evaluation: {
@@ -510,12 +548,7 @@ export function createHeteroTowerReevalModel(
       ...base.project,
       title: "跨类型异构共识之塔（跨层重估演练）",
       description:
-        "模拟 L1 Open Note 演进至 v0002 且 L3 Weekly Prompt 经授权调整后的跨层重估状态，完整保留 L1 v0001/v0002 历史槽位与 Supervisor 重估建议。",
-      focus: {
-        layerId: l2.id,
-        pane: "deliverable",
-        focusMode: false,
-      },
+        "模拟 L1 Open Note 演进至 v0002 且独立 Blueprint Bundle 升级至 v0002（L3 Prompt 经授权调整）后的跨层重估状态，完整保留 Blueprint 与 L1 双版本历史槽位与 Supervisor 重估建议。",
       lastBlueprintChange: {
         actor: "supervisor_authorized",
         summary:
@@ -523,14 +556,20 @@ export function createHeteroTowerReevalModel(
         at: "2026-12-15T06:31:00.000Z",
       },
     },
-    blueprint: {
-      ...base.blueprint,
-      layers: [l1, l2, updatedL3],
+    blueprintMeta: {
+      kind: "tower-blueprint-meta",
+      version: 3,
+      activeBundlePath: `blueprint/bundles/${SLOT_V2}`,
+      bundleCid: params.blueprintV2BundleCid,
+      inlined: true,
+      updatedAt: SAMPLE_TIME_V2,
+      updatedBy: "supervisor",
     },
+    blueprint: reevalBlueprint,
     deliverables: {
       [l1.id]: updatedL1Meta,
       [l2.id]: updatedL2Meta,
-      [l3.id]: updatedL3Meta,
+      [updatedL3.id]: updatedL3Meta,
     },
   };
 }
@@ -557,7 +596,7 @@ export async function buildTowerCarFromModel(options: {
       layout: "compact",
     }),
     "tower.yaml": encodeYaml(options.model.project),
-    [options.model.project.blueprintPath]: encodeYaml(options.model.blueprint),
+    "blueprint/meta.yaml": encodeYaml(options.model.blueprintMeta),
   };
 
   for (const [layerId, meta] of Object.entries(options.model.deliverables)) {
@@ -569,10 +608,12 @@ export async function buildTowerCarFromModel(options: {
 
 export interface HeteroSampleSuiteInput {
   readonly towerSchema: BundleType;
+  readonly blueprintSchema: BundleType;
   readonly noteSchema: BundleType;
   readonly umlSchema: BundleType;
   readonly weeklySchema: BundleType;
   readonly umlSampleCarBytes: Uint8Array;
+  readonly blueprintEditorAppCarBytes: Uint8Array;
   readonly openNoteAppCarBytes: Uint8Array;
   readonly umlEditorAppCarBytes: Uint8Array;
   readonly weeklyDraftAppCarBytes: Uint8Array;
@@ -581,10 +622,13 @@ export interface HeteroSampleSuiteInput {
 export interface HeteroSampleSuiteOutput {
   readonly schemas: {
     readonly towerSchemaCid: string;
+    readonly blueprintSchemaCid: string;
     readonly noteSchemaCid: string;
     readonly umlSchemaCid: string;
     readonly weeklySchemaCid: string;
   };
+  readonly blueprintDemo: BuiltCarBundle;
+  readonly blueprintReeval: BuiltCarBundle;
   readonly l1BriefNote: BuiltCarBundle;
   readonly l1BriefNoteV2: BuiltCarBundle;
   readonly l2ArchitectureUml: BuiltCarBundle;
@@ -596,29 +640,63 @@ export interface HeteroSampleSuiteOutput {
 export async function buildHeteroSampleSuite(
   input: HeteroSampleSuiteInput,
 ): Promise<HeteroSampleSuiteOutput> {
-  const [towerSchemaBlock, noteSchemaBlock, umlSchemaBlock, weeklySchemaBlock] =
-    await Promise.all([
-      encodeSchema(input.towerSchema),
-      encodeSchema(input.noteSchema),
-      encodeSchema(input.umlSchema),
-      encodeSchema(input.weeklySchema),
-    ]);
+  const [
+    towerSchemaBlock,
+    blueprintSchemaBlock,
+    noteSchemaBlock,
+    umlSchemaBlock,
+    weeklySchemaBlock,
+  ] = await Promise.all([
+    encodeSchema(input.towerSchema),
+    encodeSchema(input.blueprintSchema),
+    encodeSchema(input.noteSchema),
+    encodeSchema(input.umlSchema),
+    encodeSchema(input.weeklySchema),
+  ]);
 
   const towerSchemaCid = towerSchemaBlock.cid.toV1().toString();
+  const blueprintSchemaCid = blueprintSchemaBlock.cid.toV1().toString();
   const noteSchemaCid = noteSchemaBlock.cid.toV1().toString();
   const umlSchemaCid = umlSchemaBlock.cid.toV1().toString();
   const weeklySchemaCid = weeklySchemaBlock.cid.toV1().toString();
+
+  const demoBlueprintObj = createHeteroDemoBlueprint({
+    noteSchemaCid,
+    umlSchemaCid,
+    weeklySchemaCid,
+  });
+  const reevalBlueprintObj = createHeteroReevalBlueprint({
+    noteSchemaCid,
+    umlSchemaCid,
+    weeklySchemaCid,
+  });
+
+  const [materializedDemoBp, materializedReevalBp] = await Promise.all([
+    materializeBlueprintBundle(demoBlueprintObj, input.blueprintSchema),
+    materializeBlueprintBundle(reevalBlueprintObj, input.blueprintSchema),
+  ]);
+
+  const blueprintDemo: BuiltCarBundle = {
+    cid: materializedDemoBp.cid,
+    carBytes: materializedDemoBp.carBytes,
+    blocks: extractCarV1(materializedDemoBp.carBytes).blocks,
+  };
+  const blueprintReeval: BuiltCarBundle = {
+    cid: materializedReevalBp.cid,
+    carBytes: materializedReevalBp.carBytes,
+    blocks: extractCarV1(materializedReevalBp.carBytes).blocks,
+  };
 
   const l1BriefNote = await buildNoteContentCar({
     schema: input.noteSchema,
     bundleTitle: "L1 需求与构思定位（Open Note v1）",
     bundleDescription: "开放式共识之塔改造成型定位与核心目标",
-    noteTitle: "共识之塔 v2：基于 Embedded App Session 的开放式宿主",
+    noteTitle: "共识之塔 v3：全屏悬浮极简工作台与独立 Blueprint Bundle",
     noteText: [
       "核心目标：",
-      "1. 移除 Tower App 内部硬编码的领域渲染器，回归纯粹控塔与 State Reducing 宿主；",
-      "2. 蓝图各层按精确 Schema CID 声明契约，零改代码嵌入任意 IPAB Open App；",
-      "3. 单根 CAR 同时内联交付物 Bundle 与查验 App Bundle，实现离线自闭环。",
+      "1. 移除 Tower App 内部硬编码领域渲染器与静态外壳，提供 100% 全屏嵌入式画布；",
+      "2. Blueprint 独立为标准 IPAB Content Bundle（v1），由 @ipab/blueprint-editor 双用编辑；",
+      "3. 单根 CAR 对称内联 Blueprint 槽位、交付物槽位与顶层 apps/，实现离线自闭环。",
     ].join("\n"),
   });
 
@@ -626,12 +704,12 @@ export async function buildHeteroSampleSuite(
     schema: input.noteSchema,
     bundleTitle: "L1 需求与构思定位 v2（增补自闭环与降级约束）",
     bundleDescription: "补充单根自闭环 CAR 与未授权白名单优雅降级要求",
-    noteTitle: "共识之塔 v2（修订版）：自闭环内联 + 安全降级",
+    noteTitle: "共识之塔 v3（修订版）：对称槽位自闭环 + 安全降级",
     noteText: [
       "核心目标（v2 修订）：",
-      "1. 移除 Tower App 内部硬编码渲染器，基于 ipab.embed/v1 嵌入异构 Open App；",
-      "2. 单根 CAR 内联交付物槽位（vNNNN-YYYYMMDD-HHMMSSz）与按层 App（blueprint/apps/<layerId>）；",
-      "3. 当 Daemon 尚未配置 IPAB_SESSION_EMBED_ALLOWLIST 时，展示 Card Preview 富降级卡片而不阻塞巡塔。",
+      "1. 移除 Tower App 内部硬编码渲染器，基于 ipab.embed/v1 嵌入异构 Open App 与 Blueprint Editor；",
+      "2. 单根 CAR 对称内联 blueprint/bundles 与 deliverables/<layerId>/bundles 槽位，统一内联 App 于顶层 apps/；",
+      "3. 当 Daemon 尚未配置 IPAB_SESSION_EMBED_ALLOWLIST 时，展示 Card Preview 与结构化 Blueprint 富降级卡片而不阻塞巡塔。",
     ].join("\n"),
   });
 
@@ -645,36 +723,42 @@ export async function buildHeteroSampleSuite(
   const l3DeliveryDraft = await buildWeeklyDraftContentCar({
     schema: input.weeklySchema,
     bundleTitle: "L3 发布周报与交付说明（Weekly Draft）",
-    bundleDescription: "面向团队的 Tower v2 开放式层渲染发布周报草稿",
-    title: "Tower of Consensus v2：开放式嵌入式 App 工作台正式交付",
+    bundleDescription: "面向团队的 Tower v3 开放式层渲染发布周报草稿",
+    title: "Tower of Consensus v3：全屏悬浮极简工作台与独立 Blueprint 正式交付",
     body: [
-      "本周完成了 @ipab/tower-app v2 改造，使共识之塔工作台彻底摆脱内置领域渲染器限制。",
+      "本周完成了 @ipab/tower-app v3 与 @ipab/blueprint-editor 改造，使共识之塔彻底实现全屏画布与 Blueprint 独立化。",
       "",
       "主要进展：",
-      "- 全 YAML 统一数据结构与单层档案袋（deliverables/<layerId>/meta.yaml），只追加共识事件历史；",
-      "- 接入 ipab.embed/v1 与 createEmbeddedSessionHostBridge，支持 Open Note / UML Studio / Weekly Draft 零改代码内嵌；",
-      "- 支持裸 CID 子 Editor 保存双路径回流，自动落盘顺序+UTC 时间戳版本槽位并触发跨层重估。",
+      "- tower-project v3 对称 CAS 槽位结构（blueprint/bundles 与 deliverables/<layerId>/bundles）与顶层 apps/ 内联；",
+      "- 新建独立 Open App @ipab/blueprint-editor，支持独立打开与 Tower 内嵌双用编辑；",
+      "- 支持交付物与 Blueprint 子 Editor 保存双路径回流，串行自动联动保存并触发跨层 State Reducing。",
     ].join("\n"),
     authors: ["Tower Core Team"],
   });
 
+  const blueprintEditorApp = extractCarV1(input.blueprintEditorAppCarBytes);
   const openNoteApp = extractCarV1(input.openNoteAppCarBytes);
   const umlEditorApp = extractCarV1(input.umlEditorAppCarBytes);
   const weeklyDraftApp = extractCarV1(input.weeklyDraftAppCarBytes);
 
   const appImports: CarImportEntry[] = [
     {
-      path: "blueprint/apps/l1-brief",
+      path: "apps/blueprint",
+      cid: blueprintEditorApp.cid,
+      blocks: blueprintEditorApp.blocks,
+    },
+    {
+      path: "apps/layers/l1-brief",
       cid: openNoteApp.cid,
       blocks: openNoteApp.blocks,
     },
     {
-      path: "blueprint/apps/l2-architecture",
+      path: "apps/layers/l2-architecture",
       cid: umlEditorApp.cid,
       blocks: umlEditorApp.blocks,
     },
     {
-      path: "blueprint/apps/l3-delivery",
+      path: "apps/layers/l3-delivery",
       cid: weeklyDraftApp.cid,
       blocks: weeklyDraftApp.blocks,
     },
@@ -684,6 +768,7 @@ export async function buildHeteroSampleSuite(
     noteSchemaCid,
     umlSchemaCid,
     weeklySchemaCid,
+    blueprintBundleCid: blueprintDemo.cid,
     l1BundleCid: l1BriefNote.cid,
     l2BundleCid: l2ArchitectureUml.cid,
     l3BundleCid: l3DeliveryDraft.cid,
@@ -696,6 +781,11 @@ export async function buildHeteroSampleSuite(
       "2/3 层已共识 · L3 发布周报与交付说明：待 Director 确认",
     imports: [
       ...appImports,
+      {
+        path: `blueprint/bundles/${SLOT_V1}`,
+        cid: blueprintDemo.cid,
+        blocks: blueprintDemo.blocks,
+      },
       {
         path: `deliverables/l1-brief/bundles/${SLOT_V1}`,
         cid: l1BriefNote.cid,
@@ -718,6 +808,8 @@ export async function buildHeteroSampleSuite(
     noteSchemaCid,
     umlSchemaCid,
     weeklySchemaCid,
+    blueprintBundleCid: blueprintDemo.cid,
+    blueprintV2BundleCid: blueprintReeval.cid,
     l1BundleCid: l1BriefNote.cid,
     l1V2BundleCid: l1BriefNoteV2.cid,
     l2BundleCid: l2ArchitectureUml.cid,
@@ -731,6 +823,16 @@ export async function buildHeteroSampleSuite(
       "1/3 层已共识 · 2 层待重估 · L2 系统架构与交互设计：下层已更新",
     imports: [
       ...appImports,
+      {
+        path: `blueprint/bundles/${SLOT_V1}`,
+        cid: blueprintDemo.cid,
+        blocks: blueprintDemo.blocks,
+      },
+      {
+        path: `blueprint/bundles/${SLOT_V2}`,
+        cid: blueprintReeval.cid,
+        blocks: blueprintReeval.blocks,
+      },
       {
         path: `deliverables/l1-brief/bundles/${SLOT_V1}`,
         cid: l1BriefNote.cid,
@@ -757,10 +859,13 @@ export async function buildHeteroSampleSuite(
   return {
     schemas: {
       towerSchemaCid,
+      blueprintSchemaCid,
       noteSchemaCid,
       umlSchemaCid,
       weeklySchemaCid,
     },
+    blueprintDemo,
+    blueprintReeval,
     l1BriefNote,
     l1BriefNoteV2,
     l2ArchitectureUml,

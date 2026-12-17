@@ -3,29 +3,20 @@
   "schema": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["kind", "version", "title", "blueprintPath"],
+    "required": ["kind", "version", "title"],
     "properties": {
       "kind": { "const": "tower-project" },
-      "version": { "const": 2 },
+      "version": { "const": 3 },
       "title": { "type": "string", "minLength": 1, "maxLength": 200 },
       "description": { "type": "string", "maxLength": 2000 },
-      "blueprintPath": { "const": "blueprint/blueprint.yaml" },
-      "focus": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["pane", "focusMode"],
-        "properties": {
-          "layerId": { "type": "string", "minLength": 1, "maxLength": 64 },
-          "pane": { "enum": ["deliverable", "rule"] },
-          "focusMode": { "type": "boolean" }
-        }
-      },
       "lastBlueprintChange": {
         "type": "object",
         "additionalProperties": false,
         "required": ["actor", "summary", "at"],
         "properties": {
-          "actor": { "enum": ["director", "supervisor_authorized"] },
+          "actor": {
+            "enum": ["director", "supervisor_authorized", "embedded_app"]
+          },
           "summary": {
             "type": "string",
             "minLength": 1,

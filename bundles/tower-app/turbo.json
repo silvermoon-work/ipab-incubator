@@ -4,6 +4,7 @@
     "build": {
       "dependsOn": [
         "^build",
+        "@ipab/blueprint-editor#build",
         "@ipab/open-note#build",
         "@ipab/uml-editor#build",
         "@ipab/weekly-draft-editor#build"

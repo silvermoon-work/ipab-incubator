@@ -11,15 +11,22 @@ import {
   type BundleManifest,
 } from "@ipab/bundle/data";
 import {
+  resolveBlueprintAppCid,
   resolveLayerAppCid,
+  towerBlueprintSchema,
+  type BlueprintInspection,
   type BlueprintLayer,
+  type BlueprintSlotMeta,
   type DeliverableInspection,
   type DeliverablePreviewCard,
   type LayerDeliverableMeta,
+  type TowerBlueprint,
 } from "../shared/model.js";
+import { parseYaml } from "../shared/yaml.js";
 
 export const MAX_BUNDLE_MANIFEST_BYTES = 64 * 1024;
 export const MAX_BUNDLE_TYPE_BYTES = 256 * 1024;
+export const MAX_BLUEPRINT_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_PREVIEW_MANIFEST_BYTES = 16 * 1024;
 export const MAX_PREVIEW_THUMBNAIL_BYTES = PREVIEW_THUMBNAIL_DEFAULT_BYTES; // 512 KiB
 export const DEFAULT_INLINE_MAX_FILES = 2048;
@@ -31,6 +38,11 @@ export interface VfsSource {
     path?: string,
     options?: { readonly signal?: AbortSignal },
   ): Promise<VfsNode>;
+}
+
+export interface TowerInlineApps {
+  readonly blueprintAppCid?: string;
+  readonly layerAppCids: Readonly<Record<string, string>>;
 }
 
 export interface BundleCollectResultOk {
@@ -60,15 +72,42 @@ export interface BundleInspector {
     relativePath?: string,
     signal?: AbortSignal,
   ): Promise<readonly DirEntry[]>;
-  resolveInlineAppCids(
+  resolveInlineApps(
     towerCid: string,
     signal?: AbortSignal,
-  ): Promise<Record<string, string>>;
+  ): Promise<TowerInlineApps>;
   resolveActiveDeliverableCid(
     towerCid: string | undefined,
     meta: LayerDeliverableMeta,
     signal?: AbortSignal,
   ): Promise<string | undefined>;
+  resolveActiveBlueprintCid(
+    towerCid: string | undefined,
+    meta: BlueprintSlotMeta,
+    signal?: AbortSignal,
+  ): Promise<string>;
+  loadBlueprintFromBundle(
+    bundleCid: string,
+    signal?: AbortSignal,
+  ): Promise<TowerBlueprint>;
+  inspectBlueprintBundle(
+    bundleCid: string,
+    options?: {
+      readonly blueprintMeta?: Pick<BlueprintSlotMeta, "editorAppCid">;
+      readonly inlineBlueprintAppCid?: string;
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<BlueprintInspection>;
+  inspectBlueprint(
+    blueprintMeta: BlueprintSlotMeta,
+    options?: {
+      readonly towerCid?: string;
+      readonly inlineBlueprintAppCid?: string;
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<BlueprintInspection>;
   inspectBundle(
     bundleCid: string,
     options?: { readonly force?: boolean; readonly signal?: AbortSignal },
@@ -98,9 +137,9 @@ export interface BundleInspector {
   clearCache(bundleCid?: string): void;
 }
 
-export function stripThumbnailDataUrl(
-  inspection: DeliverableInspection,
-): DeliverableInspection {
+export function stripThumbnailDataUrl<
+  T extends { readonly preview?: DeliverablePreviewCard | undefined },
+>(inspection: T): T {
   if (!inspection.preview?.thumbnail?.dataUrl) {
     return inspection;
   }
@@ -354,6 +393,7 @@ export function createBundleInspector(
     typeof sourceProvider === "function" ? sourceProvider() : sourceProvider;
 
   const cache = new Map<string, DeliverableInspection>();
+  const blueprintCache = new Map<string, TowerBlueprint>();
 
   const listDirEntries = async (
     rootCid: string,
@@ -389,18 +429,27 @@ export function createBundleInspector(
     return match?.cid;
   };
 
-  const resolveInlineAppCids = async (
+  const resolveInlineApps = async (
     towerCid: string,
     signal?: AbortSignal,
-  ): Promise<Record<string, string>> => {
-    const entries = await listDirEntries(towerCid, "blueprint/apps", signal);
-    const result: Record<string, string> = {};
-    for (const entry of entries) {
+  ): Promise<TowerInlineApps> => {
+    const [topEntries, layerEntries] = await Promise.all([
+      listDirEntries(towerCid, "apps", signal),
+      listDirEntries(towerCid, "apps/layers", signal),
+    ]);
+    const blueprintEntry = topEntries.find(
+      (entry) => entry.name === "blueprint" && entry.type === "directory",
+    );
+    const layerAppCids: Record<string, string> = {};
+    for (const entry of layerEntries) {
       if (entry.type === "directory") {
-        result[entry.name] = entry.cid;
+        layerAppCids[entry.name] = entry.cid;
       }
     }
-    return result;
+    return {
+      ...(blueprintEntry ? { blueprintAppCid: blueprintEntry.cid } : {}),
+      layerAppCids,
+    };
   };
 
   const resolveActiveDeliverableCid = async (
@@ -419,6 +468,42 @@ export function createBundleInspector(
     return meta.bundleCid;
   };
 
+  const resolveActiveBlueprintCid = async (
+    towerCid: string | undefined,
+    meta: BlueprintSlotMeta,
+    signal?: AbortSignal,
+  ): Promise<string> => {
+    if (towerCid && meta.activeBundlePath) {
+      const dirCid = await resolveDirEntryCid(
+        towerCid,
+        meta.activeBundlePath,
+        signal,
+      );
+      if (dirCid) return dirCid;
+    }
+    return meta.bundleCid;
+  };
+
+  const loadBlueprintFromBundle = async (
+    bundleCid: string,
+    signal?: AbortSignal,
+  ): Promise<TowerBlueprint> => {
+    const source = getSource();
+    if (!source) {
+      throw new Error("Bundle inspector has no VFS source available.");
+    }
+    const bytes = await readVfsFile(
+      source,
+      bundleCid,
+      "blueprint.yaml",
+      MAX_BLUEPRINT_FILE_BYTES,
+      signal,
+    );
+    const parsed = towerBlueprintSchema.parse(parseYaml(bytes));
+    blueprintCache.set(bundleCid, parsed);
+    return parsed;
+  };
+
   const inspectBundle = async (
     bundleCid: string,
     options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
@@ -434,6 +519,7 @@ export function createBundleInspector(
         bundleCid,
         reachable: false,
         files: [],
+        resolvedAppCid: null,
         appSource: "swarm_default",
         error: "Bundle inspector has no VFS source available.",
       };
@@ -451,6 +537,7 @@ export function createBundleInspector(
         bundleCid,
         reachable: false,
         files: [],
+        resolvedAppCid: null,
         appSource: "swarm_default",
         error: errorMessage(error),
       };
@@ -461,6 +548,7 @@ export function createBundleInspector(
         bundleCid,
         reachable: false,
         files: [],
+        resolvedAppCid: null,
         appSource: "swarm_default",
         error: "Target CID is not a directory Bundle.",
       };
@@ -487,6 +575,7 @@ export function createBundleInspector(
         bundleCid,
         reachable: false,
         files,
+        resolvedAppCid: null,
         appSource: "swarm_default",
         error: `Invalid or missing .bundle.yaml: ${errorMessage(error)}`,
       };
@@ -513,6 +602,7 @@ export function createBundleInspector(
         title: manifest.title,
         description: manifest.description,
         files,
+        resolvedAppCid: null,
         appSource: "swarm_default",
         error: `Invalid or missing bundle type (${manifest.type}): ${errorMessage(error)}`,
       };
@@ -536,11 +626,110 @@ export function createBundleInspector(
       description: preview.description || manifest.description,
       preview,
       files,
+      resolvedAppCid: null,
       appSource: "swarm_default",
     };
 
     cache.set(bundleCid, inspection);
     return inspection;
+  };
+
+  const inspectBlueprintBundle = async (
+    bundleCid: string,
+    options: {
+      readonly blueprintMeta?: Pick<BlueprintSlotMeta, "editorAppCid">;
+      readonly inlineBlueprintAppCid?: string;
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<BlueprintInspection> => {
+    const resolvedApp = resolveBlueprintAppCid(
+      options.blueprintMeta ?? {},
+      options.inlineBlueprintAppCid,
+    );
+    const base = await inspectBundle(bundleCid, {
+      ...(options.force !== undefined ? { force: options.force } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+
+    const appFields = {
+      ...(options.inlineBlueprintAppCid
+        ? { inlinedAppCid: options.inlineBlueprintAppCid }
+        : {}),
+      resolvedAppCid: resolvedApp.appCid,
+      appSource: resolvedApp.source,
+    };
+
+    if (!base.reachable) {
+      return {
+        bundleCid: base.bundleCid,
+        reachable: false,
+        ...(base.title ? { title: base.title } : {}),
+        ...(base.description ? { description: base.description } : {}),
+        files: base.files,
+        ...appFields,
+        ...(base.error ? { error: base.error } : {}),
+      };
+    }
+
+    if (options.force || !blueprintCache.has(bundleCid)) {
+      try {
+        await loadBlueprintFromBundle(bundleCid, options.signal);
+      } catch (error) {
+        return {
+          bundleCid: base.bundleCid,
+          reachable: false,
+          ...(base.actualSchemaCid
+            ? { actualSchemaCid: base.actualSchemaCid }
+            : {}),
+          ...(base.contentType ? { contentType: base.contentType } : {}),
+          ...(base.title ? { title: base.title } : {}),
+          ...(base.description ? { description: base.description } : {}),
+          ...(base.preview ? { preview: base.preview } : {}),
+          files: base.files,
+          ...appFields,
+          error: `Invalid or missing blueprint.yaml: ${errorMessage(error)}`,
+        };
+      }
+    }
+
+    return {
+      bundleCid: base.bundleCid,
+      reachable: true,
+      ...(base.actualSchemaCid
+        ? { actualSchemaCid: base.actualSchemaCid }
+        : {}),
+      ...(base.contentType ? { contentType: base.contentType } : {}),
+      ...(base.title ? { title: base.title } : {}),
+      ...(base.description ? { description: base.description } : {}),
+      ...(base.preview ? { preview: base.preview } : {}),
+      files: base.files,
+      ...appFields,
+    };
+  };
+
+  const inspectBlueprint = async (
+    blueprintMeta: BlueprintSlotMeta,
+    options: {
+      readonly towerCid?: string;
+      readonly inlineBlueprintAppCid?: string;
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<BlueprintInspection> => {
+    const bundleCid = await resolveActiveBlueprintCid(
+      options.towerCid,
+      blueprintMeta,
+      options.signal,
+    );
+    return inspectBlueprintBundle(bundleCid, {
+      blueprintMeta,
+      ...(options.inlineBlueprintAppCid
+        ? { inlineBlueprintAppCid: options.inlineBlueprintAppCid }
+        : {}),
+      ...(options.force !== undefined ? { force: options.force } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
   };
 
   const inspectLayer = async (
@@ -570,12 +759,12 @@ export function createBundleInspector(
       ? resolveLayerAppCid(layer, options.inlineAppCid)
       : options.inlineAppCid
         ? { appCid: options.inlineAppCid, source: "inline" as const }
-        : { source: "swarm_default" as const };
+        : { appCid: null, source: "swarm_default" as const };
 
     return {
       ...base,
       ...(options.inlineAppCid ? { inlinedAppCid: options.inlineAppCid } : {}),
-      ...(resolvedApp.appCid ? { resolvedAppCid: resolvedApp.appCid } : {}),
+      resolvedAppCid: resolvedApp.appCid,
       appSource: resolvedApp.source,
     };
   };
@@ -680,8 +869,12 @@ export function createBundleInspector(
     },
     resolveDirEntryCid,
     listDirEntries,
-    resolveInlineAppCids,
+    resolveInlineApps,
     resolveActiveDeliverableCid,
+    resolveActiveBlueprintCid,
+    loadBlueprintFromBundle,
+    inspectBlueprintBundle,
+    inspectBlueprint,
     inspectBundle,
     inspectLayer,
     getPreviewCard,
@@ -689,8 +882,10 @@ export function createBundleInspector(
     clearCache(bundleCid?: string) {
       if (bundleCid) {
         cache.delete(bundleCid);
+        blueprintCache.delete(bundleCid);
       } else {
         cache.clear();
+        blueprintCache.clear();
       }
     },
   };

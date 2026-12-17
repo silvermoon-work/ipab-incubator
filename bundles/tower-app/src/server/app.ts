@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { getAppContext, hasAppContext } from "@ipab/app-sdk";
+import { getAppContext, hasAppContext, type VfsNode } from "@ipab/app-sdk";
+import type { BundleType } from "@ipab/bundle/data";
 import {
   defineEditor,
   type CallToolResult,
   type EditorDefinition,
 } from "@ipab/open-sdk/editor";
 import { z } from "zod";
+import { materializeBlueprintBundle } from "../shared/blueprint-bundle.js";
 import {
   blueprintLayerSchema,
   consensusLevelSchema,
@@ -16,8 +18,13 @@ import {
   hashTowerModel,
   layerIdSchema,
   nextVersionSlot,
+  resolveBlueprintAppCid,
   resolveLayerAppCid,
+  shortCid,
+  towerBlueprintSchema,
   towerModelSchema,
+  type BlueprintInspection,
+  type BlueprintSlotMeta,
   type DeliverableInspection,
   type FocusState,
   type TowerModel,
@@ -26,13 +33,16 @@ import {
   currentLowerBaseSnapshots,
   reduceTowerState,
   resolveAuthoritativeCid,
+  type ReducedTowerState,
 } from "../shared/reducer.js";
 import { createEmbedChannelBridge, type EmbedBridge } from "./embed-bridge.js";
-import { createTowerCodec } from "./format.js";
+import { BLUEPRINT_BUNDLES_PREFIX, createTowerCodec } from "./format.js";
 import {
   createBundleInspector,
   stripThumbnailDataUrl,
   type BundleInspector,
+  type TowerInlineApps,
+  type VfsSource,
 } from "./inspector.js";
 
 export { supportedTypes } from "@ipab/open-sdk/editor";
@@ -120,17 +130,21 @@ export const putDeliverableInputSchema = z
   })
   .strict();
 
-export const refreshDeliverablesInputSchema = z
+export const putBlueprintInputSchema = z
   .object({
-    layerId: layerIdSchema.optional(),
+    expectedModelHash: z.string().min(1),
+    bundleCid: z.string().min(1),
+    updatedBy: z
+      .enum(["director", "supervisor", "embedded_app"])
+      .default("embedded_app"),
+    changeSummary: z.string().min(1).max(1000).optional(),
   })
   .strict();
 
-export const recordSupervisorAcceptanceInputSchema = z
+export const refreshDeliverablesInputSchema = z
   .object({
-    expectedModelHash: z.string().min(1),
-    layerId: layerIdSchema,
-    note: z.string().max(2000).optional(),
+    layerId: layerIdSchema.optional(),
+    includeBlueprint: z.boolean().optional(),
   })
   .strict();
 
@@ -140,7 +154,7 @@ export const confirmConsensusInputSchema = z
     layerId: layerIdSchema,
     level: consensusLevelSchema.optional(),
     note: z.string().max(2000).optional(),
-    resolveOpenFeedback: z.boolean().default(true),
+    resolveOpenFeedback: z.boolean().optional(),
   })
   .strict();
 
@@ -224,12 +238,63 @@ function okResult(structuredContent: Record<string, unknown>): CallToolResult {
   };
 }
 
+function createInMemoryBundleVfs(
+  bundleCid: string,
+  files: Readonly<Record<string, Uint8Array>>,
+): VfsSource {
+  return {
+    get(target, relPath) {
+      if (target !== bundleCid) {
+        return Promise.reject(new Error(`Unknown staged bundle: ${target}`));
+      }
+      const clean = (relPath ?? "").replace(/^\/+|\/+$/g, "");
+      if (clean && files[clean]) {
+        const bytes = files[clean];
+        return Promise.resolve({
+          type: "file",
+          cid: `bafyfile-${clean}`,
+          size: bytes.byteLength,
+          content: new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+        } satisfies VfsNode);
+      }
+      const prefix = clean ? `${clean}/` : "";
+      const seen = new Map<string, "file" | "directory">();
+      for (const path of Object.keys(files)) {
+        if (!path.startsWith(prefix)) continue;
+        const rest = path.slice(prefix.length);
+        if (!rest) continue;
+        const slash = rest.indexOf("/");
+        if (slash >= 0) seen.set(rest.slice(0, slash), "directory");
+        else seen.set(rest, "file");
+      }
+      if (seen.size === 0 && clean) {
+        return Promise.reject(new Error(`Missing staged path: ${clean}`));
+      }
+      return Promise.resolve({
+        type: "directory",
+        cid: bundleCid,
+        entries: [...seen.entries()].map(([name, type]) => ({
+          name,
+          type,
+          cid: `bafy-${name}`,
+        })),
+      } satisfies VfsNode);
+    },
+  };
+}
+
 export interface CreateTowerEditorOptions {
   readonly inspector?: BundleInspector;
   readonly embedBridge?: EmbedBridge;
   readonly now?: () => Date;
   readonly maxInlineFiles?: number;
   readonly maxInlineBytes?: number;
+  readonly blueprintTypeDef?: BundleType;
 }
 
 export function createTowerEditor(
@@ -246,7 +311,8 @@ export function createTowerEditor(
 
   let loadedTowerCid: string | undefined;
   let sessionFocus: FocusState | undefined;
-  let inlineAppsCache: Record<string, string> = {};
+  let inlineAppsCache: TowerInlineApps = { layerAppCids: {} };
+  const knownBlueprintSlots = new Set<string>();
   const knownSlotsByLayer = new Map<string, Set<string>>();
   const stagedInlineFiles = new Map<
     string,
@@ -271,6 +337,9 @@ export function createTowerEditor(
     ...(options.maxInlineBytes !== undefined
       ? { maxInlineBytes: options.maxInlineBytes }
       : {}),
+    ...(options.blueprintTypeDef !== undefined
+      ? { blueprintTypeDef: options.blueprintTypeDef }
+      : {}),
     getStagedInlineFiles: (activeBundlePath, bundleCid) =>
       stagedInlineFiles.get(`${activeBundlePath}::${bundleCid}`),
   });
@@ -280,7 +349,15 @@ export function createTowerEditor(
     async load(bundle, ctx) {
       loadedTowerCid = bundle.cid;
       sessionFocus = undefined;
+      knownBlueprintSlots.clear();
+      knownSlotsByLayer.clear();
+      stagedInlineFiles.clear();
       for (const filePath of bundle.files) {
+        const bpMatch = /^blueprint\/bundles\/([^/]+)\//.exec(filePath);
+        if (bpMatch) {
+          knownBlueprintSlots.add(bpMatch[1]!);
+          continue;
+        }
         const match =
           /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/bundles\/([^/]+)\//.exec(
             filePath,
@@ -290,12 +367,12 @@ export function createTowerEditor(
         }
       }
       if (inspector.hasSource) {
-        inlineAppsCache = await inspector.resolveInlineAppCids(
+        inlineAppsCache = await inspector.resolveInlineApps(
           bundle.cid,
           ctx.signal,
         );
       } else {
-        inlineAppsCache = {};
+        inlineAppsCache = { layerAppCids: {} };
       }
       return baseCodec.load(bundle, ctx);
     },
@@ -306,6 +383,92 @@ export function createTowerEditor(
       return baseCodec.save(model, ctx);
     },
   };
+
+  function resolveCurrentFocus(
+    model: Readonly<TowerModel>,
+    reduced: ReducedTowerState,
+  ): FocusState {
+    if (sessionFocus) {
+      if (sessionFocus.target === "blueprint") {
+        return sessionFocus;
+      }
+      if (
+        sessionFocus.layerId !== null &&
+        model.blueprint.layers.some((l) => l.id === sessionFocus!.layerId)
+      ) {
+        return sessionFocus;
+      }
+    }
+    const defaultLayerId =
+      reduced.nextAction.layerId ?? model.blueprint.layers[0]!.id;
+    return {
+      target: "layer",
+      layerId: defaultLayerId,
+    };
+  }
+
+  async function inspectBlueprintState(
+    model: Readonly<TowerModel>,
+    opts: {
+      readonly forceBlueprint?: boolean;
+      readonly forceAll?: boolean;
+      readonly signal?: AbortSignal;
+    } = {},
+  ): Promise<BlueprintInspection> {
+    const bpMeta = model.blueprintMeta;
+    const inlineBlueprintAppCid = inlineAppsCache.blueprintAppCid;
+
+    const stagedKey = bpMeta.activeBundlePath
+      ? `${bpMeta.activeBundlePath}::${bpMeta.bundleCid}`
+      : undefined;
+    const stagedFiles = stagedKey
+      ? stagedInlineFiles.get(stagedKey)
+      : undefined;
+    if (stagedFiles) {
+      const stagedInspector = createBundleInspector(
+        createInMemoryBundleVfs(bpMeta.bundleCid, stagedFiles),
+      );
+      const inspected = await stagedInspector.inspectBlueprintBundle(
+        bpMeta.bundleCid,
+        {
+          blueprintMeta: bpMeta,
+          ...(inlineBlueprintAppCid ? { inlineBlueprintAppCid } : {}),
+          force: true,
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        },
+      );
+      return stripThumbnailDataUrl(inspected);
+    }
+
+    if (inspector.hasSource) {
+      const inspected = await inspector.inspectBlueprint(bpMeta, {
+        ...(loadedTowerCid ? { towerCid: loadedTowerCid } : {}),
+        ...(inlineBlueprintAppCid ? { inlineBlueprintAppCid } : {}),
+        force: opts.forceBlueprint === true || opts.forceAll === true,
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      });
+      return stripThumbnailDataUrl(inspected);
+    }
+
+    const resolvedApp = resolveBlueprintAppCid(bpMeta, inlineBlueprintAppCid);
+    return {
+      bundleCid: bpMeta.bundleCid,
+      reachable: bpMeta.inlined,
+      title: model.blueprint.title,
+      ...(model.blueprint.description
+        ? { description: model.blueprint.description }
+        : {}),
+      files: [],
+      ...(inlineBlueprintAppCid
+        ? { inlinedAppCid: inlineBlueprintAppCid }
+        : {}),
+      resolvedAppCid: resolvedApp.appCid,
+      appSource: resolvedApp.source,
+      ...(!bpMeta.inlined
+        ? { error: "Bundle inspector has no VFS source available." }
+        : {}),
+    };
+  }
 
   async function inspectAllLayers(
     model: Readonly<TowerModel>,
@@ -327,7 +490,7 @@ export function createTowerEditor(
     for (const layerId of allLayerIds) {
       const layer = layerById.get(layerId);
       const meta = model.deliverables[layerId];
-      const inlineAppCid = inlineAppsCache[layerId];
+      const inlineAppCid = inlineAppsCache.layerAppCids[layerId];
 
       if (!meta) continue;
       const force =
@@ -349,13 +512,13 @@ export function createTowerEditor(
           ? resolveLayerAppCid(layer, inlineAppCid)
           : inlineAppCid
             ? { appCid: inlineAppCid, source: "inline" as const }
-            : { source: "swarm_default" as const };
+            : { appCid: null, source: "swarm_default" as const };
         result[layerId] = {
           bundleCid: meta.bundleCid,
           reachable: false,
           files: [],
           ...(inlineAppCid ? { inlinedAppCid: inlineAppCid } : {}),
-          ...(resolvedApp.appCid ? { resolvedAppCid: resolvedApp.appCid } : {}),
+          resolvedAppCid: resolvedApp.appCid,
           appSource: resolvedApp.source,
           error: "Bundle inspector has no VFS source available.",
         };
@@ -369,21 +532,28 @@ export function createTowerEditor(
     model: Readonly<TowerModel>,
     opts: {
       readonly forceLayerId?: string;
+      readonly forceBlueprint?: boolean;
       readonly forceAll?: boolean;
       readonly signal?: AbortSignal;
     } = {},
   ) {
-    const inspections = await inspectAllLayers(model, opts);
+    const [inspections, blueprintInspection] = await Promise.all([
+      inspectAllLayers(model, opts),
+      inspectBlueprintState(model, opts),
+    ]);
     const reduced = reduceTowerState(model, inspections);
     return {
       hash: hashTowerModel(model),
       project: model.project,
+      blueprintMeta: model.blueprintMeta,
       blueprint: model.blueprint,
+      blueprintInspection,
       deliverables: model.deliverables,
       inspections,
       reduced,
       embedAvailable: embedBridge.isAvailable(),
       appCid: embedBridge.getAppCid(),
+      focus: resolveCurrentFocus(model, reduced),
     };
   }
 
@@ -435,13 +605,13 @@ export function createTowerEditor(
 
   return defineEditor({
     name: "ipab-tower-of-consensus",
-    version: "2.0.0",
+    version: "3.0.0",
     model: towerModelSchema,
     codecs: [codec],
     queries: {
       read_tower: {
         description:
-          "Read the complete Tower Project v2 state including Blueprint, Layer Deliverable metadata, inspected exact Schema CIDs & Card Preview metadata (without raw thumbnail base64 bytes), State Reducing progress, orphaned deliverables, and embed capability status.",
+          "Read the complete Tower Project v3 state including Blueprint slot metadata, Blueprint v1 rules, Blueprint inspection, Layer Deliverable metadata, inspected exact Schema CIDs & Card Preview metadata (without raw thumbnail base64 bytes), State Reducing progress, orphaned deliverables, ephemeral focus, and embed capability status.",
         input: emptyInput,
         viewUri: TOWER_VIEW_URI,
         execute: async (model, _input, ctx) =>
@@ -453,7 +623,7 @@ export function createTowerEditor(
       },
       read_layer: {
         description:
-          "Read one layer's blueprint rule, deliverable meta, inspection (without bulky thumbnail bytes), reduced status, prompt diff, base links, append-only consensus event history, Supervisor evaluation, and open Director feedback.",
+          "Read one layer's (or orphaned deliverable's) blueprint rule, deliverable meta, inspection (without bulky thumbnail bytes), reduced status, prompt diff, base links, append-only consensus event history, Supervisor evaluation, and open Director feedback.",
         input: readLayerInputSchema,
         execute: async (model, input, ctx) => {
           const inspections = await inspectAllLayers(model, {
@@ -484,7 +654,7 @@ export function createTowerEditor(
             meta: model.deliverables[input.layerId] ?? null,
             inspection: inspections[input.layerId] ?? null,
             reduced: reducedLayer,
-            focus: model.project.focus ?? null,
+            focus: resolveCurrentFocus(model, reduced),
           });
         },
       },
@@ -504,39 +674,59 @@ export function createTowerEditor(
       },
       get_focus_context: {
         description:
-          "Inspect what the Director is currently viewing in the workbench (active layer, inspection, pane, focusMode, and next priority action).",
+          "Inspect what the Director is currently viewing in the workbench (dual focus: deliverable layer or independent Blueprint editor, plus Blueprint context and next priority action).",
         input: emptyInput,
         execute: async (model, _input, ctx) => {
-          const inspections = await inspectAllLayers(model, {
-            signal: ctx.signal,
-          });
+          const [inspections, blueprintInspection] = await Promise.all([
+            inspectAllLayers(model, { signal: ctx.signal }),
+            inspectBlueprintState(model, { signal: ctx.signal }),
+          ]);
           const reduced = reduceTowerState(model, inspections);
-          const focus = sessionFocus ??
-            model.project.focus ?? {
-              layerId: model.blueprint.layers[0]?.id,
-              pane: "deliverable" as const,
-              focusMode: false,
-            };
-          const activeLayer = reduced.layers.find(
-            (item) => item.layerId === focus.layerId,
-          );
-          const activeInspection = focus.layerId
-            ? (inspections[focus.layerId] ?? null)
-            : null;
+          const focus = resolveCurrentFocus(model, reduced);
+          const activeLayer =
+            focus.target === "layer"
+              ? (reduced.layers.find(
+                  (item) => item.layerId === focus.layerId,
+                ) ?? null)
+              : null;
+          const activeInspection =
+            focus.target === "layer" && focus.layerId
+              ? (inspections[focus.layerId] ?? null)
+              : null;
           return okResult({
             hash: hashTowerModel(model),
             focus,
-            activeLayer: activeLayer ?? null,
+            activeLayer,
             activeInspection,
+            blueprintContext: {
+              bundleCid: model.blueprintMeta.bundleCid,
+              activeBundlePath: model.blueprintMeta.activeBundlePath ?? null,
+              inlined: model.blueprintMeta.inlined,
+              title: model.blueprint.title,
+              layerCount: model.blueprint.layers.length,
+              resolvedAppCid: blueprintInspection.resolvedAppCid,
+              appSource: blueprintInspection.appSource,
+              lastBlueprintChange: model.project.lastBlueprintChange ?? null,
+            },
             nextAction: reduced.nextAction,
           });
         },
       },
       set_focus: {
         description:
-          "Update the ephemeral workbench focus state (layerId, pane, focusMode) without mutating or dirtying the persisted Tower document.",
+          "Update the ephemeral workbench dual-focus state (target: 'layer' | 'blueprint', layerId, menuOpen, menuTab) without mutating or dirtying the persisted Tower document.",
         input: setFocusInputSchema,
         execute: (model, input) => {
+          if (input.focus.target === "layer") {
+            const exists = model.blueprint.layers.some(
+              (layer) => layer.id === input.focus.layerId,
+            );
+            if (!exists) {
+              throw new Error(
+                `Layer not found in active blueprint: ${String(input.focus.layerId)}`,
+              );
+            }
+          }
           sessionFocus = input.focus;
           return okResult({
             hash: hashTowerModel(model),
@@ -546,7 +736,7 @@ export function createTowerEditor(
       },
       embed_open: {
         description:
-          "Open an Embedded App Session over ipab.embed/v1 for a deliverable Bundle CID (or return structured capability_not_granted / error details for UI fallback).",
+          "Open an Embedded App Session over ipab.embed/v1 for a deliverable or Blueprint Bundle CID (or return structured capability_not_granted / error details for UI fallback).",
         input: embedOpenInputSchema,
         execute: async (_model, input, ctx) => {
           const req =
@@ -642,7 +832,7 @@ export function createTowerEditor(
     operators: {
       put_deliverable: {
         description:
-          "Bind or update a layer's deliverable IPAB Content Bundle CID. Immediately inspects the target Bundle for exact Schema CID and Card Preview, snapshots lower-layer base CIDs unless baseRefs is provided, and reduces Tower state. Requires current expectedModelHash from read_tower.",
+          "Bind or update a layer's deliverable IPAB Content Bundle CID. Immediately inspects the target Bundle for exact Schema CID and Card Preview, snapshots lower-layer base CIDs unless baseRefs is provided, CAS-inlines into deliverables/<layerId>/bundles/<slot>, and reduces Tower state. Requires current expectedModelHash from read_tower.",
         input: putDeliverableInputSchema,
         async apply(prev, input, { signal }) {
           assertHash(prev, input.expectedModelHash);
@@ -707,7 +897,7 @@ export function createTowerEditor(
           next.deliverables[input.layerId] = {
             ...restMeta,
             kind: "tower-layer-meta",
-            version: 2,
+            version: 3,
             layerId: input.layerId,
             bundleCid: input.bundleCid,
             ...(nextActivePath ? { activeBundlePath: nextActivePath } : {}),
@@ -732,65 +922,92 @@ export function createTowerEditor(
           };
         },
       },
-      refresh_deliverables: {
+      put_blueprint: {
         description:
-          "Force-refresh cached Bundle inspections (exact Schema CID & Card Preview) for one layer or all layers, e.g. after Swarm sync makes previously unreachable CIDs available.",
-        input: refreshDeliverablesInputSchema,
-        async apply(prev, input, { signal }) {
-          if (input.layerId) {
-            const meta = prev.deliverables[input.layerId];
-            if (meta?.bundleCid) {
-              inspector.clearCache(meta.bundleCid);
-            }
-          } else {
-            inspector.clearCache();
-          }
-          const snapshot = await buildSnapshot(prev, {
-            ...(input.layerId
-              ? { forceLayerId: input.layerId }
-              : { forceAll: true }),
-            ...(signal ? { signal } : {}),
-          });
-          return {
-            model: prev,
-            result: okResult(snapshot),
-          };
-        },
-      },
-      record_supervisor_acceptance: {
-        description:
-          "Append a Supervisor-level ConsensusEvent after verifying a layer's deliverable Bundle against its exact Schema CID, Prompt, and lower-layer bases. Never overwrites prior consensusEvents.",
-        input: recordSupervisorAcceptanceInputSchema,
+          "CONTROL PLANE — Bind an independent Tower Blueprint Content Bundle CID (version 1). Validates blueprint.yaml against towerBlueprintSchema, CAS-inlines into blueprint/bundles/<slot>, updates blueprintMeta & blueprint, and immediately recomputes Tower State Reducing. DISCIPLINE: Supervisor MUST NOT call this autonomously without explicit Director authorization.",
+        input: putBlueprintInputSchema,
         async apply(prev, input, { signal }) {
           assertHash(prev, input.expectedModelHash);
-          const next = structuredClone(prev);
-          const layerIndex = findLayerIndex(next, input.layerId);
-          const layer = next.blueprint.layers[layerIndex]!;
-          const { deliverableCid, actualSchemaCid, inspections } =
-            await validateLayerForConsensus(next, layerIndex, signal);
-          const meta =
-            next.deliverables[layer.id] ?? createEmptyLayerMeta(layer.id);
-          const baseSnapshots = currentLowerBaseSnapshots(
-            next,
-            layerIndex,
-            inspections,
+          const nextBlueprint = await inspector.loadBlueprintFromBundle(
+            input.bundleCid,
+            signal,
           );
-          meta.baseRefs = baseSnapshots;
-          const slot = extractSlotFromActivePath(meta.activeBundlePath);
-          meta.consensusEvents.push({
-            at: now().toISOString(),
-            deliverableCid,
-            ...(slot ? { bundleSlot: slot } : {}),
-            schemaCid: actualSchemaCid,
-            achievedLevel: "supervisor",
-            confirmedBy: "supervisor",
-            promptHash: hashLayerPrompt(layer),
-            promptSnapshot: layer.prompt,
-            baseSnapshots,
-            ...(input.note ? { note: input.note } : {}),
-          });
-          next.deliverables[layer.id] = meta;
+          const prevClone = structuredClone(prev);
+          const prevMeta = prev.blueprintMeta;
+          const sameCid = prevMeta.bundleCid === input.bundleCid;
+          let nextActivePath: string | undefined = sameCid
+            ? prevMeta.activeBundlePath
+            : undefined;
+          let nextInlined = sameCid ? prevMeta.inlined : false;
+
+          if (!sameCid && inspector.hasSource) {
+            const collected = await inspector.collectBundleFilesForInlining(
+              input.bundleCid,
+              {
+                ...(options.maxInlineFiles !== undefined
+                  ? { maxFiles: options.maxInlineFiles }
+                  : {}),
+                ...(options.maxInlineBytes !== undefined
+                  ? { maxTotalBytes: options.maxInlineBytes }
+                  : {}),
+                ...(signal ? { signal } : {}),
+              },
+            );
+            if (collected.ok) {
+              const prevSlot = extractSlotFromActivePath(
+                prevMeta.activeBundlePath,
+              );
+              if (prevSlot) knownBlueprintSlots.add(prevSlot);
+              const slot = nextVersionSlot([...knownBlueprintSlots], now());
+              knownBlueprintSlots.add(slot);
+              nextActivePath = `${BLUEPRINT_BUNDLES_PREFIX}${slot}`;
+              nextInlined = true;
+              stagedInlineFiles.set(
+                `${nextActivePath}::${input.bundleCid}`,
+                collected.files,
+              );
+            } else {
+              nextActivePath = undefined;
+              nextInlined = false;
+            }
+          }
+
+          const timestamp = now().toISOString();
+          const { activeBundlePath: _dropPrevPath, ...restBpMeta } =
+            prevClone.blueprintMeta;
+          void _dropPrevPath;
+          const updatedMeta: BlueprintSlotMeta = {
+            ...restBpMeta,
+            kind: "tower-blueprint-meta",
+            version: 3,
+            bundleCid: input.bundleCid,
+            ...(nextActivePath ? { activeBundlePath: nextActivePath } : {}),
+            inlined: nextInlined,
+            updatedAt: timestamp,
+            updatedBy: input.updatedBy,
+          };
+
+          const next: TowerModel = {
+            ...prevClone,
+            project: {
+              ...prevClone.project,
+              lastBlueprintChange: {
+                actor:
+                  input.updatedBy === "supervisor"
+                    ? "supervisor_authorized"
+                    : input.updatedBy,
+                summary:
+                  input.changeSummary ??
+                  `绑定 Blueprint Bundle ${shortCid(input.bundleCid)}`,
+                at: timestamp,
+              },
+            },
+            blueprintMeta: updatedMeta,
+            blueprint: nextBlueprint,
+          };
+
           const snapshot = await buildSnapshot(next, {
+            forceBlueprint: true,
             ...(signal ? { signal } : {}),
           });
           return {
@@ -799,9 +1016,41 @@ export function createTowerEditor(
           };
         },
       },
+      refresh_deliverables: {
+        description:
+          "Force-refresh cached Bundle inspections (exact Schema CID & Card Preview) for one layer, the Blueprint Bundle, or all Bundles, e.g. after Swarm sync makes previously unreachable CIDs available.",
+        input: refreshDeliverablesInputSchema,
+        async apply(prev, input, { signal }) {
+          if (input.layerId) {
+            const meta = prev.deliverables[input.layerId];
+            if (meta?.bundleCid) {
+              inspector.clearCache(meta.bundleCid);
+            }
+          }
+          if (input.includeBlueprint) {
+            inspector.clearCache(prev.blueprintMeta.bundleCid);
+          }
+          const refreshAll = !input.layerId && !input.includeBlueprint;
+          if (refreshAll) {
+            inspector.clearCache();
+          }
+          const snapshot = await buildSnapshot(prev, {
+            ...(input.layerId ? { forceLayerId: input.layerId } : {}),
+            ...(input.includeBlueprint || refreshAll
+              ? { forceBlueprint: true }
+              : {}),
+            ...(refreshAll ? { forceAll: true } : {}),
+            ...(signal ? { signal } : {}),
+          });
+          return {
+            model: prev,
+            result: okResult(snapshot),
+          };
+        },
+      },
       confirm_consensus: {
         description:
-          "CONTROL PLANE — Append a Director or Stakeholder (proxy) ConsensusEvent on a valid layer. Never overwrites historical consensusEvents. DISCIPLINE: Supervisor MUST NOT call this autonomously; only call when the Director explicitly instructs or approves confirming this layer.",
+          "CONTROL PLANE — Append a ConsensusEvent on a valid layer without ever overwriting consensusEvents[]. Passing level='supervisor' (or omitting level on a supervisor-target layer) allows Supervisor to record verification autonomously. DISCIPLINE: Supervisor MUST NOT call this autonomously for level='director' or 'stakeholder' (or omit level on director/stakeholder layers); only call when the Director explicitly approves confirming this layer.",
         input: confirmConsensusInputSchema,
         async apply(prev, input, { signal }) {
           assertHash(prev, input.expectedModelHash);
@@ -839,8 +1088,12 @@ export function createTowerEditor(
             baseSnapshots,
             ...(input.note ? { note: input.note } : {}),
           });
-          delete meta.evaluation;
-          if (input.resolveOpenFeedback) {
+          const shouldResolveFeedback =
+            input.resolveOpenFeedback ?? achievedLevel !== "supervisor";
+          if (achievedLevel !== "supervisor") {
+            delete meta.evaluation;
+          }
+          if (shouldResolveFeedback) {
             for (const item of meta.feedback) {
               if (!item.resolved) {
                 item.resolved = true;
@@ -891,31 +1144,70 @@ export function createTowerEditor(
       },
       update_blueprint: {
         description:
-          "CONTROL PLANE — Modify the Tower Blueprint (add/remove/reorder layers, edit expectedSchemaCid, typeLabel, Prompts, consensusLevel, or embed hints). Deleting a layer preserves its deliverables/<layerId>/ folder intact as an orphan. DISCIPLINE: Supervisor MUST NOT call this autonomously without explicit Director authorization; pass actor='supervisor_authorized' when acting on Director's instruction.",
+          "CONTROL PLANE — Modify the Tower Blueprint (add/remove/reorder layers, edit expectedSchemaCid, typeLabel, Prompts, consensusLevel, embed hints, or reattach orphaned deliverables). Materializes a real independent Blueprint Content Bundle (version 1) into blueprint/bundles/<slot> and updates blueprintMeta. Deleting a layer preserves its deliverables/<layerId>/ folder intact as an orphan. DISCIPLINE: Supervisor MUST NOT call this autonomously without explicit Director authorization; pass actor='supervisor_authorized' when acting on Director's instruction.",
         input: updateBlueprintInputSchema,
         async apply(prev, input, { signal }) {
           assertHash(prev, input.expectedModelHash);
-          const next = structuredClone(prev);
-          if (input.title !== undefined) {
-            next.blueprint.title = input.title;
-          }
-          if (input.description !== undefined) {
-            next.blueprint.description = input.description;
-          }
-          next.blueprint.layers = input.layers;
-          next.project.lastBlueprintChange = {
-            actor: input.actor,
-            summary: input.changeSummary,
-            at: now().toISOString(),
+          const prevClone = structuredClone(prev);
+          const nextDescription =
+            input.description !== undefined
+              ? input.description
+              : prevClone.blueprint.description;
+          const nextBlueprint = towerBlueprintSchema.parse({
+            kind: "tower-blueprint",
+            version: 1,
+            title: input.title ?? prevClone.blueprint.title,
+            ...(nextDescription !== undefined
+              ? { description: nextDescription }
+              : {}),
+            layers: input.layers,
+          });
+
+          const materialized = await materializeBlueprintBundle(
+            nextBlueprint,
+            options.blueprintTypeDef,
+          );
+          const prevSlot = extractSlotFromActivePath(
+            prev.blueprintMeta.activeBundlePath,
+          );
+          if (prevSlot) knownBlueprintSlots.add(prevSlot);
+          const slot = nextVersionSlot([...knownBlueprintSlots], now());
+          knownBlueprintSlots.add(slot);
+          const nextActivePath = `${BLUEPRINT_BUNDLES_PREFIX}${slot}`;
+          stagedInlineFiles.set(
+            `${nextActivePath}::${materialized.cid}`,
+            materialized.files,
+          );
+
+          const timestamp = now().toISOString();
+          const next: TowerModel = {
+            ...prevClone,
+            project: {
+              ...prevClone.project,
+              lastBlueprintChange: {
+                actor: input.actor,
+                summary: input.changeSummary,
+                at: timestamp,
+              },
+            },
+            blueprint: nextBlueprint,
+            blueprintMeta: {
+              ...prevClone.blueprintMeta,
+              kind: "tower-blueprint-meta",
+              version: 3,
+              activeBundlePath: nextActivePath,
+              bundleCid: materialized.cid,
+              inlined: true,
+              updatedAt: timestamp,
+              updatedBy:
+                input.actor === "supervisor_authorized"
+                  ? "supervisor"
+                  : "director",
+            },
           };
-          const activeIds = new Set(input.layers.map((layer) => layer.id));
-          if (
-            next.project.focus?.layerId &&
-            !activeIds.has(next.project.focus.layerId)
-          ) {
-            next.project.focus.layerId = input.layers[0]?.id;
-          }
+
           const snapshot = await buildSnapshot(next, {
+            forceBlueprint: true,
             ...(signal ? { signal } : {}),
           });
           return {
@@ -994,7 +1286,7 @@ export function createTowerEditor(
         name: "workbench",
         resourceUri: TOWER_VIEW_URI,
         description:
-          "Tower of Consensus Director Workbench (Inverted Spine, Embedded App Deliverables, Consensus History Timeline, Rule Inspector, Focus Mode)",
+          "Tower of Consensus v3 Director Workbench (Full-Screen Canvas, Floating Capsule & 3-Tab Floating Menu, Embedded Deliverables & Blueprint Editor)",
         entry: "resources/mcp/index.html",
       },
     ],

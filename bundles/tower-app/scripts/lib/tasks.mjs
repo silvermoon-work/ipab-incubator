@@ -117,6 +117,9 @@ export async function buildApp() {
     );
     const suite = await buildHeteroSampleSuite({
       towerSchema: readJson(join(root, "schemas", "tower-project.json")),
+      blueprintSchema: readJson(
+        join(bundlesDir, "blueprint-editor", "schemas", "blueprint.json"),
+      ),
       noteSchema: readJson(
         join(bundlesDir, "open-note", "schemas", "note.json"),
       ),
@@ -129,6 +132,9 @@ export async function buildApp() {
       umlSampleCarBytes: readFileSync(
         join(bundlesDir, "uml-editor", "dist", "samples", "order-checkout.car"),
       ),
+      blueprintEditorAppCarBytes: readFileSync(
+        join(bundlesDir, "blueprint-editor", "dist", "app.car"),
+      ),
       openNoteAppCarBytes: readFileSync(
         join(bundlesDir, "open-note", "dist", "app.car"),
       ),
@@ -140,6 +146,14 @@ export async function buildApp() {
       ),
     });
 
+    writeFileSync(
+      join(samplesDir, "blueprint-demo.car"),
+      suite.blueprintDemo.carBytes,
+    );
+    writeFileSync(
+      join(samplesDir, "blueprint-reeval.car"),
+      suite.blueprintReeval.carBytes,
+    );
     writeFileSync(
       join(samplesDir, "l1-brief-note.car"),
       suite.l1BriefNote.carBytes,

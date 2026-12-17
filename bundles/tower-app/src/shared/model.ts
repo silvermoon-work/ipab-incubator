@@ -70,10 +70,10 @@ export const blueprintLayerSchema = z
   .strict();
 export type BlueprintLayer = z.infer<typeof blueprintLayerSchema>;
 
-export const blueprintSchema = z
+export const towerBlueprintSchema = z
   .object({
     kind: z.literal("tower-blueprint"),
-    version: z.literal(2),
+    version: z.literal(1),
     title: z.string().min(1).max(200),
     description: z.string().max(2000).optional(),
     layers: z
@@ -87,7 +87,23 @@ export const blueprintSchema = z
       ),
   })
   .strict();
-export type TowerBlueprint = z.infer<typeof blueprintSchema>;
+export type TowerBlueprint = z.infer<typeof towerBlueprintSchema>;
+
+export const blueprintSlotMetaSchema = z
+  .object({
+    kind: z.literal("tower-blueprint-meta"),
+    version: z.literal(3),
+    activeBundlePath: z.string().min(1).optional(),
+    bundleCid: z.string().min(1),
+    inlined: z.boolean(),
+    editorAppCid: z.string().min(1).optional(),
+    targetUri: z.string().min(1).optional(),
+    swarm: z.string().min(1).optional(),
+    updatedAt: z.string().min(1).optional(),
+    updatedBy: z.enum(["director", "supervisor", "embedded_app"]).optional(),
+  })
+  .strict();
+export type BlueprintSlotMeta = z.infer<typeof blueprintSlotMetaSchema>;
 
 export const consensusEventSchema = z
   .object({
@@ -135,7 +151,7 @@ export type LayerEvaluationRecord = z.infer<typeof layerEvaluationRecordSchema>;
 export const layerDeliverableMetaSchema = z
   .object({
     kind: z.literal("tower-layer-meta"),
-    version: z.literal(2),
+    version: z.literal(3),
     layerId: layerIdSchema,
     activeBundlePath: z.string().min(1).optional(),
     bundleCid: z.string().min(1).optional(),
@@ -157,16 +173,21 @@ export type LayerDeliverableMeta = z.infer<typeof layerDeliverableMetaSchema>;
 
 export const focusStateSchema = z
   .object({
-    layerId: z.string().min(1).max(64).optional(),
-    pane: z.enum(["deliverable", "rule"]),
-    focusMode: z.boolean(),
+    target: z.enum(["layer", "blueprint"]),
+    layerId: layerIdSchema.nullable(),
+    menuOpen: z.boolean().optional(),
+    menuTab: z.enum(["nav", "consensus", "session"]).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (value) => (value.target === "layer" ? value.layerId !== null : true),
+    "layerId is required when focus target is 'layer'.",
+  );
 export type FocusState = z.infer<typeof focusStateSchema>;
 
 export const blueprintChangeSchema = z
   .object({
-    actor: z.enum(["director", "supervisor_authorized"]),
+    actor: z.enum(["director", "supervisor_authorized", "embedded_app"]),
     summary: z.string().min(1).max(1000),
     at: z.string().min(1),
   })
@@ -176,11 +197,9 @@ export type BlueprintChange = z.infer<typeof blueprintChangeSchema>;
 export const towerProjectEntrySchema = z
   .object({
     kind: z.literal("tower-project"),
-    version: z.literal(2),
+    version: z.literal(3),
     title: z.string().min(1).max(200),
     description: z.string().max(2000).optional(),
-    blueprintPath: z.literal("blueprint/blueprint.yaml"),
-    focus: focusStateSchema.optional(),
     lastBlueprintChange: blueprintChangeSchema.optional(),
   })
   .strict();
@@ -229,17 +248,36 @@ export const deliverableInspectionSchema = z
     preview: deliverablePreviewCardSchema.optional(),
     files: z.array(z.string()),
     inlinedAppCid: z.string().min(1).optional(),
-    resolvedAppCid: z.string().min(1).optional(),
+    resolvedAppCid: z.string().min(1).nullable(),
     appSource: z.enum(["inline", "blueprint", "swarm_default"]),
     error: z.string().optional(),
   })
   .strict();
 export type DeliverableInspection = z.infer<typeof deliverableInspectionSchema>;
 
+export const blueprintInspectionSchema = z
+  .object({
+    bundleCid: z.string().min(1),
+    reachable: z.boolean(),
+    actualSchemaCid: z.string().min(1).optional(),
+    contentType: z.string().min(1).optional(),
+    title: z.string().optional(),
+    description: z.string().optional(),
+    preview: deliverablePreviewCardSchema.optional(),
+    files: z.array(z.string()),
+    inlinedAppCid: z.string().min(1).optional(),
+    resolvedAppCid: z.string().min(1).nullable(),
+    appSource: z.enum(["inline", "blueprint_meta", "swarm_default"]),
+    error: z.string().optional(),
+  })
+  .strict();
+export type BlueprintInspection = z.infer<typeof blueprintInspectionSchema>;
+
 export const towerModelSchema = z
   .object({
     project: towerProjectEntrySchema,
-    blueprint: blueprintSchema,
+    blueprintMeta: blueprintSlotMetaSchema,
+    blueprint: towerBlueprintSchema,
     deliverables: z.record(z.string(), layerDeliverableMetaSchema),
   })
   .strict();
@@ -267,7 +305,7 @@ export function resolveLayerAppCid(
   layer: Pick<BlueprintLayer, "embed">,
   inlineAppCid?: string,
 ): {
-  readonly appCid?: string;
+  readonly appCid: string | null;
   readonly source: "inline" | "blueprint" | "swarm_default";
 } {
   if (inlineAppCid) {
@@ -277,13 +315,45 @@ export function resolveLayerAppCid(
   if (configured) {
     return { appCid: configured, source: "blueprint" };
   }
-  return { source: "swarm_default" };
+  return { appCid: null, source: "swarm_default" };
+}
+
+export function resolveBlueprintAppCid(
+  blueprintMeta: Pick<BlueprintSlotMeta, "editorAppCid">,
+  inlineBlueprintAppCid?: string,
+): {
+  readonly appCid: string | null;
+  readonly source: "inline" | "blueprint_meta" | "swarm_default";
+} {
+  if (inlineBlueprintAppCid) {
+    return { appCid: inlineBlueprintAppCid, source: "inline" };
+  }
+  const configured = blueprintMeta.editorAppCid?.trim();
+  if (configured) {
+    return { appCid: configured, source: "blueprint_meta" };
+  }
+  return { appCid: null, source: "swarm_default" };
+}
+
+export function buildBlueprintPreviewDescription(
+  blueprint: Readonly<TowerBlueprint>,
+): string {
+  const chain = blueprint.layers
+    .map(
+      (layer, index) =>
+        `L${String(index + 1)} ${layer.name}(${CONSENSUS_LEVEL_SHORT[layer.consensusLevel]})`,
+    )
+    .join(" → ");
+  const header = `共 ${String(blueprint.layers.length)} 层 · ${chain}`;
+  const desc = blueprint.description?.trim() ?? "";
+  const combined = desc.length > 0 ? `${header}｜${desc}` : header;
+  return combined.length > 1000 ? `${combined.slice(0, 997)}...` : combined;
 }
 
 export function createEmptyLayerMeta(layerId: string): LayerDeliverableMeta {
   return {
     kind: "tower-layer-meta",
-    version: 2,
+    version: 3,
     layerId,
     inlined: false,
     baseRefs: {},

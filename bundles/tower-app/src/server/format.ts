@@ -1,3 +1,4 @@
+import type { BundleType } from "@ipab/bundle/data";
 import {
   createCardPreviewPatch,
   readOpenFile,
@@ -7,14 +8,21 @@ import {
 } from "@ipab/open-sdk/editor";
 import typeDefinition from "../../schemas/tower-project.json" with { type: "json" };
 import {
-  blueprintSchema,
+  DEFAULT_BLUEPRINT_BUNDLE_TYPE,
+  materializeBlueprintBundle,
+} from "../shared/blueprint-bundle.js";
+import {
+  blueprintSlotMetaSchema,
   extractSlotFromActivePath,
   layerDeliverableMetaSchema,
   nextVersionSlot,
+  towerBlueprintSchema,
   towerModelSchema,
   towerProjectEntrySchema,
+  type BlueprintSlotMeta,
   type DeliverableInspection,
   type LayerDeliverableMeta,
+  type TowerBlueprint,
   type TowerModel,
 } from "../shared/model.js";
 import { reduceTowerState } from "../shared/reducer.js";
@@ -26,6 +34,8 @@ import {
 } from "./inspector.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const BLUEPRINT_META_PATH = "blueprint/meta.yaml";
+export const BLUEPRINT_BUNDLES_PREFIX = "blueprint/bundles/";
 export const DEFAULT_TOWER_PREVIEW_PATH = ".bundle-preview.yaml";
 const DELIVERABLE_META_PATH_RE =
   /^deliverables\/([a-z0-9][a-z0-9_-]{0,63})\/meta\.yaml$/;
@@ -35,6 +45,7 @@ export interface TowerCodecOptions {
   readonly now?: () => Date;
   readonly maxInlineFiles?: number;
   readonly maxInlineBytes?: number;
+  readonly blueprintTypeDef?: BundleType;
   readonly getStagedInlineFiles?: (
     activeBundlePath: string,
     bundleCid: string,
@@ -82,10 +93,9 @@ function encodeBoundedYaml(value: unknown, label: string): Uint8Array {
 
 function scanExistingSlots(
   bundleFiles: readonly string[],
-  layerId: string,
+  prefix: string,
   extraPaths: readonly (string | undefined)[],
 ): string[] {
-  const prefix = `deliverables/${layerId}/bundles/`;
   const slots = new Set<string>();
   for (const filePath of bundleFiles) {
     if (!filePath.startsWith(prefix)) continue;
@@ -121,6 +131,8 @@ export function createTowerCodec(
   const now = options.now ?? (() => new Date());
   const maxInlineFiles = options.maxInlineFiles ?? DEFAULT_INLINE_MAX_FILES;
   const maxInlineBytes = options.maxInlineBytes ?? DEFAULT_INLINE_MAX_BYTES;
+  const blueprintTypeDef =
+    options.blueprintTypeDef ?? DEFAULT_BLUEPRINT_BUNDLE_TYPE;
 
   return {
     type: typeDefinition,
@@ -128,9 +140,35 @@ export function createTowerCodec(
       const project = towerProjectEntrySchema.parse(
         await readYamlFile(bundle, bundle.manifest.entry, signal),
       );
-      const blueprint = blueprintSchema.parse(
-        await readYamlFile(bundle, project.blueprintPath, signal),
+      const blueprintMeta = blueprintSlotMetaSchema.parse(
+        await readYamlFile(bundle, BLUEPRINT_META_PATH, signal),
       );
+
+      let blueprint: TowerBlueprint;
+      if (blueprintMeta.inlined) {
+        if (!blueprintMeta.activeBundlePath) {
+          throw new Error(
+            "Inlined blueprint/meta.yaml is missing activeBundlePath.",
+          );
+        }
+        blueprint = towerBlueprintSchema.parse(
+          await readYamlFile(
+            bundle,
+            `${blueprintMeta.activeBundlePath}/blueprint.yaml`,
+            signal,
+          ),
+        );
+      } else if (options.inspector?.hasSource) {
+        blueprint = await options.inspector.loadBlueprintFromBundle(
+          blueprintMeta.bundleCid,
+          signal,
+        );
+      } else {
+        throw new Error(
+          `External blueprint bundle ${blueprintMeta.bundleCid} requires an online VFS source.`,
+        );
+      }
+
       const deliverables: Record<string, LayerDeliverableMeta> = {};
       for (const filePath of bundle.files) {
         const match = DELIVERABLE_META_PATH_RE.exec(filePath);
@@ -146,14 +184,22 @@ export function createTowerCodec(
         }
         deliverables[folderLayerId] = meta;
       }
-      return towerModelSchema.parse({ project, blueprint, deliverables });
+
+      return towerModelSchema.parse({
+        project,
+        blueprintMeta,
+        blueprint,
+        deliverables,
+      });
     },
 
     async save(model, { bundle, signal }): Promise<OpenSavePatch> {
       signal?.throwIfAborted();
+      const validatedProject = towerProjectEntrySchema.parse(model.project);
+      const validatedBlueprint = towerBlueprintSchema.parse(model.blueprint);
       const files: Record<string, Uint8Array> = {};
 
-      const entryBytes = encodeBoundedYaml(model.project, "tower.yaml");
+      const entryBytes = encodeBoundedYaml(validatedProject, "tower.yaml");
       const existingEntry = await tryReadBytes(
         bundle,
         bundle.manifest.entry,
@@ -163,19 +209,172 @@ export function createTowerCodec(
         files[bundle.manifest.entry] = entryBytes;
       }
 
-      const bpBytes = encodeBoundedYaml(
-        model.blueprint,
-        model.project.blueprintPath,
-      );
-      const existingBp = await tryReadBytes(
+      // 1. Symmetric Blueprint slot persistence
+      const existingBpMetaBytes = await tryReadBytes(
         bundle,
-        model.project.blueprintPath,
+        BLUEPRINT_META_PATH,
         signal,
       );
-      if (!existingBp || !bytesEqual(existingBp, bpBytes)) {
-        files[model.project.blueprintPath] = bpBytes;
+      let prevBpMeta: BlueprintSlotMeta | null = null;
+      if (existingBpMetaBytes) {
+        try {
+          prevBpMeta = blueprintSlotMetaSchema.parse(
+            parseYaml(existingBpMetaBytes),
+          );
+        } catch {
+          prevBpMeta = null;
+        }
       }
 
+      const rawBpMeta = blueprintSlotMetaSchema.parse(model.blueprintMeta);
+      let nextBpMeta: BlueprintSlotMeta = rawBpMeta;
+      let bpInlinedNewFiles = false;
+      const bpSlotPrefix = rawBpMeta.activeBundlePath
+        ? `${rawBpMeta.activeBundlePath}/`
+        : null;
+      const bpSlotAlreadyInBundle =
+        bpSlotPrefix !== null &&
+        bundle.files.some((filePath) => filePath.startsWith(bpSlotPrefix));
+      const bpSlotUnchanged =
+        prevBpMeta !== null &&
+        rawBpMeta.activeBundlePath === prevBpMeta.activeBundlePath &&
+        rawBpMeta.bundleCid === prevBpMeta.bundleCid;
+
+      if (
+        rawBpMeta.inlined &&
+        rawBpMeta.activeBundlePath &&
+        !bpSlotAlreadyInBundle &&
+        !bpSlotUnchanged
+      ) {
+        const staged = options.getStagedInlineFiles?.(
+          rawBpMeta.activeBundlePath,
+          rawBpMeta.bundleCid,
+        );
+        if (staged) {
+          for (const [relPath, fileBytes] of Object.entries(staged)) {
+            files[`${rawBpMeta.activeBundlePath}/${relPath}`] = fileBytes;
+          }
+          bpInlinedNewFiles = true;
+        } else if (options.inspector?.hasSource) {
+          const collected =
+            await options.inspector.collectBundleFilesForInlining(
+              rawBpMeta.bundleCid,
+              {
+                maxFiles: maxInlineFiles,
+                maxTotalBytes: maxInlineBytes,
+                ...(signal ? { signal } : {}),
+              },
+            );
+          if (collected.ok) {
+            for (const [relPath, fileBytes] of Object.entries(
+              collected.files,
+            )) {
+              files[`${rawBpMeta.activeBundlePath}/${relPath}`] = fileBytes;
+            }
+            bpInlinedNewFiles = true;
+          } else {
+            const materialized = await materializeBlueprintBundle(
+              validatedBlueprint,
+              blueprintTypeDef,
+            );
+            if (materialized.cid === rawBpMeta.bundleCid) {
+              for (const [relPath, fileBytes] of Object.entries(
+                materialized.files,
+              )) {
+                files[`${rawBpMeta.activeBundlePath}/${relPath}`] = fileBytes;
+              }
+              bpInlinedNewFiles = true;
+            } else {
+              const { activeBundlePath: _drop, ...withoutActive } = rawBpMeta;
+              void _drop;
+              nextBpMeta = { ...withoutActive, inlined: false };
+            }
+          }
+        } else {
+          const materialized = await materializeBlueprintBundle(
+            validatedBlueprint,
+            blueprintTypeDef,
+          );
+          if (materialized.cid === rawBpMeta.bundleCid) {
+            for (const [relPath, fileBytes] of Object.entries(
+              materialized.files,
+            )) {
+              files[`${rawBpMeta.activeBundlePath}/${relPath}`] = fileBytes;
+            }
+            bpInlinedNewFiles = true;
+          } else {
+            const { activeBundlePath: _drop, ...withoutActive } = rawBpMeta;
+            void _drop;
+            nextBpMeta = { ...withoutActive, inlined: false };
+          }
+        }
+      } else {
+        const bpCidChanged = rawBpMeta.bundleCid !== prevBpMeta?.bundleCid;
+        const needsBpInline =
+          bpCidChanged ||
+          (!rawBpMeta.activeBundlePath &&
+            (rawBpMeta.inlined || prevBpMeta === null));
+
+        if (needsBpInline) {
+          let inlinedFiles: Readonly<Record<string, Uint8Array>> | undefined;
+          if (options.inspector?.hasSource) {
+            const collected =
+              await options.inspector.collectBundleFilesForInlining(
+                rawBpMeta.bundleCid,
+                {
+                  maxFiles: maxInlineFiles,
+                  maxTotalBytes: maxInlineBytes,
+                  ...(signal ? { signal } : {}),
+                },
+              );
+            if (collected.ok) {
+              inlinedFiles = collected.files;
+            }
+          }
+          if (!inlinedFiles) {
+            const materialized = await materializeBlueprintBundle(
+              validatedBlueprint,
+              blueprintTypeDef,
+            );
+            if (materialized.cid === rawBpMeta.bundleCid) {
+              inlinedFiles = materialized.files;
+            }
+          }
+          if (inlinedFiles) {
+            const existingSlots = scanExistingSlots(
+              bundle.files,
+              BLUEPRINT_BUNDLES_PREFIX,
+              [prevBpMeta?.activeBundlePath, rawBpMeta.activeBundlePath],
+            );
+            const slot = nextVersionSlot(existingSlots, now());
+            const slotPath = `${BLUEPRINT_BUNDLES_PREFIX}${slot}`;
+            for (const [relPath, fileBytes] of Object.entries(inlinedFiles)) {
+              files[`${slotPath}/${relPath}`] = fileBytes;
+            }
+            nextBpMeta = {
+              ...rawBpMeta,
+              activeBundlePath: slotPath,
+              inlined: true,
+            };
+            bpInlinedNewFiles = true;
+          } else {
+            const { activeBundlePath: _drop, ...withoutActive } = rawBpMeta;
+            void _drop;
+            nextBpMeta = { ...withoutActive, inlined: false };
+          }
+        }
+      }
+
+      const encodedBpMeta = encodeBoundedYaml(nextBpMeta, BLUEPRINT_META_PATH);
+      if (
+        bpInlinedNewFiles ||
+        !existingBpMetaBytes ||
+        !bytesEqual(existingBpMetaBytes, encodedBpMeta)
+      ) {
+        files[BLUEPRINT_META_PATH] = encodedBpMeta;
+      }
+
+      // 2. Symmetric Deliverable slot persistence
       const savedDeliverables: Record<string, LayerDeliverableMeta> = {};
       for (const [layerId, rawMeta] of Object.entries(model.deliverables)) {
         const metaPath = `deliverables/${layerId}/meta.yaml`;
@@ -237,6 +436,13 @@ export function createTowerCodec(
                 files[`${rawMeta.activeBundlePath}/${relPath}`] = fileBytes;
               }
               inlinedNewFiles = true;
+            } else {
+              const { activeBundlePath: _drop, ...withoutActive } = rawMeta;
+              void _drop;
+              nextMeta = {
+                ...withoutActive,
+                inlined: false,
+              };
             }
           }
         } else {
@@ -261,10 +467,11 @@ export function createTowerCodec(
                 },
               );
             if (collected.ok) {
-              const existingSlots = scanExistingSlots(bundle.files, layerId, [
-                prevMeta?.activeBundlePath,
-                rawMeta.activeBundlePath,
-              ]);
+              const existingSlots = scanExistingSlots(
+                bundle.files,
+                `deliverables/${layerId}/bundles/`,
+                [prevMeta?.activeBundlePath, rawMeta.activeBundlePath],
+              );
               const slot = nextVersionSlot(existingSlots, now());
               const slotPath = `deliverables/${layerId}/bundles/${slot}`;
               for (const [relPath, fileBytes] of Object.entries(
@@ -304,24 +511,24 @@ export function createTowerCodec(
       }
 
       const savedModel: TowerModel = {
-        project: model.project,
-        blueprint: model.blueprint,
+        project: validatedProject,
+        blueprintMeta: nextBpMeta,
+        blueprint: validatedBlueprint,
         deliverables: savedDeliverables,
       };
 
       const inspections: Record<string, DeliverableInspection> = {};
       if (options.inspector?.hasSource) {
-        const inlineApps = await options.inspector.resolveInlineAppCids(
+        const inlineApps = await options.inspector.resolveInlineApps(
           bundle.cid,
           signal,
         );
         for (const layer of savedModel.blueprint.layers) {
           const meta = savedModel.deliverables[layer.id];
           if (!meta?.bundleCid) continue;
+          const inlineAppCid = inlineApps.layerAppCids[layer.id];
           const inspected = await options.inspector.inspectLayer(layer, meta, {
-            ...(inlineApps[layer.id]
-              ? { inlineAppCid: inlineApps[layer.id] }
-              : {}),
+            ...(inlineAppCid ? { inlineAppCid } : {}),
             ...(signal ? { signal } : {}),
           });
           if (inspected) {
@@ -335,7 +542,7 @@ export function createTowerCodec(
       const previewPatch = createCardPreviewPatch({
         previewPath: targetPreviewPath,
         preview: {
-          title: model.project.title,
+          title: validatedProject.title,
           description: buildPreviewDescription(savedModel, inspections),
           layout: "compact",
         },

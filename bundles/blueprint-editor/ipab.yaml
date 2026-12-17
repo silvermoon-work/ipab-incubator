@@ -1,0 +1,17 @@
+entry: app.cjs
+resources:
+  - mcp
+supportedSchemas:
+  - schemas/blueprint.json
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.server.json
+      entry: src/server/main.ts
+    - config: tsconfig.web.json
+      entry: src/web/main.tsx
+app:
+  name: IPAB Blueprint Editor
+  version: 1.0.0
+  description: Standalone and embeddable Tower Blueprint editor.
