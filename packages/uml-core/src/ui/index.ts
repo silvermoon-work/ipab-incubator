@@ -9,7 +9,6 @@ export {
   type UmlMessageKey,
   type UmlTranslator,
 } from "./i18n.js";
-export { InspectorPanel, type InspectorPanelProps } from "./InspectorPanel.js";
 export { MermaidDialog, type MermaidDialogProps } from "./MermaidDialog.js";
 export {
   SequenceDiagramCanvas,

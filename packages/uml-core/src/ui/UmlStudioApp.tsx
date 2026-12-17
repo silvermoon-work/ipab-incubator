@@ -1,16 +1,14 @@
 import {
   mountViewerSelection,
   extractDomSelectionTarget,
-  formatSelectionModelContext,
   type ViewerRuntime,
   type ViewerSelectionController,
   type ViewerSelectionItem,
 } from "@ipab/viewer-sdk/view";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
-import {
-  buildSelectionModelContext,
-  type CrossViewLink,
-  type UmlSelection,
+import type {
+  CrossViewLink,
+  UmlSelection,
 } from "../context/selection-context.js";
 import { exportSvg } from "../export/svg.js";
 import type { UmlDocument } from "../schema.js";
@@ -25,20 +23,13 @@ import {
   ExportSvgIcon,
   GlobeIcon,
   MermaidExportIcon,
-  PanelLeftIcon,
-  PanelRightIcon,
   SequenceViewIcon,
   StateViewIcon,
 } from "./icons.js";
-import { InspectorPanel } from "./InspectorPanel.js";
 import { MermaidDialog } from "./MermaidDialog.js";
 import { SequenceDiagramCanvas } from "./SequenceDiagramCanvas.js";
 import { StateDiagramCanvas } from "./StateDiagramCanvas.js";
-import {
-  citationAttributes,
-  getViewTargets,
-  viewLocator,
-} from "./citations.js";
+import { getViewTargets, viewLocator } from "./citations.js";
 
 export interface UmlStudioAppProps {
   runtime: ViewerRuntime<UmlDocument>;
@@ -51,13 +42,15 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
     () => runtime.current.model.views[0]?.id ?? "",
   );
   const [selection, setSelection] = useState<UmlSelection | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{
+    nonce: number;
+    scroll: boolean;
+  }>({ nonce: 0, scroll: true });
   const [showMermaid, setShowMermaid] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     kind: "info" | "error";
     text: string;
   } | null>(null);
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [localeOverride, setLocaleOverride] = useState<UmlLocale | null>(null);
   const [citationItems, setCitationItems] = useState<
     readonly ViewerSelectionItem[]
@@ -69,6 +62,7 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
   const suppressRegionClick = useRef(false);
   const citations = useRef<ViewerSelectionController | null>(null);
   const lastDirective = useRef<{ cid: string; seq: number } | null>(null);
+  const lastScrolledNonce = useRef(0);
   const locale = localeOverride ?? resolveLocale(hostContext.locale);
   const t = useMemo(() => createTranslator(locale), [locale]);
   const doc = viewState.model;
@@ -97,45 +91,48 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
     const controller = mountViewerSelection(runtime, {
       strategy: { type: "dom", root, onSelectionsChange: setCitationItems },
       zIndex: { overlay: 40, dock: 60 },
-      formatContext(snapshot) {
-        const current = runtime.current.model;
-        const viewId = root.dataset.activeView;
-        const selected = snapshot.items.at(-1);
-        const view = current.views.find((item) =>
-          getViewTargets(current, item).some(
-            (target) => target.locator === selected?.locator,
-          ),
-        );
-        const selectedTarget =
-          view &&
-          getViewTargets(current, view).find(
-            (target) => target.locator === selected?.locator,
-          );
-        const context = buildSelectionModelContext(
-          current,
-          view?.id ?? viewId ?? "",
-          selectedTarget?.selection ?? null,
-        );
-        const citationContext = formatSelectionModelContext(snapshot);
-        return {
-          content: [
-            ...(context.content ?? []),
-            ...(citationContext?.content ?? []),
-          ],
-          structuredContent: {
-            ...context.structuredContent,
-            citations: snapshot,
-          },
-        };
-      },
     });
+    const focusLocator = (locator: string, scroll: boolean): void => {
+      const current = runtime.current.model;
+      for (const view of current.views) {
+        const target = getViewTargets(current, view).find(
+          (item) => item.locator === locator,
+        );
+        if (locator !== viewLocator(view.id) && !target) continue;
+        setActiveViewId(view.id);
+        setSelection(target ? { ...target.selection } : null);
+        setFocusRequest((prev) => ({ nonce: prev.nonce + 1, scroll }));
+        break;
+      }
+    };
+    const handleDockFocus = (event: Event): void => {
+      const path = event.composedPath();
+      const focusBtn = path.find(
+        (node): node is Element =>
+          node instanceof Element &&
+          node.getAttribute("data-action") === "focus",
+      );
+      if (!focusBtn) return;
+      const row = focusBtn.closest("[data-locator]");
+      const locator = row?.getAttribute("data-locator");
+      if (locator) {
+        focusLocator(locator, true);
+      }
+    };
+    root.ownerDocument.addEventListener("click", handleDockFocus, true);
     const observer = new MutationObserver(() => {
       controller.syncDom();
     });
-    observer.observe(root, { childList: true, subtree: true });
+    observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["style", "width", "height"],
+    });
     citations.current = controller;
     return () => {
       observer.disconnect();
+      root.ownerDocument.removeEventListener("click", handleDockFocus, true);
       root.removeEventListener("click", suppressClick, true);
       controller.dispose();
       citations.current = null;
@@ -143,8 +140,8 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
     };
   }, [runtime]);
 
-  // All view targets stay in the navigator so off-screen citations survive
-  // DOM synchronization while their canvas is being brought into view.
+  // All view targets stay in the hidden citation registry after <main> so
+  // off-screen citations survive DOM synchronization across diagram switches.
   useEffect(() => {
     const directive = viewState.meta.citations;
     const previous = lastDirective.current;
@@ -174,13 +171,11 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
       );
       if (focus !== viewLocator(view.id) && !target) continue;
       setActiveViewId(view.id);
-      setLeftCollapsed(false);
-      if (target) {
-        setSelection(target.selection);
-        setRightCollapsed(false);
-      } else {
-        setSelection(null);
-      }
+      setSelection(target ? { ...target.selection } : null);
+      setFocusRequest((prev) => ({
+        nonce: prev.nonce + 1,
+        scroll: directive.scroll !== false,
+      }));
       break;
     }
   }, [doc, viewState.meta]);
@@ -201,21 +196,20 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
         element.closest("main")
       ) {
         element.focus({ preventScroll: true });
-        if (viewState.meta.citations?.scroll !== false) {
-          element.scrollIntoView({ block: "nearest", inline: "nearest" });
+        if (focusRequest.nonce !== lastScrolledNonce.current) {
+          lastScrolledNonce.current = focusRequest.nonce;
+          if (focusRequest.scroll) {
+            element.scrollIntoView({
+              behavior: "smooth",
+              block: "center",
+              inline: "center",
+            });
+          }
         }
       }
     }
     citations.current?.syncDom();
-  }, [
-    viewState,
-    activeView,
-    selection,
-    leftCollapsed,
-    rightCollapsed,
-    locale,
-    citationItems,
-  ]);
+  }, [viewState, activeView, selection, focusRequest, locale, citationItems]);
 
   const jump = (link: CrossViewLink): void => {
     setActiveViewId(link.targetViewId);
@@ -260,20 +254,6 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
       >
         <header className="uml-toolbar">
           <div className="uml-toolbar-group" data-toolbar-section="identity">
-            <button
-              type="button"
-              className="uml-btn uml-btn--icon"
-              aria-expanded={!leftCollapsed}
-              aria-controls="uml-sidebar-pane"
-              aria-label={
-                leftCollapsed ? t("pane.showLeft") : t("pane.hideLeft")
-              }
-              onClick={() => {
-                setLeftCollapsed(!leftCollapsed);
-              }}
-            >
-              <PanelLeftIcon />
-            </button>
             <div className="uml-brand">
               <span>{t("brand.title")}</span>
               <span className="uml-brand-doc">{doc.title}</span>
@@ -341,20 +321,6 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
             <button
               type="button"
               className="uml-btn uml-btn--icon"
-              aria-expanded={!rightCollapsed}
-              aria-controls="uml-inspector-pane"
-              aria-label={
-                rightCollapsed ? t("pane.showRight") : t("pane.hideRight")
-              }
-              onClick={() => {
-                setRightCollapsed(!rightCollapsed);
-              }}
-            >
-              <PanelRightIcon />
-            </button>
-            <button
-              type="button"
-              className="uml-btn uml-btn--icon"
               aria-label={t("action.close")}
               onClick={() => {
                 void runtime.close().catch((error: unknown) => {
@@ -390,11 +356,7 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
             </button>
           </div>
         )}
-        <div
-          className="uml-body"
-          data-left-collapsed={String(leftCollapsed)}
-          data-right-collapsed={String(rightCollapsed)}
-        >
+        <div className="uml-body">
           <main
             className="uml-canvas-stage"
             title={t("citation.regionHint")}
@@ -460,7 +422,8 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
                 view={activeView}
                 selection={selection}
                 onSelect={setSelection}
-                focusSelection={viewState.meta.citations?.scroll !== false}
+                focusSelection={focusRequest.scroll}
+                focusNonce={focusRequest.nonce}
               />
             ) : (
               <SequenceDiagramCanvas
@@ -473,69 +436,27 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
               />
             )}
           </main>
-          <aside
-            id="uml-sidebar-pane"
-            className="uml-sidebar"
-            aria-label={t("nav.navigator")}
-            data-collapsed={String(leftCollapsed)}
-            aria-hidden={leftCollapsed || undefined}
-          >
-            <strong>{t("nav.explorer")}</strong>
+          <div hidden aria-hidden="true" data-uml-citation-registry="">
             {doc.views.map((view) => (
-              <details
+              <span
                 key={view.id}
-                open={view.id === activeView?.id}
-                className="uml-collapsible"
+                data-ipab-target={viewLocator(view.id)}
+                data-ipab-label={view.title}
+                data-ipab-kind={view.kind}
+                data-ipab-excerpt={view.title}
               >
-                <summary
-                  onClick={(event) => {
-                    event.preventDefault();
-                    switchView(view.id);
-                  }}
-                  {...citationAttributes({
-                    locator: viewLocator(view.id),
-                    label: view.title,
-                    kind: view.kind,
-                  })}
-                >
-                  {view.title}
-                </summary>
-                <ul className="uml-tree-list">
-                  {getViewTargets(doc, view).map((target) => (
-                    <li key={target.locator}>
-                      <button
-                        type="button"
-                        className="uml-tree-item"
-                        {...citationAttributes(target)}
-                        data-uml-id={target.selection.elementId}
-                        data-uml-kind={target.selection.elementKind}
-                        onClick={() => {
-                          setActiveViewId(view.id);
-                          setSelection(target.selection);
-                        }}
-                      >
-                        {target.label}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </details>
+                {getViewTargets(doc, view).map((target) => (
+                  <span
+                    key={target.locator}
+                    data-ipab-target={target.locator}
+                    data-ipab-label={target.label}
+                    data-ipab-kind={target.kind}
+                    data-ipab-excerpt={target.excerpt ?? target.label}
+                  />
+                ))}
+              </span>
             ))}
-          </aside>
-          <InspectorPanel
-            id="uml-inspector-pane"
-            collapsed={rightCollapsed}
-            onCollapse={() => {
-              setRightCollapsed(true);
-            }}
-            document={doc}
-            activeViewId={activeView?.id ?? ""}
-            selection={selection}
-            onJumpCrossView={jump}
-            onClearSelection={() => {
-              setSelection(null);
-            }}
-          />
+          </div>
         </div>
         {showMermaid && (
           <MermaidDialog

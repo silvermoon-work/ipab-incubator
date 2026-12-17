@@ -30,24 +30,6 @@ function SvgGlyph({
   );
 }
 
-export function PanelLeftIcon(props: GlyphIconProps): ReactElement {
-  return (
-    <SvgGlyph {...props}>
-      <rect x={2} y={2.5} width={12} height={11} rx={1.5} />
-      <line x1={6} y1={2.5} x2={6} y2={13.5} />
-    </SvgGlyph>
-  );
-}
-
-export function PanelRightIcon(props: GlyphIconProps): ReactElement {
-  return (
-    <SvgGlyph {...props}>
-      <rect x={2} y={2.5} width={12} height={11} rx={1.5} />
-      <line x1={10} y1={2.5} x2={10} y2={13.5} />
-    </SvgGlyph>
-  );
-}
-
 export function ExportSvgIcon(props: GlyphIconProps): ReactElement {
   return (
     <SvgGlyph {...props}>
@@ -121,15 +103,6 @@ export function GlobeIcon(props: GlyphIconProps): ReactElement {
       <circle cx={8} cy={8} r={5.5} />
       <ellipse cx={8} cy={8} rx={2.5} ry={5.5} />
       <line x1={2.5} y1={8} x2={13.5} y2={8} />
-    </SvgGlyph>
-  );
-}
-
-export function JumpLinkIcon(props: GlyphIconProps): ReactElement {
-  return (
-    <SvgGlyph {...props}>
-      <path d="M6.5 3.5h6v6" />
-      <line x1={12.5} y1={3.5} x2={4.5} y2={11.5} />
     </SvgGlyph>
   );
 }

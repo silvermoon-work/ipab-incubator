@@ -173,18 +173,19 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     for (const element of [
       ...container.querySelectorAll("main [data-uml-id]"),
     ]) {
-      const id = element.getAttribute("data-uml-id")!;
       await click(element);
       expect(element.getAttribute("data-selected")).toBe("true");
-      expect(required("#uml-inspector-pane").textContent).toContain(id);
       await click(required('main [data-uml-background="true"]'));
       expect(element.getAttribute("data-selected")).toBe("false");
     }
     await click(required('main [data-uml-id="p-customer"]'));
+    expect(
+      required('main [data-uml-id="p-customer"]').getAttribute("data-selected"),
+    ).toBe("true");
     await click(required("main svg.uml-seq-svg"));
-    expect(required("#uml-inspector-pane").textContent).not.toContain(
-      "p-customer",
-    );
+    expect(
+      required('main [data-uml-id="p-customer"]').getAttribute("data-selected"),
+    ).toBe("false");
     for (const id of ["inv-confirmed", "msg-submit-order"]) {
       await showSequence();
       await update(() => {
@@ -353,16 +354,14 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(Number(svg.getAttribute("width"))).toBeGreaterThan(width);
     await click(required('button[aria-label="Reset zoom"]'));
     expect(Number(svg.getAttribute("width"))).toBe(width);
-    await click(required('button[aria-label="Hide outline"]'));
-    expect(required("#uml-sidebar-pane").dataset.collapsed).toBe("true");
-    await click(required('button[aria-label="Hide inspector"]'));
-    expect(required("#uml-inspector-pane").dataset.collapsed).toBe("true");
+    expect(container.querySelector("#uml-sidebar-pane")).toBeNull();
+    expect(container.querySelector("#uml-inspector-pane")).toBeNull();
     await click(required('button[aria-label="Close"]'));
     expect(mock.close).toHaveBeenCalledOnce();
     expect(container.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
-  it("publishes SDK citations with semantic context and keeps citations across diagram switches", async () => {
+  it("publishes standard SDK citations without extra context bubbles and keeps citations across diagram switches", async () => {
     const mock = await mount();
     await showSequence();
     await click(required('[data-action="toggle-panel"]', dock()));
@@ -381,22 +380,24 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(dock().querySelectorAll(".item")).toHaveLength(1);
     expect(message.getAttribute("data-cited")).toBe("true");
     const context = mock.scheduleModelContext.mock.calls.at(-1)?.[0];
-    expect(context?.structuredContent).toMatchObject({
-      activeView: { id: "view-checkout-seq" },
-      selection: { elementId: "msg-submit-order", elementKind: "message" },
-      citations: {
-        revision: 1,
-        items: [
-          {
-            ref: 1,
-            locator: elementLocator(
-              "view-checkout-seq",
-              "message",
-              "msg-submit-order",
-            ),
-          },
-        ],
-      },
+    expect(context?.content).toHaveLength(1);
+    expect(context?.structuredContent).toEqual({
+      revision: 1,
+      bundleCid: "bafybundle",
+      citations: [
+        {
+          ref: 1,
+          tag: "[1]",
+          locator: elementLocator(
+            "view-checkout-seq",
+            "message",
+            "msg-submit-order",
+          ),
+          label: "Submit Order",
+          kind: "message",
+          excerpt: "Submit Order",
+        },
+      ],
     });
     await click(required('[data-action="pick"]', dock()));
     await click(required('[role="tablist"] button:first-child'));
@@ -411,8 +412,6 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
 
   it("applies Agent citations, region, numeric focus, panel and picking directives across views", async () => {
     const mock = await mount();
-    await click(required('button[aria-label="Hide outline"]'));
-    await click(required('button[aria-label="Hide inspector"]'));
     const locator = elementLocator(
       "view-checkout-seq",
       "message",
@@ -443,8 +442,6 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(
       required('[role="tab"][aria-selected="true"]').textContent,
     ).toContain("Checkout");
-    expect(required("#uml-sidebar-pane").dataset.collapsed).toBe("false");
-    expect(required("#uml-inspector-pane").dataset.collapsed).toBe("false");
     expect(
       required('main [data-uml-id="msg-submit-order"]').getAttribute(
         "data-selected",
@@ -455,7 +452,7 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(
       mock.scheduleModelContext.mock.calls.at(-1)?.[0]?.structuredContent,
     ).toMatchObject({
-      citations: { items: [{ locator, ref: 8, region }] },
+      citations: [{ locator, ref: 8, region }],
     });
     expect(required(".overlay", dock()).textContent).toContain("8");
     const scroll = vi.spyOn(SVGElement.prototype, "scrollIntoView");
@@ -485,7 +482,7 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(
       mock.scheduleModelContext.mock.calls.at(-1)?.[0]?.structuredContent,
     ).toMatchObject({
-      citations: { items: [{ locator, region: pixelRegion }] },
+      citations: [{ locator, region: pixelRegion }],
     });
     scroll.mockRestore();
     await update(() => {
@@ -543,14 +540,12 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(
       mock.scheduleModelContext.mock.calls.at(-1)?.[0]?.structuredContent,
     ).toMatchObject({
-      citations: {
-        items: [
-          {
-            locator: viewLocator("view-checkout-seq"),
-            region: { x: 0.1, y: 0.2, width: 0.9, height: 0.3, unit: "ratio" },
-          },
-        ],
-      },
+      citations: [
+        {
+          locator: viewLocator("view-checkout-seq"),
+          region: { x: 0.1, y: 0.2, width: 0.9, height: 0.3, unit: "ratio" },
+        },
+      ],
     });
     expect(JSON.stringify(mock.runtime.current.model)).toBe(original);
     expect(dock().querySelectorAll(".item")).toHaveLength(1);
@@ -640,14 +635,11 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
   it("preserves read-only exports, cross-view navigation, locale and explicit close errors", async () => {
     const mock = await mount();
     await showSequence();
-    await click(required('main [data-uml-id="msg-submit-order"]'));
-    expect(required("#uml-inspector-pane").textContent).toContain(
-      "submitOrder",
-    );
-    const crossLink = required(
-      "#uml-inspector-pane button.uml-btn:not([aria-label])",
-    );
-    await click(crossLink);
+    await update(() => {
+      required('main [data-uml-id="msg-submit-order"]').dispatchEvent(
+        new MouseEvent("dblclick", { bubbles: true }),
+      );
+    });
     expect(
       required('[role="tab"][aria-selected="true"]').textContent,
     ).toContain("Order");
@@ -668,5 +660,105 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(required('[role="alert"]').textContent).toContain(
       "Host close failed",
     );
+  });
+
+  it("repositions citation overlays when the canvas viewport style or size changes", async () => {
+    const mock = await mount();
+    await showSequence();
+    const message = required('main [data-uml-id="msg-submit-order"]');
+    let offsetX = 120;
+    const rect = (): DOMRect => ({
+      x: offsetX,
+      y: 80,
+      top: 80,
+      left: offsetX,
+      right: offsetX + 180,
+      bottom: 120,
+      width: 180,
+      height: 40,
+      toJSON: () => ({}),
+    });
+    message.getBoundingClientRect = rect;
+    const locator = elementLocator(
+      "view-checkout-seq",
+      "message",
+      "msg-submit-order",
+    );
+    await update(() => {
+      mock.emit({
+        ...mock.runtime.current,
+        meta: {
+          ...mock.runtime.current.meta,
+          citations: {
+            seq: 1,
+            citations: [{ locator, ref: 1 }],
+            panelOpen: true,
+            scroll: false,
+          },
+        },
+      });
+    });
+    const overlayBox = () =>
+      required<HTMLElement>(".overlay .box-selected", dock()).style.left;
+    expect(overlayBox()).toBe("120px");
+
+    offsetX = 340;
+    await update(() => {
+      required<HTMLElement>("main .uml-canvas-stage").style.transform =
+        "translate(220px, 0px)";
+    });
+    expect(overlayBox()).toBe("340px");
+  });
+
+  it("navigates across views and scrolls to the target when clicking Go to in the citations dock", async () => {
+    const mock = await mount();
+    const seqLocator = elementLocator(
+      "view-checkout-seq",
+      "message",
+      "msg-submit-order",
+    );
+    const stateLocator = elementLocator(
+      "view-order-state",
+      "state",
+      "reserving-stock",
+    );
+    await update(() => {
+      mock.emit({
+        ...mock.runtime.current,
+        meta: {
+          ...mock.runtime.current.meta,
+          citations: {
+            seq: 1,
+            citations: [
+              { locator: stateLocator, ref: 1 },
+              { locator: seqLocator, ref: 2 },
+            ],
+            panelOpen: true,
+            scroll: false,
+          },
+        },
+      });
+    });
+    expect(
+      required('[role="tab"][aria-selected="true"]').textContent,
+    ).toContain("Order");
+    const scroll = vi.spyOn(SVGElement.prototype, "scrollIntoView");
+    scroll.mockClear();
+    await click(
+      required(
+        `.item[data-locator="${seqLocator}"] [data-action="focus"]`,
+        dock(),
+      ),
+    );
+    expect(
+      required('[role="tab"][aria-selected="true"]').textContent,
+    ).toContain("Checkout");
+    expect(
+      required('main [data-uml-id="msg-submit-order"]').getAttribute(
+        "data-selected",
+      ),
+    ).toBe("true");
+    expect(scroll).toHaveBeenCalled();
+    scroll.mockRestore();
   });
 });

@@ -301,18 +301,13 @@ body,
   color: var(--uml-accent);
 }
 
-/* Main 3-Pane Body */
+/* Main Single-Pane Canvas Body */
 .uml-body {
-  --uml-left-width: 220px;
-  --uml-right-width: 288px;
   display: grid;
-  grid-template-columns: var(--uml-left-width) minmax(0, 1fr) var(
-      --uml-right-width
-    );
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  transition: grid-template-columns 0.18s ease;
 }
 
 .uml-sidebar {
@@ -856,24 +851,8 @@ body,
 }
 
 .uml-body > main {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.uml-body > .uml-sidebar {
   grid-column: 1;
   grid-row: 1;
-}
-
-.uml-body > .uml-inspector {
-  grid-column: 3;
-  grid-row: 1;
-}
-
-.uml-inspector-details {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font: inherit;
 }
 
 .uml-studio [data-cited="true"] {

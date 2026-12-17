@@ -202,12 +202,20 @@ export interface StateDiagramCanvasProps {
   selection: UmlSelection | null;
   onSelect: (selection: UmlSelection | null) => void;
   focusSelection?: boolean;
+  focusNonce?: number;
 }
 
 export function StateDiagramCanvas(
   props: StateDiagramCanvasProps,
 ): ReactElement {
-  const { document, view, selection, onSelect, focusSelection = true } = props;
+  const {
+    document,
+    view,
+    selection,
+    onSelect,
+    focusSelection = true,
+    focusNonce = 0,
+  } = props;
   const { t } = useUmlI18n();
   const [flow, setFlow] = useState<ReactFlowInstance<
     UmlFlowNode,
@@ -328,7 +336,13 @@ export function StateDiagramCanvas(
   }, [document, nodes, selection, stateMachine, view]);
 
   useEffect(() => {
-    if (!flow || !selection || !focusSelection) return;
+    if (!flow || !focusSelection) return;
+    if (!selection) {
+      if (focusNonce > 0) {
+        void flow.fitView({ padding: 0.2, duration: 200 });
+      }
+      return;
+    }
     const transition = stateMachine?.transitions.find(
       (item) => item.id === selection.elementId,
     );
@@ -345,7 +359,7 @@ export function StateDiagramCanvas(
         duration: 200,
       });
     }
-  }, [flow, selection, stateMachine, focusSelection]);
+  }, [flow, selection, stateMachine, focusSelection, focusNonce]);
 
   if (!stateMachine) {
     return (
