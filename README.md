@@ -31,7 +31,7 @@ pnpm check
 
 ### IPAB compatibility
 
-The workspace catalog pins `@ipab/viewer-sdk` `0.2.0` (`latest`) alongside the
+The workspace catalog pins `@ipab/viewer-sdk` `0.2.1` (`latest`) alongside the
 published `rc` channel for the remaining core packages: CLI (including Daemon)
 `0.1.0-rc.25`, Bundle and Bundle Builder `0.1.0-rc.15`, IPFS Store
 `0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK `0.1.0-rc.3`, and MCP Apps SDK

@@ -323,15 +323,10 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     ).toBe("dark");
   });
 
-  it("picks numbered DOM citations, syncs local previews, copies refs and disposes selection", async () => {
+  it("picks numbered DOM citations, syncs local previews, focuses rows and disposes selection", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const harness = fakeViewerRuntime(fixture);
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
     await act(async () => {
       disposeView = mountTemplateView(container, harness.runtime) || undefined;
       await Promise.resolve();
@@ -379,13 +374,17 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     await act(async () => {
       shadow
         .querySelector<HTMLButtonElement>(
-          '[data-locator="parameter:name"] [data-action="copy"]',
+          '[data-locator="parameter:name"] [data-action="focus"]',
         )!
         .click();
       shadow.querySelector<HTMLButtonElement>('[data-action="pick"]')!.click();
       await Promise.resolve();
     });
-    expect(writeText).toHaveBeenCalledWith("[2]");
+    expect(
+      shadow
+        .querySelector('[data-locator="parameter:name"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
     await act(async () => {
       const input = container.querySelector<HTMLInputElement>("#param-name")!;
       Object.getOwnPropertyDescriptor(
