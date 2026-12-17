@@ -1,7 +1,4 @@
-import type {
-  ViewerCitationsDirective,
-  ViewerSelectionItem,
-} from "@ipab/viewer-sdk/view";
+import type { WikiModel } from "../shared/model.js";
 
 export function wikiTarget(
   path: string,
@@ -24,36 +21,16 @@ export function citationPage(locator: string): string | null {
   try {
     return decodeURIComponent(match[1]);
   } catch {
-    throw new Error(`Invalid wiki citation locator: ${locator}`);
+    return null;
   }
 }
 
-export function citationFocus(
-  directive: ViewerCitationsDirective,
-  selected: readonly ViewerSelectionItem[],
-): string | undefined {
-  if (typeof directive.focus === "string") return directive.focus;
-  const items = directive.citations ?? selected;
-  if (typeof directive.focus !== "number") {
-    return directive.scroll !== false ? items[0]?.locator : undefined;
-  }
-  // Match the SDK's stable reference allocation before the destination DOM exists.
-  const reserved = new Set(
-    items.flatMap((item) => (item.ref === undefined ? [] : [item.ref])),
-  );
-  const assigned = new Set<number>();
-  const seen = new Set<string>();
-  let next = 1;
-  for (const item of items) {
-    if (seen.has(item.locator)) continue;
-    seen.add(item.locator);
-    let ref = item.ref;
-    if (ref === undefined || assigned.has(ref)) {
-      while (reserved.has(next) || assigned.has(next)) next++;
-      ref = next++;
-    }
-    assigned.add(ref);
-    if (ref === directive.focus) return item.locator;
-  }
-  return undefined;
+export function isWikiCitationValid(
+  locator: string,
+  model: WikiModel | null,
+): boolean {
+  if (!model) return false;
+  const path = citationPage(locator);
+  if (!path) return false;
+  return Object.hasOwn(model.pageIndex, path);
 }

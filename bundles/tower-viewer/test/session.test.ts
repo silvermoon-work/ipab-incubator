@@ -1520,6 +1520,7 @@ describe(
         },
         query: (name: string, args: Record<string, unknown>) =>
           session.query(name, args),
+        setViewState: () => Promise.resolve(session.state()),
         hostContext: {},
         subscribeHostContext: () => () => undefined,
         sendMessage: () => Promise.resolve(),

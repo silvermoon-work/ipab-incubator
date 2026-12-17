@@ -63,6 +63,7 @@ describe("viewer browser entry", { tags: ["unit"] }, () => {
       subscribeHostContext: () => () => {},
       scheduleModelContext: () => Promise.resolve(),
       query: () => Promise.resolve({ content: [] }),
+      setViewState: () => Promise.resolve(runtime.current),
       close: () => Promise.resolve(),
       sendMessage: () => Promise.resolve(),
       createEmbeddedSessionHostBridge() {

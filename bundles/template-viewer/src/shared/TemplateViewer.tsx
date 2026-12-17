@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
-import type { ViewerCitationsDirective } from "@ipab/viewer-sdk/view";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildRenderCommand, type ShellKind } from "./cli-command.js";
 import { buildFileTree, type FileTreeNode } from "./file-tree.js";
 import {
@@ -8,7 +7,10 @@ import {
   orderedParameterNames,
   resolveParameterValues,
   type TemplateBundleViewData,
+  type TemplateDefinition,
   type TemplateParameter,
+  type TemplateViewMode,
+  type TemplateViewState,
 } from "./model.js";
 import {
   renderedFileBytes,
@@ -17,7 +19,29 @@ import {
 } from "./render.js";
 import { buildZipArchive } from "./zip.js";
 
-type ViewMode = "rendered" | "source" | "split";
+function normalizeParameters(
+  definition: TemplateDefinition,
+  incoming: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const defaults = initialParameterInputs(definition);
+  const next: Record<string, string> = {};
+  for (const name of orderedParameterNames(definition)) {
+    next[name] = Object.hasOwn(incoming, name)
+      ? incoming[name]!
+      : defaults[name]!;
+  }
+  return next;
+}
+
+function resolveSelectedPath(
+  data: TemplateBundleViewData,
+  candidate: string | undefined,
+): string {
+  if (candidate && data.files.some((file) => file.outputPath === candidate)) {
+    return candidate;
+  }
+  return data.files[0]?.outputPath ?? "";
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -60,11 +84,18 @@ async function copyText(text: string): Promise<boolean> {
 
 export function TemplateViewer({
   data,
-  citations,
+  viewState,
+  viewStateSeq,
+  onViewStateChange,
+  onRegisterFocusTarget,
   onDomChange,
 }: {
   data: TemplateBundleViewData;
-  citations?: ViewerCitationsDirective | null | undefined;
+  viewState?: TemplateViewState | undefined;
+  viewStateSeq?: number | undefined;
+  onViewStateChange?: ((next: TemplateViewState) => void) | undefined;
+  onRegisterFocusTarget?:
+    ((handler: ((locator: string) => void) | null) => void) | undefined;
   onDomChange?: (() => void) | undefined;
 }) {
   const paramNames = useMemo(
@@ -72,65 +103,88 @@ export function TemplateViewer({
     [data.definition],
   );
   const [inputs, setInputs] = useState<Record<string, string>>(() =>
-    initialParameterInputs(data.definition),
+    viewState
+      ? normalizeParameters(data.definition, viewState.parameters)
+      : initialParameterInputs(data.definition),
   );
-  const [selectedPath, setSelectedPath] = useState<string>(
-    () => data.files[0]?.outputPath ?? "",
+  const [selectedPath, setSelectedPath] = useState<string>(() =>
+    resolveSelectedPath(data, viewState?.selectedPath),
   );
   const [collapsedDirs, setCollapsedDirs] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [viewMode, setViewMode] = useState<ViewMode>("rendered");
+  const [viewMode, setViewMode] = useState<TemplateViewMode>(
+    () => viewState?.viewMode ?? "rendered",
+  );
   const [shell, setShell] = useState<ShellKind>("powershell");
   const [targetDir, setTargetDir] = useState("");
   const [commandStatus, setCommandStatus] = useState<string>("");
   const [fileStatus, setFileStatus] = useState<string>("");
   const [exportStatus, setExportStatus] = useState<string>("");
 
-  useLayoutEffect(() => {
-    if (!citations) return;
-    const focused =
-      typeof citations.focus === "string"
-        ? citations.focus
-        : citations.citations?.find(
-            (item, index) => (item.ref ?? index + 1) === citations.focus,
-          )?.locator;
-    const locators = [
-      ...(citations.citations?.map((item) => item.locator) ?? []),
-      ...(focused ? [focused] : []),
-    ];
-    setCollapsedDirs((previous) => {
-      const next = new Set(previous);
-      for (const dir of previous) {
+  const lastAppliedSeqRef = useRef<number | undefined>(viewStateSeq);
+  useEffect(() => {
+    if (!viewState || viewStateSeq === lastAppliedSeqRef.current) return;
+    lastAppliedSeqRef.current = viewStateSeq;
+    setInputs(normalizeParameters(data.definition, viewState.parameters));
+    setSelectedPath(resolveSelectedPath(data, viewState.selectedPath));
+    setViewMode(viewState.viewMode);
+  }, [data, viewState, viewStateSeq]);
+
+  const revealLocator = useCallback(
+    (locator: string) => {
+      const expandAncestors = (targetPath: string) => {
+        setCollapsedDirs((previous) => {
+          const next = new Set(previous);
+          for (const dir of previous) {
+            if (targetPath.startsWith(`${dir}/`)) {
+              next.delete(dir);
+            }
+          }
+          return next.size === previous.size ? previous : next;
+        });
+      };
+
+      if (locator.startsWith("directory:")) {
+        const dirPath = locator.slice("directory:".length);
         if (
-          locators.some((locator) =>
-            ["file:", "preview:", "source:", "directory:"].some((prefix) =>
-              locator.startsWith(`${prefix}${dir}/`),
-            ),
-          )
+          data.files.some((file) => file.outputPath.startsWith(`${dirPath}/`))
         ) {
-          next.delete(dir);
+          expandAncestors(dirPath);
+        }
+        return;
+      }
+
+      if (locator.startsWith("preview:") || locator.startsWith("source:")) {
+        const path = locator.slice(locator.indexOf(":") + 1);
+        const file = data.files.find((entry) => entry.outputPath === path);
+        if (file) {
+          expandAncestors(path);
+          setSelectedPath(path);
+          if (file.isLiquid) {
+            setViewMode("split");
+          }
+        }
+        return;
+      }
+
+      if (locator.startsWith("file:")) {
+        const path = locator.slice("file:".length);
+        if (data.files.some((entry) => entry.outputPath === path)) {
+          expandAncestors(path);
+          setSelectedPath(path);
         }
       }
-      return next.size === previous.size ? previous : next;
-    });
-    const preview = [focused, ...locators].find(
-      (locator) =>
-        locator?.startsWith("preview:") || locator?.startsWith("source:"),
-    );
-    if (preview) {
-      const path = preview.slice(preview.indexOf(":") + 1);
-      if (data.files.some((file) => file.outputPath === path)) {
-        setSelectedPath(path);
-        setViewMode("split");
-      }
-    } else if (focused?.startsWith("file:")) {
-      const path = focused.slice("file:".length);
-      if (data.files.some((file) => file.outputPath === path)) {
-        setSelectedPath(path);
-      }
-    }
-  }, [citations, data.files]);
+    },
+    [data.files],
+  );
+
+  useEffect(() => {
+    onRegisterFocusTarget?.(revealLocator);
+    return () => {
+      onRegisterFocusTarget?.(null);
+    };
+  }, [onRegisterFocusTarget, revealLocator]);
 
   useEffect(() => {
     onDomChange?.();
@@ -197,8 +251,33 @@ export function TemplateViewer({
     renderedFiles.length > 0;
 
   function updateInput(name: string, value: string) {
-    setInputs((prev) => ({ ...prev, [name]: value }));
+    const nextInputs = { ...inputs, [name]: value };
+    setInputs(nextInputs);
     setExportStatus("");
+    onViewStateChange?.({
+      parameters: nextInputs,
+      selectedPath,
+      viewMode,
+    });
+  }
+
+  function selectFile(outputPath: string) {
+    setSelectedPath(outputPath);
+    setFileStatus("");
+    onViewStateChange?.({
+      parameters: inputs,
+      selectedPath: outputPath,
+      viewMode,
+    });
+  }
+
+  function changeViewMode(nextMode: TemplateViewMode) {
+    setViewMode(nextMode);
+    onViewStateChange?.({
+      parameters: inputs,
+      selectedPath,
+      viewMode: nextMode,
+    });
   }
 
   function toggleDir(dirPath: string) {
@@ -278,8 +357,7 @@ export function TemplateViewer({
                 style={{ paddingLeft: `${22 + depth * 14}px` }}
                 title={entry.file.outputPath}
                 onClick={() => {
-                  setSelectedPath(entry.file.outputPath);
-                  setFileStatus("");
+                  selectFile(entry.file.outputPath);
                 }}
               >
                 <span className="tv-file-path">{node.name}</span>
@@ -303,9 +381,15 @@ export function TemplateViewer({
   }
 
   function resetInputs() {
-    setInputs(initialParameterInputs(data.definition));
+    const defaults = initialParameterInputs(data.definition);
+    setInputs(defaults);
     setTargetDir("");
     setExportStatus("");
+    onViewStateChange?.({
+      parameters: defaults,
+      selectedPath,
+      viewMode,
+    });
   }
 
   async function handleCopyCommand() {
@@ -553,7 +637,7 @@ export function TemplateViewer({
                           type="button"
                           className={viewMode === "rendered" ? "is-active" : ""}
                           onClick={() => {
-                            setViewMode("rendered");
+                            changeViewMode("rendered");
                           }}
                         >
                           Rendered
@@ -562,7 +646,7 @@ export function TemplateViewer({
                           type="button"
                           className={viewMode === "source" ? "is-active" : ""}
                           onClick={() => {
-                            setViewMode("source");
+                            changeViewMode("source");
                           }}
                         >
                           Source
@@ -571,7 +655,7 @@ export function TemplateViewer({
                           type="button"
                           className={viewMode === "split" ? "is-active" : ""}
                           onClick={() => {
-                            setViewMode("split");
+                            changeViewMode("split");
                           }}
                         >
                           Split

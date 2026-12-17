@@ -122,7 +122,14 @@ export function mountWeeklyViewer(
     selection.syncDom();
   });
   const selection = mountViewerSelection(runtime, {
-    strategy: { type: "dom", root: container },
+    strategy: {
+      type: "dom",
+      root: container,
+      isTargetValid: (locator) =>
+        Array.from(container.querySelectorAll("[data-ipab-target]")).some(
+          (node) => node.getAttribute("data-ipab-target") === locator,
+        ),
+    },
     document: doc,
     ...(doc.defaultView ? { window: doc.defaultView } : {}),
     zIndex: { overlay: 20, dock: 30 },

@@ -1,7 +1,7 @@
 # `@ipab/wiki-viewer`
 
 Read-only multi-Markdown Wiki Viewer Bundle for IPAB, powered by
-`@ipab/viewer-sdk@0.1.0`.
+`@ipab/viewer-sdk@0.2.0`.
 
 ## Bundle Schema (`schemas/wiki.json`)
 
@@ -24,26 +24,33 @@ Read-only multi-Markdown Wiki Viewer Bundle for IPAB, powered by
 - `navigate_page` — jump the active wiki view to a page path
 
 All four queries are read-only and visible to both the model and app. The SDK
-provides `load_bundle` for live Bundle replacement and `set_citations` for
-Agent-driven reference highlights, panel expansion, picking and focus. The codec
-has no `save`, and the viewer exposes no write operators.
+provides `load_bundle` for live Bundle replacement, `set_citations` for
+Agent-driven reference highlights, panel expansion, picking and focus, and
+`get_view_state` / `set_view_state` for bidirectional, non-persistent active
+page (`{ activePage }`) synchronization. The codec has no `save`, and the viewer
+exposes no write operators.
 
 ## View and citations
 
-The view uses `bootViewer` and `mountViewerSelection`. Grouped navigation,
-full-text search, TOC, backlinks and page history remain read-only. The top bar
-shows `revision`, `dirty` and `confirmedCid` (full CID on hover).
+The view uses `bootViewer` and `mountViewerSelection` with DOM strategy hooks
+`onFocusTarget` and `isTargetValid`. Grouped navigation, full-text search, TOC,
+backlinks and page history remain read-only. The top bar shows `revision`,
+`dirty` and `confirmedCid` (full CID on hover).
 
 Use the Citations dock to pick headings, paragraphs, code, tables, list items,
 navigation, TOC and backlinks as `[1]`, `[2]` references shared with the Agent.
 DOM targets use `wiki/<encoded-page-path>/<kind>/<encoded-id>` locators, with
 label, kind and excerpt attributes. For example,
-`wiki/overview.md/heading/key-findings` selects that heading. Agent focus on a
-different page first loads the page and expands its navigation group before
-applying the citation directive. The overlay sits below the top bar (18 vs 20),
-while the citation dock sits above it (30). Selection DOM is synchronized after
-rendering and disposed on unmount; loading another Bundle clears stale page
-caches and references.
+`wiki/overview.md/heading/key-findings` selects that heading. Citations on other
+pages are preserved across page navigation (validated by `isTargetValid`) and
+restore their overlay when returning to the page. Both Citations panel Locate
+clicks and Agent `set_citations` focus directives invoke `onFocusTarget` to load
+the page and expand its navigation group before resolving and highlighting the
+DOM target (`scroll: false` suppresses scrolling without suppressing page
+navigation). The overlay sits below the top bar (18 vs 20), while the citation
+dock sits above it (30). Selection DOM is synchronized after rendering and
+disposed on unmount; loading another Bundle clears stale page caches and
+references.
 
 ## Verification
 

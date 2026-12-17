@@ -5,6 +5,8 @@ import {
   canonicalTemplateSchemaCid,
   initialParameterInputs,
   isTemplateBundleViewData,
+  isTemplateCitationTargetValid,
+  isTemplateViewState,
   parseTemplateDefinition,
   resolveParameterValues,
   templateOutputPath,
@@ -306,6 +308,65 @@ describe(
       expect(view.getUint16(eocdOffset + 10, true)).toBe(2);
       const cdOffset = view.getUint32(eocdOffset + 16, true);
       expect(view.getUint32(cdOffset, true)).toBe(0x02014b50);
+    });
+
+    it("validates TemplateViewState and citation target locators", () => {
+      expect(
+        isTemplateViewState({
+          parameters: { name: "demo" },
+          selectedPath: "package.json",
+          viewMode: "rendered",
+        }),
+      ).toBe(true);
+      expect(isTemplateViewState(null)).toBe(false);
+      expect(isTemplateViewState([])).toBe(false);
+      expect(
+        isTemplateViewState({
+          parameters: { name: 123 },
+          selectedPath: "package.json",
+          viewMode: "rendered",
+        }),
+      ).toBe(false);
+      expect(
+        isTemplateViewState({
+          parameters: {},
+          selectedPath: "package.json",
+          viewMode: "invalid",
+        }),
+      ).toBe(false);
+
+      const data = sampleViewData();
+      expect(isTemplateCitationTargetValid(data, "template:metadata")).toBe(
+        true,
+      );
+      expect(isTemplateCitationTargetValid(data, "parameter:name")).toBe(true);
+      expect(isTemplateCitationTargetValid(data, "parameter:missing")).toBe(
+        false,
+      );
+      expect(isTemplateCitationTargetValid(data, "file:package.json")).toBe(
+        true,
+      );
+      expect(isTemplateCitationTargetValid(data, "file:missing.txt")).toBe(
+        false,
+      );
+      expect(isTemplateCitationTargetValid(data, "preview:README.md")).toBe(
+        true,
+      );
+      expect(isTemplateCitationTargetValid(data, "preview:icon.bin")).toBe(
+        false,
+      );
+      expect(isTemplateCitationTargetValid(data, "source:package.json")).toBe(
+        true,
+      );
+      expect(isTemplateCitationTargetValid(data, "source:README.md")).toBe(
+        false,
+      );
+      expect(isTemplateCitationTargetValid(data, "directory:missing")).toBe(
+        false,
+      );
+      expect(isTemplateCitationTargetValid(data, "unknown:locator")).toBe(
+        false,
+      );
     });
 
     it("type-guards TemplateBundleViewData", () => {

@@ -8,16 +8,23 @@ import { createRoot } from "react-dom/client";
 import type { TowerModel } from "../shared/model.js";
 import "./styles.css";
 import { createRuntimeTowerClient } from "./api.js";
-import { Workbench } from "./Workbench.js";
+import { Workbench, type WorkbenchTargetBridge } from "./Workbench.js";
 
 export function mountTowerWorkbench(
   container: HTMLElement,
   runtime: ViewerRuntime<TowerModel>,
 ): () => void {
   const client = createRuntimeTowerClient(runtime);
+  const targetBridge: WorkbenchTargetBridge = {};
   const root = createRoot(container);
   const selection = mountViewerSelection(runtime, {
-    strategy: { type: "dom", root: container },
+    strategy: {
+      type: "dom",
+      root: container,
+      onFocusTarget: (locator, options) =>
+        targetBridge.onFocusTarget?.(locator, options),
+      isTargetValid: (locator) => targetBridge.isTargetValid?.(locator) ?? true,
+    },
     document: container.ownerDocument,
     position: "top-right",
     zIndex: { overlay: 350, dock: 400 },
@@ -37,7 +44,7 @@ export function mountTowerWorkbench(
       pickedCount: (count) => (count > 0 ? `${String(count)} 项引用` : "引用"),
     },
   });
-  root.render(createElement(Workbench, { client, selection }));
+  root.render(createElement(Workbench, { client, selection, targetBridge }));
   return () => {
     selection.dispose();
     root.unmount();

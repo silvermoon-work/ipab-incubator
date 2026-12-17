@@ -89,7 +89,15 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
     };
     root.addEventListener("click", suppressClick, true);
     const controller = mountViewerSelection(runtime, {
-      strategy: { type: "dom", root, onSelectionsChange: setCitationItems },
+      strategy: {
+        type: "dom",
+        root,
+        onSelectionsChange: setCitationItems,
+        isTargetValid: (locator) =>
+          Array.from(root.querySelectorAll("[data-ipab-target]")).some(
+            (node) => node.getAttribute("data-ipab-target") === locator,
+          ),
+      },
       zIndex: { overlay: 40, dock: 60 },
     });
     const focusLocator = (locator: string, scroll: boolean): void => {

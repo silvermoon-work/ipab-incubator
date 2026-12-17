@@ -40,7 +40,11 @@ import {
   layerSlotKey,
 } from "../src/web/layout.js";
 import { mountTowerWorkbench, startTowerWorkbench } from "../src/web/main.js";
-import { Workbench } from "../src/web/Workbench.js";
+import {
+  isTowerTargetValid,
+  Workbench,
+  type WorkbenchTargetBridge,
+} from "../src/web/Workbench.js";
 import type { EmbedOpenResult } from "../src/server/embed-bridge.js";
 import type {
   EmbedDegradedReason,
@@ -175,6 +179,7 @@ function makeRuntime() {
     sendMessage: vi.fn(() => Promise.resolve()),
     createEmbeddedSessionHostBridge: vi.fn(bridgeFactory),
     query,
+    setViewState: vi.fn(() => Promise.resolve(state)),
     close,
   };
   return {
@@ -378,8 +383,18 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
   it("keeps all citation targets annotated, syncs [1]/[2] picking, and applies Agent panel/picking/focus directives", async () => {
     const mock = makeRuntime();
     const client = createRuntimeTowerClient(mock.runtime);
+    const targetBridge: WorkbenchTargetBridge = {};
     const selection = mountViewerSelection(mock.runtime, {
-      strategy: { type: "dom", root: container },
+      strategy: {
+        type: "dom",
+        root: container,
+        onFocusTarget: (locator, options) =>
+          targetBridge.onFocusTarget?.(locator, options),
+        isTargetValid: (locator) =>
+          targetBridge.isTargetValid
+            ? targetBridge.isTargetValid(locator)
+            : true,
+      },
       document,
       zIndex: { overlay: 350, dock: 400 },
       debounceMs: 0,
@@ -387,7 +402,13 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     const sync = vi.spyOn(selection, "syncDom");
     root = createRoot(container);
     act(() => {
-      root!.render(<Workbench client={client} selection={selection} />);
+      root!.render(
+        <Workbench
+          client={client}
+          selection={selection}
+          targetBridge={targetBridge}
+        />,
+      );
     });
     dispose = () => {
       selection.dispose();
@@ -735,12 +756,10 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     );
   });
 
-  it("reveals Agent citations by locator across hidden embeds and tabs, honors scroll:false, and cancels focus on unmount", async () => {
+  it("reveals Agent and panel citations via onFocusTarget across hidden embeds and tabs, honors scroll:false, validates targets, and cancels focus on unmount", async () => {
     const mock = makeRuntime();
-    const client = createRuntimeTowerClient(mock.runtime);
-    root = createRoot(container);
     act(() => {
-      root!.render(<Workbench client={client} />);
+      dispose = mountTowerWorkbench(container, mock.runtime);
     });
     await flush();
     click(button("Blueprint ·"));
@@ -771,6 +790,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
       await act(async () => {
         await new Promise((resolve) => requestAnimationFrame(resolve));
       });
+      await flush();
     };
     await direct({ citations: [{ locator: "blueprint" }], focus: "blueprint" });
     expect(
@@ -800,15 +820,160 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
         .querySelector('[data-slot-key="blueprint"]')
         ?.hasAttribute("hidden"),
     ).toBe(false);
-    await direct({ citations: [{ locator: "session" }], focus: 1 });
+    await direct({
+      citations: [
+        { locator: "session" },
+        { locator: "layer:l1-brief:card" },
+        { locator: "orphan:l0-old" },
+      ],
+      panelOpen: true,
+      focus: 1,
+    });
     expect(
       container
         .querySelector('[data-menu-tab="session"]')
         ?.hasAttribute("hidden"),
     ).toBe(false);
+    // Clicking Locate in the Citations panel also invokes onFocusTarget
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )!.shadowRoot!;
+    const layerCardLocate = shadow.querySelector<HTMLButtonElement>(
+      '.item[data-locator="layer:l1-brief:card"] button[data-action="focus"]',
+    )!;
+    click(layerCardLocate);
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-menu-tab="nav"]')?.hasAttribute("hidden"),
+    ).toBe(false);
+    await direct({ focus: "orphan:l0-old" });
+    await direct({ focus: "layer:l1-brief:empty" });
     await direct({ focus: "missing-target" });
     await direct({ focus: 99 });
     await direct({ panelOpen: true });
+    // Rapid consecutive focus supersedes pending animation frame
+    act(() => {
+      mock.update({
+        ...mock.runtime.current,
+        meta: {
+          ...mock.runtime.current.meta,
+          citations: { seq: ++seq, focus: "embed:blueprint" },
+        },
+      });
+      mock.update({
+        ...mock.runtime.current,
+        meta: {
+          ...mock.runtime.current.meta,
+          citations: { seq: ++seq, focus: "tower" },
+        },
+      });
+    });
+    await flush();
+    // Validate isTowerTargetValid across all locator kinds
+    const reevalModel = createHeteroTowerReevalModel({
+      wikiSchemaCid: "schema-wiki",
+      umlSchemaCid: "schema-uml",
+      weeklySchemaCid: "schema-weekly",
+      blueprintBundleCid: "blueprint-v1",
+      blueprintV2BundleCid: "blueprint-v2",
+      l1BundleCid: "deliverable-1",
+      l1V2BundleCid: "deliverable-1-v2",
+      l2BundleCid: "deliverable-2",
+      l3BundleCid: "deliverable-3",
+    });
+    reevalModel.blueprint.layers[1]!.prompt = "Updated L2 prompt";
+    reevalModel.deliverables["l1-brief"]!.feedback.push({
+      id: "fb-1",
+      createdAt: "2026-12-17T00:00:00.000Z",
+      message: "needs update",
+      resolved: false,
+    });
+    reevalModel.deliverables["orphan-legacy"] = {
+      kind: "tower-layer-meta",
+      version: 3,
+      layerId: "orphan-legacy",
+      title: "Archived",
+      bundleCid: "bafy-old",
+      inlined: false,
+      baseRefs: {},
+      consensusEvents: [],
+      feedback: [],
+    };
+    const reevalSnap = snapshotFromViewState(
+      {
+        model: reevalModel,
+        meta: mock.runtime.current.meta,
+      },
+      {
+        inspections: {
+          "l1-brief": {
+            bundleCid: "deliverable-1-v2",
+            reachable: true,
+            files: [],
+            actualSchemaCid: "schema-wiki",
+            resolvedAppCid: null,
+            appSource: "swarm_default",
+          },
+          "l2-architecture": {
+            bundleCid: "deliverable-2",
+            reachable: true,
+            files: [],
+            actualSchemaCid: "schema-uml",
+            resolvedAppCid: null,
+            appSource: "swarm_default",
+          },
+          "l3-delivery": {
+            bundleCid: "deliverable-3",
+            reachable: true,
+            files: [],
+            actualSchemaCid: "schema-weekly",
+            resolvedAppCid: null,
+            appSource: "swarm_default",
+          },
+        },
+      },
+    );
+    expect(isTowerTargetValid(reevalSnap, "tower")).toBe(true);
+    expect(isTowerTargetValid(reevalSnap, "embed:blueprint:status")).toBe(true);
+    expect(
+      isTowerTargetValid(reevalSnap, "embed:blueprint:layer:l1-brief"),
+    ).toBe(true);
+    expect(
+      isTowerTargetValid(reevalSnap, "embed:blueprint:layer:missing"),
+    ).toBe(false);
+    expect(isTowerTargetValid(reevalSnap, "orphan:orphan-legacy")).toBe(true);
+    expect(isTowerTargetValid(reevalSnap, "orphan:missing")).toBe(false);
+    expect(isTowerTargetValid(reevalSnap, "embed:layer:l1-brief:status")).toBe(
+      true,
+    );
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:card")).toBe(true);
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:empty")).toBe(false);
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:prompt-diff")).toBe(
+      false,
+    );
+    expect(
+      isTowerTargetValid(reevalSnap, "layer:l2-architecture:prompt-diff"),
+    ).toBe(true);
+    expect(isTowerTargetValid(reevalSnap, "layer:l3-delivery:evaluation")).toBe(
+      true,
+    );
+    expect(
+      isTowerTargetValid(reevalSnap, "layer:l2-architecture:base:l1-brief"),
+    ).toBe(true);
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:feedback:fb-1")).toBe(
+      true,
+    );
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:consensus:0")).toBe(
+      true,
+    );
+    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:consensus:99")).toBe(
+      false,
+    );
+    expect(isTowerTargetValid(reevalSnap, "layer:missing")).toBe(false);
+    expect(isTowerTargetValid(reevalSnap, "unknown-locator")).toBe(false);
     act(() => {
       mock.update({
         ...mock.runtime.current,
@@ -820,9 +985,9 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     });
     await flush();
     act(() => {
-      root!.unmount();
+      dispose?.();
     });
-    root = undefined;
+    dispose = undefined;
     expect(mock.listeners.size).toBe(0);
   });
 

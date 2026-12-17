@@ -73,6 +73,19 @@ function harness(initial = model(), hostContext: McpAppHostContext = {}) {
               : { ...initial.full.pages[String(input?.path)] },
       }),
   );
+  const setViewState = vi.fn(
+    (nextViewState: unknown): Promise<ViewerSessionState<WikiModel>> => {
+      state = {
+        ...state,
+        meta: {
+          ...state.meta,
+          viewState: nextViewState,
+          viewStateSeq: (state.meta.viewStateSeq ?? 0) + 1,
+        },
+      };
+      return Promise.resolve(state);
+    },
+  );
   const close = vi.fn(() => Promise.resolve());
   const runtime: ViewerRuntime<WikiModel> = {
     get current() {
@@ -95,12 +108,14 @@ function harness(initial = model(), hostContext: McpAppHostContext = {}) {
       throw new Error("Not used in wiki");
     },
     query,
+    setViewState,
     close,
   };
   return {
     runtime,
     scheduleModelContext,
     query,
+    setViewState,
     close,
     host(next: McpAppHostContext) {
       for (const listener of hostListeners) listener(next);
@@ -720,5 +735,122 @@ describe("wiki citations", { tags: ["unit"] }, () => {
     expect(container.textContent).toContain(
       "revision 1 · dirty false · confirmedCid bundle-b",
     );
+  });
+
+  it("preserves cross-page citations across navigation, restores overlay on return, and navigates on panel Locate or scroll:false focus", async () => {
+    const app = harness();
+    await flush(() => {
+      root.render(<WikiApp runtime={app.runtime} />);
+    });
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )?.shadowRoot;
+    expect(shadow).toBeTruthy();
+
+    // Pick two citations on home.md
+    await flush(() => {
+      app.emit({
+        ...app.runtime.current,
+        meta: {
+          ...app.runtime.current.meta,
+          citations: { seq: 1, picking: true, panelOpen: true },
+        },
+      });
+    });
+    await flush(() => {
+      container.querySelector<HTMLElement>(".wiki-prose h1")?.click();
+      container.querySelector<HTMLElement>(".wiki-prose p")?.click();
+    });
+    expect(shadow?.querySelectorAll(".item")).toHaveLength(2);
+    expect(shadow?.querySelector(".list")?.textContent).toContain("[1]");
+    expect(shadow?.querySelector(".list")?.textContent).toContain("[2]");
+
+    // Stop picking and navigate to other.md
+    await flush(() => {
+      app.emit({
+        ...app.runtime.current,
+        meta: {
+          ...app.runtime.current.meta,
+          citations: { seq: 2, picking: false, panelOpen: true },
+        },
+      });
+    });
+    await click(".wiki-pager-btn[data-dir='next']");
+    expect(element(".wiki-prose").textContent).toContain("Other");
+    expect(app.setViewState).toHaveBeenCalledWith({ activePage: "other.md" });
+
+    // Previous page's citations must be preserved!
+    expect(shadow?.querySelectorAll(".item")).toHaveLength(2);
+    expect(shadow?.querySelector(".list")?.textContent).toContain("[1]");
+    expect(shadow?.querySelector(".list")?.textContent).toContain("[2]");
+
+    // Clicking Locate on [1] (which belongs to home.md) navigates back via onFocusTarget
+    scrollIntoView.mockClear();
+    await flush(() => {
+      const locateBtn = shadow?.querySelector<HTMLButtonElement>(
+        ".item button[title*='Locate'], .item .locate, .item button",
+      );
+      const buttons = Array.from(
+        shadow?.querySelectorAll<HTMLButtonElement>(".item button") ?? [],
+      );
+      const focusBtn =
+        buttons.find((btn) =>
+          (btn.getAttribute("aria-label") ?? btn.title)
+            .toLowerCase()
+            .includes("locate"),
+        ) ?? locateBtn;
+      focusBtn?.click();
+    });
+    expect(element(".wiki-prose").textContent).toContain("Original body");
+    expect(shadow?.querySelectorAll(".item")).toHaveLength(2);
+
+    // Agent set_citations with scroll: false still navigates across pages without scrolling,
+    // and invalid locators are pruned by isTargetValid.
+    scrollIntoView.mockClear();
+    const otherHeading = wikiTarget(
+      "other.md",
+      "heading",
+      "details",
+      "Details",
+    )["data-ipab-target"];
+    await flush(() => {
+      app.emit({
+        ...app.runtime.current,
+        meta: {
+          ...app.runtime.current.meta,
+          citations: {
+            seq: 3,
+            citations: [
+              { locator: otherHeading, ref: 1 },
+              { locator: "wiki/nonexistent.md/heading/gone", ref: 2 },
+            ],
+            focus: 1,
+            scroll: false,
+            panelOpen: true,
+          },
+        },
+      });
+    });
+    expect(element(".wiki-prose").textContent).toContain("Details");
+    expect(
+      scrollIntoView.mock.contexts.some(
+        (el) => el instanceof HTMLElement && el.id === "details",
+      ),
+    ).toBe(false);
+    expect(shadow?.querySelectorAll(".item")).toHaveLength(1);
+    expect(shadow?.querySelector(".list")?.textContent).toContain("[1]");
+
+    // Agent viewState update navigates without polling
+    await flush(() => {
+      app.emit({
+        ...app.runtime.current,
+        meta: {
+          ...app.runtime.current.meta,
+          viewState: { activePage: "home.md" },
+          viewStateSeq: (app.runtime.current.meta.viewStateSeq ?? 0) + 1,
+        },
+      });
+    });
+    expect(element(".wiki-prose").textContent).toContain("Original body");
   });
 });

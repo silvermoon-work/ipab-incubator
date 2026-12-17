@@ -253,7 +253,14 @@ export function mountBug(
     selection.syncDom();
   });
   const selection = mountViewerSelection(runtime, {
-    strategy: { type: "dom", root: report },
+    strategy: {
+      type: "dom",
+      root: report,
+      isTargetValid: (locator) =>
+        Array.from(report.querySelectorAll("[data-ipab-target]")).some(
+          (node) => node.getAttribute("data-ipab-target") === locator,
+        ),
+    },
     document: doc,
     ...(doc.defaultView ? { window: doc.defaultView } : {}),
     zIndex: { overlay: 20, dock: 30 },

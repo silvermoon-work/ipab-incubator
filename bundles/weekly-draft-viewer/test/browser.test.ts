@@ -31,7 +31,7 @@ const initial: Draft = {
 const cleanups: Array<() => void> = [];
 
 function setup(draft: Draft = initial, meta: Partial<ViewerSessionMeta> = {}) {
-  const dom = new JSDOM(html);
+  const dom = new JSDOM(html, { url: "http://localhost/" });
   vi.stubGlobal("Node", dom.window.Node);
   vi.stubGlobal("Element", dom.window.Element);
   let state: ViewerSessionState<Draft> = {
@@ -73,6 +73,7 @@ function setup(draft: Draft = initial, meta: Partial<ViewerSessionMeta> = {}) {
       throw new Error("Not used");
     },
     query,
+    setViewState: () => Promise.resolve(state),
     close: () => Promise.resolve(),
   };
   const container = dom.window.document.getElementById("app")!;
@@ -165,13 +166,18 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
     expect(ui.query).not.toHaveBeenCalled();
     expect(ui.runtime).not.toHaveProperty("apply");
     expect(ui.runtime).not.toHaveProperty("save");
-    expect(mountViewerSelection).toHaveBeenLastCalledWith(
-      ui.runtime,
-      expect.objectContaining({
-        strategy: { type: "dom", root: ui.byId("app") },
-        zIndex: { overlay: 20, dock: 30 },
-      }),
-    );
+    const lastCall = vi.mocked(mountViewerSelection).mock.lastCall;
+    expect(lastCall?.[0]).toBe(ui.runtime);
+    expect(lastCall?.[1]?.strategy).toMatchObject({
+      type: "dom",
+      root: ui.byId("app"),
+    });
+    expect(
+      lastCall?.[1]?.strategy.type === "dom"
+        ? typeof lastCall[1].strategy.isTargetValid
+        : undefined,
+    ).toBe("function");
+    expect(lastCall?.[1]?.zIndex).toEqual({ overlay: 20, dock: 30 });
   });
 
   it("renders blank and cleared attribution states, refreshes after Agent writes, save and close", () => {

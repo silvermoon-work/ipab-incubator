@@ -255,6 +255,14 @@ export const navigatePageQuery: ViewerQuery<
   },
 };
 
+export const wikiViewStateSchema = z
+  .object({
+    activePage: z.string().min(1).max(512),
+  })
+  .strict();
+
+export type WikiViewState = z.infer<typeof wikiViewStateSchema>;
+
 export const wikiViewer = defineViewer<WikiModel>({
   name: "ipab-wiki-viewer",
   version: "0.1.0",
@@ -265,6 +273,12 @@ export const wikiViewer = defineViewer<WikiModel>({
     read_page: readPageQuery,
     search_wiki: searchWikiQuery,
     navigate_page: navigatePageQuery,
+  },
+  viewState: {
+    schema: wikiViewStateSchema,
+    initial: (model: Readonly<WikiModel>) => ({ activePage: model.home }),
+    description:
+      "Currently active wiki page path displayed in the viewer (e.g. overview.md).",
   },
   views: [
     {

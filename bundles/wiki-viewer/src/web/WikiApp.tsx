@@ -16,7 +16,7 @@ import {
   type McpAppHostContext,
   type ViewerRuntime,
 } from "@ipab/viewer-sdk/view";
-import { citationFocus, citationPage, wikiTarget } from "./citations.js";
+import { citationPage, isWikiCitationValid, wikiTarget } from "./citations.js";
 import {
   isWikiModel,
   isWikiPageRecord,
@@ -288,6 +288,22 @@ function CodePageView({ page }: { readonly page: WikiPageRecord }) {
   );
 }
 
+function readActivePageViewState(
+  viewState: unknown,
+  model: WikiModel,
+): string | null {
+  if (typeof viewState !== "object" || viewState === null) return null;
+  const activePage = (viewState as { readonly activePage?: unknown })
+    .activePage;
+  if (
+    typeof activePage === "string" &&
+    Object.hasOwn(model.pageIndex, activePage)
+  ) {
+    return activePage;
+  }
+  return null;
+}
+
 export interface WikiAppProps {
   readonly runtime: ViewerRuntime<WikiModel>;
 }
@@ -297,24 +313,35 @@ export function WikiApp({ runtime }: WikiAppProps) {
   const sessionStateRef = useRef(sessionState);
   sessionStateRef.current = sessionState;
   const selectionRef = useRef<ViewerSelectionController | null>(null);
-  const selectionListenerRef = useRef<((state: unknown) => void) | null>(null);
-  const lastCitationSeqRef = useRef(0);
+  const pendingCommitResolversRef = useRef<Array<() => void>>([]);
+  const [, setCommitTick] = useState(0);
   const [model, setModel] = useState<WikiModel | null>(() =>
     isWikiModel(runtime.current.model) ? runtime.current.model : null,
   );
+  const modelRef = useRef<WikiModel | null>(model);
+  modelRef.current = model;
   const [error, setError] = useState<string>(() =>
     isWikiModel(runtime.current.model) ? "" : "Invalid wiki bundle payload.",
   );
   const [theme, setTheme] = useState<"light" | "dark">(() =>
     detectInitialTheme(runtime.hostContext),
   );
-  const [activePath, setActivePath] = useState<string>(() =>
-    isWikiModel(runtime.current.model) ? runtime.current.model.home : "",
-  );
+  const [activePath, setActivePath] = useState<string>(() => {
+    if (!isWikiModel(runtime.current.model)) return "";
+    return (
+      readActivePageViewState(
+        runtime.current.meta.viewState,
+        runtime.current.model,
+      ) ?? runtime.current.model.home
+    );
+  });
+  const activePathRef = useRef<string>(activePath);
+  activePathRef.current = activePath;
   const [navHistory, setNavHistory] = useState<NavHistoryState>(() =>
-    createNavHistory(
-      isWikiModel(runtime.current.model) ? runtime.current.model.home : "",
-    ),
+    createNavHistory(activePath),
+  );
+  const lastViewStateSeqRef = useRef<number>(
+    runtime.current.meta.viewStateSeq ?? 0,
   );
   const [pageCache, setPageCache] = useState<
     Readonly<Record<string, WikiPageRecord>>
@@ -432,14 +459,22 @@ export function WikiApp({ runtime }: WikiAppProps) {
       setSessionState(next);
       if (isWikiModel(next.model)) {
         const nextModel = next.model;
+        modelRef.current = nextModel;
         setModel(nextModel);
         setError("");
         const replaced =
           next.meta.revision !== previous.meta.revision ||
           next.meta.bundle.cid !== previous.meta.bundle.cid;
+        const nextViewStateSeq = next.meta.viewStateSeq ?? 0;
+        const viewStatePath = readActivePageViewState(
+          next.meta.viewState,
+          nextModel,
+        );
         if (replaced) {
+          lastViewStateSeqRef.current = nextViewStateSeq;
           setPageCache({ [nextModel.initialPage.path]: nextModel.initialPage });
           setActivePath(nextModel.home);
+          activePathRef.current = nextModel.home;
           setNavHistory(createNavHistory(nextModel.home));
           setCollapsedGroups(
             Object.fromEntries(
@@ -455,11 +490,21 @@ export function WikiApp({ runtime }: WikiAppProps) {
             ...prev,
             [nextModel.initialPage.path]: nextModel.initialPage,
           }));
+          if (nextViewStateSeq > lastViewStateSeqRef.current) {
+            lastViewStateSeqRef.current = nextViewStateSeq;
+            if (viewStatePath && viewStatePath !== activePathRef.current) {
+              void applyPageNavigationRef.current(viewStatePath, {
+                notifyServer: false,
+                recordHistory: true,
+              });
+            }
+          }
         }
         setActivePath((prev) => {
           const resolved = Object.hasOwn(nextModel.pageIndex, prev)
             ? prev
             : nextModel.home;
+          activePathRef.current = resolved;
           if (navHistoryRef.current.entries.length === 0) {
             setNavHistory(createNavHistory(resolved));
           }
@@ -511,19 +556,26 @@ export function WikiApp({ runtime }: WikiAppProps) {
     }
   }, []);
 
-  const expandGroupForPath = useCallback(
-    (targetPath: string) => {
-      if (!model) return;
-      for (const group of model.nav) {
-        if (group.items.some((item) => item.path === targetPath)) {
-          setCollapsedGroups((prev) =>
-            prev[group.id] ? { ...prev, [group.id]: false } : prev,
-          );
-          break;
-        }
+  const expandGroupForPath = useCallback((targetPath: string) => {
+    const currentModel = modelRef.current;
+    if (!currentModel) return;
+    for (const group of currentModel.nav) {
+      if (group.items.some((item) => item.path === targetPath)) {
+        setCollapsedGroups((prev) =>
+          prev[group.id] ? { ...prev, [group.id]: false } : prev,
+        );
+        break;
       }
-    },
-    [model],
+    }
+  }, []);
+
+  const waitForCommit = useCallback(
+    () =>
+      new Promise<void>((resolve) => {
+        pendingCommitResolversRef.current.push(resolve);
+        setCommitTick((tick) => tick + 1);
+      }),
+    [],
   );
 
   const applyPageNavigation = useCallback(
@@ -534,16 +586,23 @@ export function WikiApp({ runtime }: WikiAppProps) {
         readonly restoreScrollTop?: number | undefined;
         readonly notifyServer?: boolean | undefined;
         readonly recordHistory?: boolean | undefined;
+        readonly scroll?: boolean | undefined;
+        readonly closeMobileSidebar?: boolean | undefined;
       } = {},
-    ) => {
-      if (!model || !Object.hasOwn(model.pageIndex, targetPath)) return;
+    ): Promise<void> => {
+      const currentModel = modelRef.current;
+      if (!currentModel || !Object.hasOwn(currentModel.pageIndex, targetPath)) {
+        return Promise.resolve();
+      }
       const {
         fragment,
         restoreScrollTop,
         notifyServer = true,
         recordHistory = true,
+        scroll = true,
+        closeMobileSidebar = true,
       } = options;
-      const isSamePage = targetPath === activePath;
+      const isSamePage = targetPath === activePathRef.current;
       const currentScrollTop = mainScrollRef.current?.scrollTop ?? 0;
 
       if (recordHistory) {
@@ -558,14 +617,20 @@ export function WikiApp({ runtime }: WikiAppProps) {
 
       const cached = pageCacheRef.current[targetPath];
       setActivePath(targetPath);
+      activePathRef.current = targetPath;
       setPageLoadError("");
       expandGroupForPath(targetPath);
 
-      if (typeof window !== "undefined" && window.innerWidth < 820) {
+      if (
+        closeMobileSidebar &&
+        typeof window !== "undefined" &&
+        window.innerWidth < 820
+      ) {
         setSidebarOpen(false);
       }
 
       const applyScroll = () => {
+        if (!scroll) return;
         if (fragment) {
           requestAnimationFrame(() => {
             scrollToHeading(fragment);
@@ -591,10 +656,20 @@ export function WikiApp({ runtime }: WikiAppProps) {
         setLoadingPath(targetPath);
       }
 
+      if (
+        notifyServer &&
+        readActivePageViewState(
+          sessionStateRef.current.meta.viewState,
+          currentModel,
+        ) !== targetPath
+      ) {
+        void runtime.setViewState({ activePage: targetPath }).catch(() => {});
+      }
+
       const toolName = notifyServer ? "navigate_page" : "read_page";
       const requestRevision = runtime.current.meta.revision;
       if (!cached || notifyServer) {
-        void runtime
+        const request = runtime
           .query(toolName, { path: targetPath })
           .then((result) => {
             if (runtime.current.meta.revision !== requestRevision) return;
@@ -624,14 +699,21 @@ export function WikiApp({ runtime }: WikiAppProps) {
               );
             }
           });
+        if (!cached) {
+          return request;
+        }
       }
+      return Promise.resolve();
     },
-    [model, activePath, expandGroupForPath, runtime, scrollToHeading],
+    [expandGroupForPath, runtime, scrollToHeading],
   );
+
+  const applyPageNavigationRef = useRef(applyPageNavigation);
+  applyPageNavigationRef.current = applyPageNavigation;
 
   const navigateTo = useCallback(
     (targetPath: string, fragment?: string, notifyServer = true) => {
-      applyPageNavigation(targetPath, {
+      void applyPageNavigation(targetPath, {
         fragment,
         notifyServer,
         recordHistory: true,
@@ -640,70 +722,69 @@ export function WikiApp({ runtime }: WikiAppProps) {
     [applyPageNavigation],
   );
 
+  const handleFocusTarget = useCallback(
+    async (locator: string) => {
+      const currentModel = modelRef.current;
+      const path = citationPage(locator);
+      if (
+        !path ||
+        !currentModel ||
+        !Object.hasOwn(currentModel.pageIndex, path)
+      ) {
+        return;
+      }
+      setSidebarOpen(true);
+      setTocOpen(true);
+      setSearchQuery("");
+      expandGroupForPath(path);
+      if (path !== activePathRef.current || !pageCacheRef.current[path]) {
+        await applyPageNavigationRef.current(path, {
+          notifyServer: true,
+          recordHistory: path !== activePathRef.current,
+          scroll: false,
+          closeMobileSidebar: false,
+        });
+      }
+      await waitForCommit();
+    },
+    [expandGroupForPath, waitForCommit],
+  );
+
+  const handleFocusTargetRef = useRef(handleFocusTarget);
+  handleFocusTargetRef.current = handleFocusTarget;
+
   useEffect(() => {
-    const selection = mountViewerSelection(
-      {
-        // Deliver session updates after React has mounted the cited page's DOM.
-        current: { meta: { ...runtime.current.meta, citations: null } },
-        scheduleModelContext: (params, options) =>
-          runtime.scheduleModelContext(params, options),
-        subscribe(listener) {
-          selectionListenerRef.current = listener;
-          return () => {
-            selectionListenerRef.current = null;
-          };
-        },
+    const selection = mountViewerSelection(runtime, {
+      strategy: {
+        type: "dom",
+        root: shellRef.current ?? document,
+        onFocusTarget: (locator) => handleFocusTargetRef.current(locator),
+        isTargetValid: (locator) =>
+          isWikiCitationValid(locator, modelRef.current),
       },
-      {
-        strategy: { type: "dom", root: shellRef.current ?? document },
-        zIndex: { overlay: 18, dock: 30 },
-      },
-    );
+      zIndex: { overlay: 18, dock: 30 },
+    });
     selectionRef.current = selection;
     return () => {
       selection.dispose();
       selectionRef.current = null;
+      const resolvers = pendingCommitResolversRef.current;
+      pendingCommitResolversRef.current = [];
+      for (const resolve of resolvers) {
+        resolve();
+      }
     };
   }, [runtime]);
 
   useEffect(() => {
-    const directive = sessionState.meta.citations;
-    if (directive && directive.seq > lastCitationSeqRef.current) {
-      const locator = citationFocus(
-        directive,
-        selectionRef.current?.getSnapshot().items ?? [],
-      );
-      const path = locator ? citationPage(locator) : null;
-      if (path && model && Object.hasOwn(model.pageIndex, path)) {
-        if (path !== activePath) {
-          setSidebarOpen(true);
-          setTocOpen(true);
-          setSearchQuery("");
-          navigateTo(path);
-          return;
-        }
-        const group = model.nav.find((group) =>
-          group.items.some((item) => item.path === path),
-        );
-        if (
-          !sidebarOpen ||
-          !tocOpen ||
-          searchQuery ||
-          (group && collapsedGroups[group.id])
-        ) {
-          setSidebarOpen(true);
-          setTocOpen(true);
-          setSearchQuery("");
-          expandGroupForPath(path);
-          return;
-        }
-        expandGroupForPath(path);
-        if (!activePage || loadingPath === path) return;
-      }
-      lastCitationSeqRef.current = directive.seq;
-    }
-    selectionListenerRef.current?.(sessionState);
     selectionRef.current?.syncDom();
+    const resolvers = pendingCommitResolversRef.current;
+    if (resolvers.length > 0) {
+      pendingCommitResolversRef.current = [];
+      for (const resolve of resolvers) {
+        resolve();
+      }
+    }
   });
 
   const stepHistory = useCallback(
@@ -716,7 +797,7 @@ export function WikiApp({ runtime }: WikiAppProps) {
       );
       if (!stepped.entry) return;
       setNavHistory(stepped.state);
-      applyPageNavigation(stepped.entry.path, {
+      void applyPageNavigation(stepped.entry.path, {
         fragment: stepped.entry.fragment,
         restoreScrollTop: stepped.entry.scrollTop,
         notifyServer: true,

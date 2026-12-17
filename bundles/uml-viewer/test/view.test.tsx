@@ -105,6 +105,7 @@ function createMockViewerRuntime(doc: UmlDocument) {
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
     query: vi.fn(() => Promise.resolve({ content: [] })),
+    setViewState: vi.fn(() => Promise.resolve(state)),
     close: vi.fn(() => Promise.resolve()),
   };
 

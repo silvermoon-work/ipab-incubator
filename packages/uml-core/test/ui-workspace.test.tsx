@@ -87,6 +87,7 @@ function createRuntime(doc = createOrderCheckoutSampleDocument()) {
     close,
     sendMessage: vi.fn(() => Promise.resolve()),
     query: vi.fn(() => Promise.resolve({ content: [] })),
+    setViewState: vi.fn(() => Promise.resolve(state)),
     createEmbeddedSessionHostBridge() {
       throw new Error("Not used by UML viewer");
     },

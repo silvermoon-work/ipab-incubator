@@ -8,9 +8,11 @@ import {
 import { z } from "zod";
 import templateSchema from "../../schemas/template.json" with { type: "json" };
 import {
+  initialTemplateViewState,
   isTemplateBundleViewData,
   orderedParameterNames,
   type TemplateBundleViewData,
+  type TemplateViewState,
 } from "../shared/model.js";
 import { loadTemplateBundle } from "./load.js";
 
@@ -29,6 +31,14 @@ export const templateViewDataModel: SchemaParser<TemplateBundleViewData> = {
     return value;
   },
 };
+
+export const templateViewStateSchema: z.ZodType<TemplateViewState> = z
+  .object({
+    parameters: z.record(z.string(), z.string()),
+    selectedPath: z.string(),
+    viewMode: z.enum(["rendered", "source", "split"]),
+  })
+  .strict();
 
 const emptyInputSchema = z.object({}).strict();
 
@@ -107,6 +117,12 @@ export const templateViewer = defineViewer<TemplateBundleViewData>({
   queries: {
     show_template: showTemplateQuery,
     read_template: readTemplateQuery,
+  },
+  viewState: {
+    schema: templateViewStateSchema,
+    initial: initialTemplateViewState,
+    description:
+      "Template preview parameters (string inputs for Liquid rendering), currently selected output file path, and preview viewMode ('rendered' | 'source' | 'split').",
   },
   views: [
     {

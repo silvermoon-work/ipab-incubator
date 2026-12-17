@@ -301,6 +301,86 @@ export function resolveParameterValues(
     : { ok: false, values, errors };
 }
 
+export type TemplateViewMode = "rendered" | "source" | "split";
+
+export interface TemplateViewState {
+  readonly parameters: Readonly<Record<string, string>>;
+  readonly selectedPath: string;
+  readonly viewMode: TemplateViewMode;
+}
+
+export function initialTemplateViewState(
+  data: TemplateBundleViewData,
+): TemplateViewState {
+  return {
+    parameters: initialParameterInputs(data.definition),
+    selectedPath: data.files[0]?.outputPath ?? "",
+    viewMode: "rendered",
+  };
+}
+
+export function isTemplateViewState(
+  value: unknown,
+): value is TemplateViewState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.selectedPath !== "string" ||
+    (record.viewMode !== "rendered" &&
+      record.viewMode !== "source" &&
+      record.viewMode !== "split") ||
+    !record.parameters ||
+    typeof record.parameters !== "object" ||
+    Array.isArray(record.parameters)
+  ) {
+    return false;
+  }
+  for (const val of Object.values(record.parameters)) {
+    if (typeof val !== "string") return false;
+  }
+  return true;
+}
+
+export function isTemplateCitationTargetValid(
+  data: TemplateBundleViewData,
+  locator: string,
+): boolean {
+  if (locator === "template:metadata") return true;
+  if (locator.startsWith("parameter:")) {
+    const name = locator.slice("parameter:".length);
+    return Object.hasOwn(data.definition.parameters, name);
+  }
+  if (locator.startsWith("directory:")) {
+    const dir = locator.slice("directory:".length);
+    return (
+      dir.length > 0 &&
+      data.files.some((file) => file.outputPath.startsWith(`${dir}/`))
+    );
+  }
+  if (locator.startsWith("file:")) {
+    const path = locator.slice("file:".length);
+    return data.files.some((file) => file.outputPath === path);
+  }
+  if (locator.startsWith("preview:")) {
+    const path = locator.slice("preview:".length);
+    return data.files.some(
+      (file) =>
+        file.outputPath === path && !file.truncated && file.encoding === "utf8",
+    );
+  }
+  if (locator.startsWith("source:")) {
+    const path = locator.slice("source:".length);
+    return data.files.some(
+      (file) =>
+        file.outputPath === path &&
+        file.isLiquid &&
+        !file.truncated &&
+        file.encoding === "utf8",
+    );
+  }
+  return false;
+}
+
 export function isTemplateBundleViewData(
   value: unknown,
 ): value is TemplateBundleViewData {

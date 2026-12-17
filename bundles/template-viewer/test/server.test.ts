@@ -190,17 +190,28 @@ describe(
           "read_template",
           "load_bundle",
           "set_citations",
+          "get_view_state",
+          "set_view_state",
           "session_state",
           "close",
           "session_suspend",
         ]);
         expect(tools.map((tool) => tool.name)).not.toContain("save");
-        for (const name of ["show_template", "read_template"]) {
+        for (const name of [
+          "show_template",
+          "read_template",
+          "get_view_state",
+        ]) {
           expect(tools.find((tool) => tool.name === name)).toMatchObject({
             annotations: { readOnlyHint: true },
             _meta: { ui: { visibility: ["model", "app"] } },
           });
         }
+        expect(
+          tools.find((tool) => tool.name === "set_view_state"),
+        ).toMatchObject({
+          _meta: { ui: { visibility: ["model", "app"] } },
+        });
         for (const name of ["load_bundle", "set_citations"]) {
           expect(tools.find((tool) => tool.name === name)).toMatchObject({
             _meta: { ui: { visibility: ["model"] } },
@@ -233,6 +244,52 @@ describe(
         expect(read.isError).not.toBe(true);
         expect(read.structuredContent).toMatchObject({
           model: { title: "Demo Template" },
+        });
+
+        const initialView = await client.callTool({
+          name: "get_view_state",
+          arguments: {},
+        });
+        expect(initialView.isError).not.toBe(true);
+        expect(initialView.structuredContent).toMatchObject({
+          viewState: {
+            parameters: { name: "my-project", description: "" },
+            selectedPath: "README.md",
+            viewMode: "rendered",
+          },
+          viewStateSeq: 0,
+        });
+
+        const updatedView = await client.callTool({
+          name: "set_view_state",
+          arguments: {
+            state: {
+              parameters: {
+                name: "demo-app",
+                description: "Agent preview description",
+              },
+              selectedPath: "package.json",
+              viewMode: "split",
+            },
+          },
+        });
+        expect(updatedView.isError).not.toBe(true);
+        expect(updatedView.structuredContent).toMatchObject({
+          viewState: {
+            parameters: {
+              name: "demo-app",
+              description: "Agent preview description",
+            },
+            selectedPath: "package.json",
+            viewMode: "split",
+          },
+          viewStateSeq: 1,
+        });
+        expect(session.state().meta).toMatchObject({
+          revision: 0,
+          dirty: false,
+          confirmedCid: SAMPLE_CID,
+          viewStateSeq: 1,
         });
 
         const cited = await client.callTool({

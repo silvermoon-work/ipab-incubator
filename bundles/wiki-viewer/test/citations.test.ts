@@ -1,30 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { citationFocus, citationPage } from "../src/web/citations.js";
+import { buildWikiModel, toLightWikiModel } from "../src/shared/wiki-index.js";
+import {
+  citationPage,
+  isWikiCitationValid,
+  wikiTarget,
+} from "../src/web/citations.js";
 
-describe("citation directives", { tags: ["unit"] }, () => {
-  it("resolves explicit focus, reserved references, duplicates and panel-only directives", () => {
-    expect(
-      citationFocus({ seq: 1, focus: "wiki/home.md/heading/home" }, []),
-    ).toBe("wiki/home.md/heading/home");
-    const citations = [
-      { locator: "first", ref: 2 },
-      { locator: "first", ref: 4 },
-      { locator: "second", ref: 2 },
-      { locator: "third" },
-    ];
-    expect(citationFocus({ seq: 1, citations, focus: 1 }, [])).toBe("second");
-    expect(citationFocus({ seq: 1, citations, focus: 3 }, [])).toBe("third");
-    expect(citationFocus({ seq: 1, citations, focus: 99 }, [])).toBeUndefined();
-    expect(
-      citationFocus({ seq: 1, citations, scroll: false }, []),
-    ).toBeUndefined();
-    expect(citationFocus({ seq: 1 }, [])).toBeUndefined();
-    expect(citationPage("wiki/docs%2Fhello%20world.md/heading/hello")).toBe(
+describe("citation helpers", { tags: ["unit"] }, () => {
+  it("parses wiki citation pages and validates locators against the wiki model", () => {
+    const model = toLightWikiModel(
+      buildWikiModel({
+        cid: "cit-test",
+        manifest: { title: "Wiki", home: "docs/hello world.md" },
+        files: [
+          { path: "docs/hello world.md", content: "# Hello", sizeBytes: 7 },
+        ],
+      }),
+    );
+
+    const target = wikiTarget(
+      "docs/hello world.md",
+      "heading",
+      "hello",
+      "Hello",
+    );
+    expect(citationPage(target["data-ipab-target"])).toBe(
       "docs/hello world.md",
     );
     expect(citationPage("external-locator")).toBeNull();
-    expect(() => citationPage("wiki/%broken/heading/x")).toThrow(
-      /Invalid wiki citation/,
-    );
+    expect(citationPage("wiki/%broken/heading/x")).toBeNull();
+
+    expect(isWikiCitationValid(target["data-ipab-target"], model)).toBe(true);
+    expect(isWikiCitationValid("wiki/missing.md/heading/x", model)).toBe(false);
+    expect(isWikiCitationValid("external-locator", model)).toBe(false);
+    expect(isWikiCitationValid("wiki/%broken/heading/x", model)).toBe(false);
+    expect(isWikiCitationValid(target["data-ipab-target"], null)).toBe(false);
   });
 });

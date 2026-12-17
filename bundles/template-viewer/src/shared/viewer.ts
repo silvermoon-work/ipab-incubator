@@ -1,17 +1,23 @@
 import { createElement, type ReactElement } from "react";
-import type { ViewerCitationsDirective } from "@ipab/viewer-sdk/view";
-import { isTemplateBundleViewData } from "./model.js";
+import { isTemplateBundleViewData, type TemplateViewState } from "./model.js";
 import { TemplateViewer } from "./TemplateViewer.js";
 
 export type TemplateViewerComponent = (props: {
   readonly data: unknown;
-  readonly citations?: ViewerCitationsDirective | null | undefined;
+  readonly viewState?: TemplateViewState | undefined;
+  readonly viewStateSeq?: number | undefined;
+  readonly onViewStateChange?: ((next: TemplateViewState) => void) | undefined;
+  readonly onRegisterFocusTarget?:
+    ((handler: ((locator: string) => void) | null) => void) | undefined;
   readonly onDomChange?: (() => void) | undefined;
 }) => ReactElement;
 
 export const viewer: TemplateViewerComponent = ({
   data,
-  citations,
+  viewState,
+  viewStateSeq,
+  onViewStateChange,
+  onRegisterFocusTarget,
   onDomChange,
 }) => {
   if (!isTemplateBundleViewData(data)) {
@@ -21,5 +27,12 @@ export const viewer: TemplateViewerComponent = ({
       "Invalid template viewer payload.",
     );
   }
-  return createElement(TemplateViewer, { data, citations, onDomChange });
+  return createElement(TemplateViewer, {
+    data,
+    viewState,
+    viewStateSeq,
+    onViewStateChange,
+    onRegisterFocusTarget,
+    onDomChange,
+  });
 };

@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState } from "react";
+import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
@@ -12,7 +12,10 @@ import {
 } from "@ipab/viewer-sdk/view";
 import {
   isTemplateBundleViewData,
+  isTemplateCitationTargetValid,
+  isTemplateViewState,
   type TemplateBundleViewData,
+  type TemplateViewState,
 } from "../shared/model.js";
 import { viewer } from "../shared/viewer.js";
 
@@ -45,11 +48,33 @@ export interface McpTemplateAppProps {
 export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const selectionRef = useRef<ViewerSelectionController | null>(null);
-  const [meta, setMeta] = useState(runtime.current.meta);
-  const [data, setData] = useState<TemplateBundleViewData | null>(() =>
+  const focusTargetRef = useRef<((locator: string) => void) | null>(null);
+  const dataRef = useRef<TemplateBundleViewData | null>(
     isTemplateBundleViewData(runtime.current.model)
       ? runtime.current.model
       : null,
+  );
+  const inFlightViewStateCountRef = useRef(0);
+  const latestRemoteViewStateRef = useRef<{
+    readonly state: TemplateViewState;
+    readonly seq: number;
+  } | null>(
+    isTemplateViewState(runtime.current.meta.viewState)
+      ? {
+          state: runtime.current.meta.viewState,
+          seq: runtime.current.meta.viewStateSeq ?? 0,
+        }
+      : null,
+  );
+  const [meta, setMeta] = useState(runtime.current.meta);
+  const [data, setData] = useState<TemplateBundleViewData | null>(
+    () => dataRef.current,
+  );
+  const [viewState, setViewState] = useState<TemplateViewState | undefined>(
+    () => latestRemoteViewStateRef.current?.state,
+  );
+  const [viewStateSeq, setViewStateSeq] = useState<number>(
+    () => latestRemoteViewStateRef.current?.seq ?? 0,
   );
   const [error, setError] = useState<string>(() =>
     isTemplateBundleViewData(runtime.current.model)
@@ -60,30 +85,68 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
     resolveTheme(runtime.hostContext, "light"),
   );
 
+  const handleRegisterFocusTarget = useCallback(
+    (handler: ((locator: string) => void) | null) => {
+      focusTargetRef.current = handler;
+    },
+    [],
+  );
+
+  const handleViewStateChange = useCallback(
+    (nextState: TemplateViewState) => {
+      inFlightViewStateCountRef.current += 1;
+      void runtime
+        .setViewState(nextState)
+        .then((next) => {
+          if (isTemplateViewState(next.meta.viewState)) {
+            latestRemoteViewStateRef.current = {
+              state: next.meta.viewState,
+              seq: next.meta.viewStateSeq ?? 0,
+            };
+          }
+        })
+        .catch(() => {
+          // Local preview remains responsive even if viewState sync fails.
+        })
+        .finally(() => {
+          inFlightViewStateCountRef.current = Math.max(
+            0,
+            inFlightViewStateCountRef.current - 1,
+          );
+          if (
+            inFlightViewStateCountRef.current === 0 &&
+            latestRemoteViewStateRef.current
+          ) {
+            const latest = latestRemoteViewStateRef.current;
+            setViewState(latest.state);
+            setViewStateSeq(latest.seq);
+          }
+        });
+    },
+    [runtime],
+  );
+
   useEffect(() => {
     const unsubState = runtime.subscribe((next) => {
-      // Commit revealed citation targets before the selection subscriber focuses them.
       flushSync(() => {
-        const directive = next.meta.citations;
-        setMeta({
-          ...next.meta,
-          ...(directive
-            ? {
-                citations: {
-                  ...directive,
-                  citations:
-                    directive.citations ??
-                    selectionRef.current?.getSnapshot().items ??
-                    [],
-                },
-              }
-            : {}),
-        });
+        setMeta(next.meta);
         if (isTemplateBundleViewData(next.model)) {
+          dataRef.current = next.model;
           setData(next.model);
           setError("");
         } else {
           setError("Invalid template viewer payload.");
+        }
+        if (isTemplateViewState(next.meta.viewState)) {
+          const seq = next.meta.viewStateSeq ?? 0;
+          latestRemoteViewStateRef.current = {
+            state: next.meta.viewState,
+            seq,
+          };
+          if (inFlightViewStateCountRef.current === 0) {
+            setViewState(next.meta.viewState);
+            setViewStateSeq(seq);
+          }
         }
       });
     });
@@ -91,7 +154,21 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
       setTheme((prev) => resolveTheme(context, prev));
     });
     const selection = mountViewerSelection(runtime, {
-      strategy: { type: "dom", root: containerRef.current! },
+      strategy: {
+        type: "dom",
+        root: containerRef.current!,
+        onFocusTarget(locator) {
+          flushSync(() => {
+            focusTargetRef.current?.(locator);
+          });
+        },
+        isTargetValid(locator) {
+          const current = dataRef.current;
+          return current
+            ? isTemplateCitationTargetValid(current, locator)
+            : false;
+        },
+      },
       zIndex: { overlay: 20, dock: 30 },
     });
     selectionRef.current = selection;
@@ -122,7 +199,10 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
         ? createElement(viewer, {
             key: meta.bundle.cid,
             data,
-            citations: meta.citations,
+            viewState,
+            viewStateSeq,
+            onViewStateChange: handleViewStateChange,
+            onRegisterFocusTarget: handleRegisterFocusTarget,
             onDomChange: () => selectionRef.current?.syncDom(),
           })
         : !error && (

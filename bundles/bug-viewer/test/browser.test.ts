@@ -61,9 +61,10 @@ async function setup() {
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
     query,
+    setViewState: () => Promise.resolve(session.state()),
     close,
   };
-  const dom = new JSDOM(html);
+  const dom = new JSDOM(html, { url: "http://localhost/" });
   vi.stubGlobal("Node", dom.window.Node);
   vi.stubGlobal("Element", dom.window.Element);
   const document = dom.window.document;

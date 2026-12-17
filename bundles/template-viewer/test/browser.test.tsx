@@ -12,7 +12,10 @@ import type {
 } from "@ipab/viewer-sdk/view";
 import {
   canonicalTemplateSchemaCid,
+  initialTemplateViewState,
+  isTemplateBundleViewData,
   type TemplateBundleViewData,
+  type TemplateViewState,
 } from "../src/shared/model.js";
 import { viewer } from "../src/shared/viewer.js";
 import {
@@ -123,6 +126,7 @@ function fakeViewerRuntime(
   initialModel: TemplateBundleViewData,
   initialHostContext: McpAppHostContext = {},
 ) {
+  let viewStateSeq = 0;
   let state: ViewerSessionState<TemplateBundleViewData> = {
     model: initialModel,
     meta: {
@@ -138,6 +142,12 @@ function fakeViewerRuntime(
         typeCid: initialModel.schemaCid,
         title: initialModel.title,
       },
+      ...(isTemplateBundleViewData(initialModel)
+        ? {
+            viewState: initialTemplateViewState(initialModel),
+            viewStateSeq,
+          }
+        : {}),
     },
   };
   let hostContext: McpAppHostContext = { ...initialHostContext };
@@ -149,6 +159,23 @@ function fakeViewerRuntime(
     .fn<ViewerRuntime<TemplateBundleViewData>["scheduleModelContext"]>()
     .mockResolvedValue(undefined);
   const query = vi.fn<ViewerRuntime<TemplateBundleViewData>["query"]>();
+  const setViewState = vi
+    .fn<ViewerRuntime<TemplateBundleViewData>["setViewState"]>()
+    .mockImplementation((nextViewState) => {
+      viewStateSeq += 1;
+      state = {
+        ...state,
+        meta: {
+          ...state.meta,
+          viewState: structuredClone(nextViewState),
+          viewStateSeq,
+        },
+      };
+      for (const listener of [...stateListeners]) {
+        listener(state);
+      }
+      return Promise.resolve(state);
+    });
 
   const runtime: ViewerRuntime<TemplateBundleViewData> = {
     get current() {
@@ -175,6 +202,7 @@ function fakeViewerRuntime(
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
     query,
+    setViewState,
     close: vi.fn().mockResolvedValue(undefined),
   };
 
@@ -182,6 +210,7 @@ function fakeViewerRuntime(
     runtime,
     scheduleModelContext,
     query,
+    setViewState,
     emitState(nextModel: unknown, meta: Partial<ViewerSessionMeta> = {}) {
       state = {
         ...state,
@@ -617,6 +646,175 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(shadow.querySelector<HTMLElement>(".panel")?.hidden).toBe(true);
     expect(harness.query).not.toHaveBeenCalled();
     expect(harness.runtime.current.meta.dirty).toBe(false);
+  });
+
+  it("synchronizes bidirectional non-dirty viewState between UI edits and Agent set_view_state", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(fixture);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+
+    // User edits parameter, switches viewMode, and selects another file -> runtime.setViewState called
+    await act(async () => {
+      const descInput =
+        container.querySelector<HTMLInputElement>("#param-description")!;
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set?.call(descInput, "Human description");
+      descInput.dispatchEvent(new Event("input", { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(harness.setViewState).toHaveBeenLastCalledWith({
+      parameters: {
+        name: "my-project",
+        description: "Human description",
+        enabled: "true",
+        meta: '{"a":1}',
+      },
+      selectedPath: "package.json",
+      viewMode: "rendered",
+    });
+
+    await act(async () => {
+      findButton("Split").click();
+      await Promise.resolve();
+    });
+    expect(harness.setViewState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ viewMode: "split" }),
+    );
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-ipab-target="file:README.md"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(harness.setViewState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ selectedPath: "README.md" }),
+    );
+
+    // Agent calls set_view_state -> UI updates parameters, Liquid preview, selected file, and viewMode
+    const agentViewState: TemplateViewState = {
+      parameters: {
+        name: "agent-project",
+        description: "Filled by Agent via set_view_state",
+        enabled: "false",
+        meta: '{"a":2}',
+      },
+      selectedPath: "package.json",
+      viewMode: "split",
+    };
+    await act(async () => {
+      harness.emitState(fixture, {
+        viewState: agentViewState,
+        viewStateSeq: 99,
+      });
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector<HTMLInputElement>("#param-name")?.value,
+    ).toBe("agent-project");
+    expect(
+      container.querySelector<HTMLInputElement>("#param-description")?.value,
+    ).toBe("Filled by Agent via set_view_state");
+    expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+      "package.json",
+    );
+    expect(container.querySelectorAll(".tv-split-col")).toHaveLength(2);
+    expect(
+      container.querySelector('[data-ipab-target="preview:package.json"]')
+        ?.textContent,
+    ).toContain("Filled by Agent via set_view_state");
+    const status = container.querySelector(
+      '[aria-label="Session state"]',
+    )?.textContent;
+    expect(status).toContain("revision: 0");
+    expect(status).toContain("dirty: false");
+  });
+
+  it("reveals collapsed targets via onFocusTarget on Citations panel Locate and prunes invalid targets via isTargetValid", async () => {
+    const nested: TemplateBundleViewData = {
+      ...fixture,
+      files: [
+        ...fixture.files,
+        {
+          ...fixture.files[1]!,
+          sourcePath: "project/src/deep/info.ts",
+          outputPath: "src/deep/info.ts",
+          content: "export const info = true;",
+        },
+      ],
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const harness = fakeViewerRuntime(nested);
+    await act(async () => {
+      disposeView = mountTemplateView(container, harness.runtime) || undefined;
+      await Promise.resolve();
+    });
+
+    // Set citations pointing to nested file & parameter, then collapse its parent directory
+    await act(async () => {
+      harness.emitState(nested, {
+        citations: {
+          seq: 1,
+          citations: [
+            { locator: "file:src/deep/info.ts", ref: 1 },
+            { locator: "directory:src/deep", ref: 2 },
+          ],
+          panelOpen: true,
+        },
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-ipab-target="directory:src"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-ipab-target="file:src/deep/info.ts"]'),
+    ).toBeNull();
+
+    // Clicking Locate in the Citations panel invokes onFocusTarget and reveals the collapsed target
+    const shadow = document.querySelector(
+      "[data-ipab-selection-host]",
+    )!.shadowRoot!;
+    await act(async () => {
+      shadow
+        .querySelector<HTMLButtonElement>(
+          '[data-locator="file:src/deep/info.ts"] [data-action="focus"]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-ipab-target="directory:src"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(container.querySelector(".tv-preview-path")?.textContent).toBe(
+      "src/deep/info.ts",
+    );
+    expect(
+      shadow
+        .querySelector('[data-locator="file:src/deep/info.ts"]')
+        ?.getAttribute("data-focused"),
+    ).toBe("true");
+
+    // Removing the file in a same-bundle revision prunes its stale citations via isTargetValid
+    await act(async () => {
+      harness.emitState(fixture, { revision: 1 });
+      await Promise.resolve();
+    });
+    expect(shadow.querySelectorAll(".item")).toHaveLength(0);
   });
 
   it("handles invalid initial model and boots via bootViewer handshake", async () => {

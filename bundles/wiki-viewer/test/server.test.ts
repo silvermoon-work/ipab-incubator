@@ -238,7 +238,27 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       expect(afterSc.activePath).toBe("issues/ARCH-002.md");
       expect(afterSc.activeSeq).toBe(1);
 
-      // 5. UI resource served with MCP Apps MIME type
+      // 5. viewState bidirectional sync via get_view_state / set_view_state
+      const initialViewState = await client.callTool({
+        name: "get_view_state",
+        arguments: {},
+      });
+      expect(initialViewState.structuredContent).toMatchObject({
+        viewState: { activePage: "overview.md" },
+      });
+
+      const updatedViewState = await client.callTool({
+        name: "set_view_state",
+        arguments: { state: { activePage: "issues/ARCH-002.md" } },
+      });
+      expect(updatedViewState.isError).not.toBe(true);
+      expect(session.state().meta.viewState).toEqual({
+        activePage: "issues/ARCH-002.md",
+      });
+      expect(session.revision).toBe(0);
+      expect(session.dirty).toBe(false);
+
+      // 6. UI resource served with MCP Apps MIME type
       const resource = await client.readResource({ uri: WIKI_VIEWER_URI });
       expect(resource.contents[0]?.mimeType).toBe(MCP_APPS_MIME_TYPE);
 
@@ -275,6 +295,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
         confirmedCid: nextCid,
         dirty: false,
         bundle: { cid: nextCid },
+        viewState: { activePage: "overview.md" },
       });
       const updatedPage = await client.callTool({
         name: "read_page",

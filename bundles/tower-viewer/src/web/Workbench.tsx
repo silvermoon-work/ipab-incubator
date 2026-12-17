@@ -23,12 +23,85 @@ import {
   type Size2D,
 } from "./layout.js";
 
+export interface WorkbenchTargetBridge {
+  onFocusTarget?: (
+    locator: string,
+    options: { readonly scroll: boolean },
+  ) => void | Promise<void>;
+  isTargetValid?: (locator: string) => boolean;
+}
+
 export interface WorkbenchProps {
   readonly client: TowerClient;
   readonly selection?: ViewerSelectionController;
+  readonly targetBridge?: WorkbenchTargetBridge;
   readonly createHostBridge?: HostBridgeFactory;
   readonly lifecycleGate?: EmbedLifecycleGate;
   readonly initialCapsulePosition?: Point2D;
+}
+
+export function isTowerTargetValid(
+  snapshot: TowerSnapshot,
+  locator: string,
+): boolean {
+  if (
+    locator === "tower" ||
+    locator === "tower:progress" ||
+    locator === "blueprint" ||
+    locator === "session"
+  ) {
+    return true;
+  }
+  if (locator === "embed:blueprint" || locator.startsWith("embed:blueprint:")) {
+    if (locator.startsWith("embed:blueprint:layer:")) {
+      const layerId = locator.slice("embed:blueprint:layer:".length);
+      return snapshot.reduced.layers.some((item) => item.layerId === layerId);
+    }
+    return Boolean(snapshot.blueprintMeta.bundleCid);
+  }
+  if (locator.startsWith("orphan:")) {
+    const layerId = locator.slice("orphan:".length);
+    return snapshot.reduced.orphanedDeliverables.some(
+      (item) => item.layerId === layerId,
+    );
+  }
+  if (locator.startsWith("embed:layer:")) {
+    const rest = locator.slice("embed:layer:".length);
+    return snapshot.reduced.layers.some(
+      (item) =>
+        (rest === item.layerId || rest.startsWith(`${item.layerId}:`)) &&
+        Boolean(item.currentDeliverableCid),
+    );
+  }
+  if (locator.startsWith("layer:")) {
+    const rest = locator.slice("layer:".length);
+    const layer = snapshot.reduced.layers.find(
+      (item) => rest === item.layerId || rest.startsWith(`${item.layerId}:`),
+    );
+    if (!layer) return false;
+    const suffix = rest.slice(layer.layerId.length);
+    if (!suffix || suffix === ":card" || suffix === ":status") return true;
+    if (suffix === ":empty") return !layer.currentDeliverableCid;
+    if (suffix === ":prompt-diff") return Boolean(layer.promptDiff);
+    if (suffix === ":evaluation") return Boolean(layer.evaluation);
+    if (suffix.startsWith(":base:")) {
+      const baseId = suffix.slice(":base:".length);
+      return layer.baseLinks.some((base) => base.layerId === baseId);
+    }
+    if (suffix.startsWith(":feedback:")) {
+      const feedbackId = suffix.slice(":feedback:".length);
+      return layer.openFeedback.some((fb) => fb.id === feedbackId);
+    }
+    if (suffix.startsWith(":consensus:")) {
+      const index = Number(suffix.slice(":consensus:".length));
+      return (
+        Number.isInteger(index) &&
+        index >= 0 &&
+        index < layer.consensusHistory.length
+      );
+    }
+  }
+  return false;
 }
 
 const CAPSULE_SIZE: Size2D = { width: 220, height: 40 };
@@ -55,6 +128,7 @@ function resolveFocus(snapshot: TowerSnapshot): FocusState {
 export function Workbench({
   client,
   selection,
+  targetBridge,
   createHostBridge,
   lifecycleGate: externalGate,
   initialCapsulePosition,
@@ -89,7 +163,8 @@ export function Workbench({
   const lastUsed = useRef(new Map<EmbedSlotKey, number>());
   const sequence = useRef(0);
   const serverFocus = useRef(JSON.stringify(client.initial.focus));
-  const citationsSeq = useRef<number | null>(null);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
   const focusFrame = useRef<number | null>(null);
   const reportError = useCallback((cause: unknown) => {
     setError(cause instanceof Error ? cause.message : String(cause));
@@ -212,55 +287,69 @@ export function Workbench({
   useEffect(() => {
     selection?.syncDom();
   });
-  useEffect(() => {
-    const directive = snapshot.meta.citations;
-    if (!directive || citationsSeq.current === directive.seq) return;
-    citationsSeq.current = directive.seq;
-    if (directive.focus === undefined) return;
-    const locator =
-      typeof directive.focus === "string"
-        ? directive.focus
-        : (directive.citations ?? selection?.getSnapshot().items ?? []).find(
-            (item, index) => (item.ref ?? index + 1) === directive.focus,
-          )?.locator;
-    if (!locator) return;
-    const target = Array.from(
-      document.querySelectorAll<HTMLElement>("[data-ipab-target]"),
-    ).find((node) => node.dataset.ipabTarget === locator);
-    if (!target) return;
-    const tab = target.closest<HTMLElement>("[data-menu-tab]")?.dataset.menuTab;
-    if (tab === "nav" || tab === "consensus" || tab === "session") {
-      setMenuTab(tab);
+  const revealTarget = useCallback((locator: string): Promise<void> => {
+    const currentSnapshot = snapshotRef.current;
+    if (locator === "blueprint") {
+      setMenuTab("nav");
       setMenuOpen(true);
+      setFocus({ target: "blueprint", layerId: null });
+    } else if (
+      locator === "embed:blueprint" ||
+      locator.startsWith("embed:blueprint:")
+    ) {
+      setFocus({ target: "blueprint", layerId: null });
+    } else if (locator === "session") {
+      setMenuTab("session");
+      setMenuOpen(true);
+    } else if (locator.startsWith("orphan:")) {
+      setMenuTab("nav");
+      setMenuOpen(true);
+    } else if (locator.startsWith("embed:layer:")) {
+      const rest = locator.slice("embed:layer:".length);
+      const layer = currentSnapshot.reduced.layers.find(
+        (item) => rest === item.layerId || rest.startsWith(`${item.layerId}:`),
+      );
+      if (layer) setFocus({ target: "layer", layerId: layer.layerId });
+    } else if (locator.startsWith("layer:")) {
+      const rest = locator.slice("layer:".length);
+      const layer = currentSnapshot.reduced.layers.find(
+        (item) => rest === item.layerId || rest.startsWith(`${item.layerId}:`),
+      );
+      if (layer) {
+        setFocus({ target: "layer", layerId: layer.layerId });
+        const suffix = rest.slice(layer.layerId.length);
+        if (!suffix || suffix === ":card") {
+          setMenuTab("nav");
+          setMenuOpen(true);
+        } else if (suffix !== ":empty") {
+          setMenuTab("consensus");
+          setMenuOpen(true);
+        }
+      }
     }
-    if (locator === "blueprint")
-      setFocus({ target: "blueprint", layerId: null });
-    const layer = snapshot.reduced.layers.find(
-      (item) =>
-        locator === `layer:${item.layerId}` ||
-        locator.startsWith(`layer:${item.layerId}:`),
-    );
-    if (layer) setFocus({ target: "layer", layerId: layer.layerId });
-    const slot =
-      target.closest<HTMLElement>(".embed-slot-pane")?.dataset.slotKey;
-    if (slot === BLUEPRINT_SLOT_KEY)
-      setFocus({ target: "blueprint", layerId: null });
-    else if (slot?.startsWith("layer:"))
-      setFocus({ target: "layer", layerId: slot.slice("layer:".length) });
-    if (focusFrame.current !== null)
-      window.cancelAnimationFrame(focusFrame.current);
-    focusFrame.current = window.requestAnimationFrame(() => {
-      focusFrame.current = null;
-      if (!target.isConnected) return;
-      selection?.syncDom();
-      target.focus({ preventScroll: true });
-      if (
-        directive.scroll !== false &&
-        typeof target.scrollIntoView === "function"
-      )
-        target.scrollIntoView({ block: "center" });
+    return new Promise<void>((resolve) => {
+      if (focusFrame.current !== null)
+        window.cancelAnimationFrame(focusFrame.current);
+      focusFrame.current = window.requestAnimationFrame(() => {
+        focusFrame.current = null;
+        const target = Array.from(
+          document.querySelectorAll<HTMLElement>("[data-ipab-target]"),
+        ).find((node) => node.dataset.ipabTarget === locator);
+        target?.focus({ preventScroll: true });
+        resolve();
+      });
     });
-  }, [selection, snapshot.meta.citations, snapshot.reduced.layers]);
+  }, []);
+  useEffect(() => {
+    if (!targetBridge) return;
+    targetBridge.onFocusTarget = revealTarget;
+    targetBridge.isTargetValid = (locator) =>
+      isTowerTargetValid(snapshotRef.current, locator);
+    return () => {
+      delete targetBridge.onFocusTarget;
+      delete targetBridge.isTargetValid;
+    };
+  }, [targetBridge, revealTarget]);
   useEffect(
     () => () => {
       if (focusFrame.current !== null)
