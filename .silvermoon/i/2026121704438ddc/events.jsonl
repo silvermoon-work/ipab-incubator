@@ -1,0 +1,6 @@
+{"at":"2026-12-17T04:43:32.213Z","eventSchemaCid":"bafkreigevpzjuqsea7flnod4thcpkazyq26uzjurq6dxpj6jsotxpgw46e","idea":"2026121704438ddc","language":"zh-CN","type":"created"}
+{"alias":"tower-floating-blueprint","at":"2026-12-17T04:46:00.000Z","type":"setAlias"}
+{"at":"2026-12-17T04:46:00.001Z","mode":"delegated","object":"requirements","type":"setCheckpointAcceptance"}
+{"at":"2026-12-17T04:46:00.002Z","mode":"delegated","object":"research-scope","type":"setCheckpointAcceptance"}
+{"at":"2026-12-17T04:46:00.003Z","mode":"delegated","object":"technical-spec","type":"setCheckpointAcceptance"}
+{"at":"2026-12-17T04:46:00.004Z","mode":"delegated","object":"test-scope","type":"setCheckpointAcceptance"}
