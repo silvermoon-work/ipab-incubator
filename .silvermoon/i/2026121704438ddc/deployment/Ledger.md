@@ -12,14 +12,18 @@
   - `c61390c`：`feat(tower-app,blueprint-editor): implement v3 floating UX, independent Blueprint Bundle/Editor, and auto-save`
   - `ed2ad30`：`docs(tower-floating-blueprint): record implementation Ledger for v3`
   - `ae4c370`：`chore(tower-floating-blueprint): submit and accept implementation (delegated)`
-- **目标环境**：本机 `local` Swarm（`ipab` CLI `0.1.0`，仅发布至 `local`
-  Swarm，未触碰远端 Swarm，未擅自重启用户 Daemon）。
+  - 现场体验修复：`fix(tower-app): toggle FloatingMenu solely via onClick so pointerup+click never double-toggles`（修复真实浏览器中
+    `pointerup` 后 microtask 清除抑制标记导致紧随 `click`
+    二次切换使胶囊点不开的回归，并补齐真实 `pointerup → microtask → click`
+    回归测试）
+- **目标环境**：本机 `local` Swarm（`ipab` CLI `0.1.0`，PID `28920`，已启用
+  `IPAB_SESSION_EMBED_ALLOWLIST=bafybeidh3axnqcethmn3mog7l6ewcmr2dqdargsi2svhvs5rglt3kz64pq`）。
 - **已导入与发布的 v3 App / Content Bundle 清单**：
 
 | Swarm 路径 / 名称                   | 类型                            | Content CID                                                   | Schema CID                                                    | 大小 / 块数              |
 | ----------------------------------- | ------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- | ------------------------ |
 | `ipab/apps/blueprint-editor`        | App Bundle（Blueprint Editor）  | `bafybeibllxolowmmnrktzgaiybto3rpyv3wqzvgcqgwpp74znmpdjwdjcm` | `bafyreifualoac4ddlzl63jlfstz4xsq75cai5t6ywu3j3khhyukoccmybm` | `1,541,677 B` / 61 blk   |
-| `ipab/apps/tower-app`               | App Bundle（Tower v3）          | `bafybeihto2nh2qp3betpuf65wic35tasvjjvikkf5e5fzst25mgvjcmkla` | `bafyreifualoac4ddlzl63jlfstz4xsq75cai5t6ywu3j3khhyukoccmybm` | `2,453,810 B` / 76 blk   |
+| `ipab/apps/tower-app`               | App Bundle（Tower v3）          | `bafybeidh3axnqcethmn3mog7l6ewcmr2dqdargsi2svhvs5rglt3kz64pq` | `bafyreifualoac4ddlzl63jlfstz4xsq75cai5t6ywu3j3khhyukoccmybm` | `2,453,877 B` / 76 blk   |
 | `ipab://local/blueprints/demo`      | Content Bundle（Blueprint v1）  | `bafybeiab2jch3bl7ivzfmda24e5a6lwr7j4bqd2ymy6oaiofd3ityc2uzy` | `bafyreid6ddjzaxii2u6xwtvd7645dkctqshbonm4lzmlxkqpkdvi6sbk74` | `5,700 B` / 6 blk        |
 | `ipab://local/towers/hetero-demo`   | Content Bundle（Tower v3）      | `bafybeiez2qwc7exzeek6yjnlfffq7uj5vnl63gnp6fouiwcuivdlitknu4` | `bafyreib2p3d5bk2pb42vrv45l4fcdywnzzuos5tgnmmlcteicxtpdy5s4q` | `14,176,666 B` / 278 blk |
 | `ipab://local/towers/hetero-reeval` | Content Bundle（Tower v3 重估） | `bafybeiet2jh54tcd2raukel3myrf3wsw3c7ll5itklkf3dnvq7zvv6pzyu` | `bafyreib2p3d5bk2pb42vrv45l4fcdywnzzuos5tgnmmlcteicxtpdy5s4q` | `14,182,087 B` / 283 blk |
@@ -30,10 +34,11 @@
     `blueprint-editor`（`bafybeibllxolowmmnrktzgaiybto3rpyv3wqzvgcqgwpp74znmpdjwdjcm`）
   - Tower Project
     v3（`bafyreib2p3d5bk2pb42vrv45l4fcdywnzzuos5tgnmmlcteicxtpdy5s4q`）→
-    `tower-app`（`bafybeihto2nh2qp3betpuf65wic35tasvjjvikkf5e5fzst25mgvjcmkla`）
-- **当前已拉起的 MCP Apps 活跃体验会话**：
-  - 会话 ID：`3e693db6-41d1-4ed8-bcf4-1f92ddc58913`
-  - 目标：`ipab://local/towers/hetero-reeval`（View：`ui://ipab-tower/workbench`）
+    `tower-app`（`bafybeidh3axnqcethmn3mog7l6ewcmr2dqdargsi2svhvs5rglt3kz64pq`）
+- **当前已拉起的授权态 MCP Apps 活跃体验会话**：
+  - 会话 ID：`b8605411-399a-4d72-9e29-4e8d1c7d4615`
+  - 目标：`ipab://local/towers/hetero-reeval`（View：`ui://ipab-tower/workbench`，已验证
+    `embedAvailable: true`）
 
 ## Agent 自测记录（验了哪些东西）
 
