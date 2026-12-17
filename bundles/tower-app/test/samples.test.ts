@@ -30,15 +30,15 @@ describe(
   "Tower v3 sample CAR suite and Blueprint schema parity",
   { tags: ["unit"] },
   () => {
-    it("keeps DEFAULT_BLUEPRINT_BUNDLE_TYPE byte-identical to bundles/blueprint-editor/schemas/blueprint.json", async () => {
-      const editorBlueprintSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "blueprint-editor", "schemas", "blueprint.json"),
+    it("keeps DEFAULT_BLUEPRINT_BUNDLE_TYPE byte-identical to bundles/blueprint-viewer/schemas/blueprint.json", async () => {
+      const viewerBlueprintSchema = readJson<BundleType>(
+        resolve(BUNDLES_DIR, "blueprint-viewer", "schemas", "blueprint.json"),
       );
-      expect(DEFAULT_BLUEPRINT_BUNDLE_TYPE).toEqual(editorBlueprintSchema);
+      expect(DEFAULT_BLUEPRINT_BUNDLE_TYPE).toEqual(viewerBlueprintSchema);
 
       const [a, b] = await Promise.all([
         encodeSchema(DEFAULT_BLUEPRINT_BUNDLE_TYPE),
-        encodeSchema(editorBlueprintSchema),
+        encodeSchema(viewerBlueprintSchema),
       ]);
       expect(a.cid.toV1().toString()).toBe(b.cid.toV1().toString());
     });
@@ -48,99 +48,100 @@ describe(
         resolve(BUNDLE_ROOT, "schemas", "tower-project.json"),
       );
       const blueprintSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "blueprint-editor", "schemas", "blueprint.json"),
+        resolve(BUNDLES_DIR, "blueprint-viewer", "schemas", "blueprint.json"),
       );
-      const noteSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "open-note", "schemas", "note.json"),
+      const markdownSchema = readJson<BundleType>(
+        resolve(BUNDLES_DIR, "markdown-reader", "schemas", "markdown.json"),
       );
       const umlSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "uml-editor", "schemas", "uml-studio.json"),
+        resolve(BUNDLES_DIR, "uml-viewer", "schemas", "uml-studio.json"),
       );
       const weeklySchema = readJson<BundleType>(
         resolve(
           BUNDLES_DIR,
-          "weekly-draft-editor",
+          "weekly-draft-viewer",
           "schemas",
           "contribution.json",
         ),
       );
 
-      // Build lightweight valid CARs for external dependencies (plus real blueprint-editor app.car)
-      const blueprintEditorAppBytes = readFileSync(
-        resolve(BUNDLES_DIR, "blueprint-editor", "dist", "app.car"),
+      // Build lightweight valid CARs for external dependencies (plus real blueprint-viewer app.car)
+      const blueprintViewerAppBytes = readFileSync(
+        resolve(BUNDLES_DIR, "blueprint-viewer", "dist", "app.car"),
       );
-      const [umlSample, openNoteApp, umlApp, weeklyApp] = await Promise.all([
-        buildCarBundle({
-          ".bundle.yaml": stringifyYaml({
-            title: "Mock UML Sample",
-            description: "UML Architecture",
-            entry: "uml.json",
-            type: ".bundle-type.yaml",
+      const [umlSample, markdownReaderApp, umlApp, weeklyApp] =
+        await Promise.all([
+          buildCarBundle({
+            ".bundle.yaml": stringifyYaml({
+              title: "Mock UML Sample",
+              description: "UML Architecture",
+              entry: "uml.json",
+              type: ".bundle-type.yaml",
+            }),
+            ".bundle-type.yaml": `${JSON.stringify(umlSchema, null, 2)}\n`,
+            "uml.json": `${JSON.stringify({
+              schemaVersion: "1.0",
+              id: "arch-demo",
+              title: "Architecture Demo",
+              backbone: {
+                entities: [],
+                events: [],
+                stateMachines: [],
+                interactions: [],
+              },
+              views: [],
+            })}\n`,
           }),
-          ".bundle-type.yaml": `${JSON.stringify(umlSchema, null, 2)}\n`,
-          "uml.json": `${JSON.stringify({
-            schemaVersion: "1.0",
-            id: "arch-demo",
-            title: "Architecture Demo",
-            backbone: {
-              entities: [],
-              events: [],
-              stateMachines: [],
-              interactions: [],
-            },
-            views: [],
-          })}\n`,
-        }),
-        buildCarBundle({
-          ".bundle.yaml": stringifyYaml({
-            title: "Mock Open Note App",
-            description: "App",
-            entry: "app.cjs",
-            type: ".bundle-type.yaml",
+          buildCarBundle({
+            ".bundle.yaml": stringifyYaml({
+              title: "Mock Markdown Reader App",
+              description: "App",
+              entry: "app.cjs",
+              type: ".bundle-type.yaml",
+            }),
+            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+            "app.cjs": "module.exports = {};\n",
           }),
-          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-          "app.cjs": "module.exports = {};\n",
-        }),
-        buildCarBundle({
-          ".bundle.yaml": stringifyYaml({
-            title: "Mock UML App",
-            description: "App",
-            entry: "app.cjs",
-            type: ".bundle-type.yaml",
+          buildCarBundle({
+            ".bundle.yaml": stringifyYaml({
+              title: "Mock UML App",
+              description: "App",
+              entry: "app.cjs",
+              type: ".bundle-type.yaml",
+            }),
+            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+            "app.cjs": "module.exports = { app: 'uml' };\n",
           }),
-          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-          "app.cjs": "module.exports = { app: 'uml' };\n",
-        }),
-        buildCarBundle({
-          ".bundle.yaml": stringifyYaml({
-            title: "Mock Weekly App",
-            description: "App",
-            entry: "app.cjs",
-            type: ".bundle-type.yaml",
+          buildCarBundle({
+            ".bundle.yaml": stringifyYaml({
+              title: "Mock Weekly App",
+              description: "App",
+              entry: "app.cjs",
+              type: ".bundle-type.yaml",
+            }),
+            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+            "app.cjs": "module.exports = { app: 'weekly' };\n",
           }),
-          ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-          "app.cjs": "module.exports = { app: 'weekly' };\n",
-        }),
-      ]);
+        ]);
 
       const suite = await buildHeteroSampleSuite({
         towerSchema,
         blueprintSchema,
-        noteSchema,
+        markdownSchema,
         umlSchema,
         weeklySchema,
         umlSampleCarBytes: umlSample.carBytes,
-        blueprintEditorAppCarBytes: blueprintEditorAppBytes,
-        openNoteAppCarBytes: openNoteApp.carBytes,
-        umlEditorAppCarBytes: umlApp.carBytes,
-        weeklyDraftAppCarBytes: weeklyApp.carBytes,
+        blueprintViewerAppCarBytes: blueprintViewerAppBytes,
+        markdownReaderAppCarBytes: markdownReaderApp.carBytes,
+        umlViewerAppCarBytes: umlApp.carBytes,
+        weeklyDraftViewerAppCarBytes: weeklyApp.carBytes,
       });
 
-      const blueprintEditorApp = extractCarV1(blueprintEditorAppBytes);
+      const blueprintViewerApp = extractCarV1(blueprintViewerAppBytes);
 
       // Verify independent Blueprint CAR matches materializeBlueprintBundle
       const demoBp = createHeteroDemoBlueprint({
-        noteSchemaCid: suite.schemas.noteSchemaCid,
+        markdownSchemaCid: suite.schemas.markdownSchemaCid,
         umlSchemaCid: suite.schemas.umlSchemaCid,
         weeklySchemaCid: suite.schemas.weeklySchemaCid,
       });
@@ -157,8 +158,8 @@ describe(
         suite.l1BriefNote.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        blueprintEditorApp.cid,
-        openNoteApp.cid,
+        blueprintViewerApp.cid,
+        markdownReaderApp.cid,
         umlApp.cid,
         weeklyApp.cid,
       ]) {
@@ -173,8 +174,8 @@ describe(
         suite.l1BriefNoteV2.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        blueprintEditorApp.cid,
-        openNoteApp.cid,
+        blueprintViewerApp.cid,
+        markdownReaderApp.cid,
         umlApp.cid,
         weeklyApp.cid,
       ]) {
@@ -184,7 +185,7 @@ describe(
       expect(SLOT_V2.localeCompare(SLOT_V1)).toBeGreaterThan(0);
 
       const demoModel = createHeteroTowerDemoModel({
-        noteSchemaCid: suite.schemas.noteSchemaCid,
+        markdownSchemaCid: suite.schemas.markdownSchemaCid,
         umlSchemaCid: suite.schemas.umlSchemaCid,
         weeklySchemaCid: suite.schemas.weeklySchemaCid,
         blueprintBundleCid: suite.blueprintDemo.cid,
@@ -196,9 +197,9 @@ describe(
         "l1-brief": {
           bundleCid: suite.l1BriefNote.cid,
           reachable: true,
-          actualSchemaCid: suite.schemas.noteSchemaCid,
+          actualSchemaCid: suite.schemas.markdownSchemaCid,
           files: [],
-          resolvedAppCid: openNoteApp.cid,
+          resolvedAppCid: markdownReaderApp.cid,
           appSource: "inline",
         },
         "l2-architecture": {

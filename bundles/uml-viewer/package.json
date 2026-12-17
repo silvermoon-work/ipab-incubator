@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "Strictly read-only multi-diagram UML Studio viewer IPAB App Bundle.",
+  "description": "Multi-diagram UML Studio Viewer IPAB App Bundle with Agent-only editing operators and sample content Bundle.",
   "license": "MIT",
   "engines": {
     "node": ">=22.20.0"
@@ -17,6 +17,7 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
+    "@ipab/bundle": "catalog:",
     "@ipab/viewer-sdk": "catalog:",
     "@ipab/uml-core": "workspace:*",
     "@xyflow/react": "catalog:",
@@ -25,7 +26,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@ipab/bundle": "catalog:",
     "@ipab/cli": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "@types/jsdom": "catalog:",

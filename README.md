@@ -10,16 +10,15 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 - [Tower of Consensus Workbench](bundles/tower-app/README.md)
   (`@ipab/tower-app`,
   [Deployment & Acceptance Guide](bundles/tower-app/DEPLOYMENT.md))
-- [Blueprint Editor](bundles/blueprint-editor/README.md)
-  (`@ipab/blueprint-editor`)
-- [Weekly Draft Editor](bundles/weekly-draft-editor/README.md)
-  (`@ipab/weekly-draft-editor`)
+- [Blueprint Viewer](bundles/blueprint-viewer/README.md)
+  (`@ipab/blueprint-viewer`)
+- [Weekly Draft Viewer](bundles/weekly-draft-viewer/README.md)
+  (`@ipab/weekly-draft-viewer`)
 - [Markdown Reader](bundles/markdown-reader/README.md) (`@ipab/markdown-reader`)
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
-- [UML Editor](bundles/uml-editor/README.md) (`@ipab/uml-editor`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)
-- [Open Note](bundles/open-note/README.md) (`@ipab/open-note`)
+- [Wiki Viewer](bundles/wiki-viewer/README.md) (`@ipab/wiki-viewer`)
 
 ## Design Proposals
 
@@ -42,14 +41,14 @@ published `rc` channel for the remaining core packages: CLI (including Daemon)
 `0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK `0.1.0-rc.3`, and MCP Apps SDK
 `0.1.0-rc.6`.
 
-All former Open SDK bundles (`bug-app`, `open-note`, `weekly-draft-editor`,
-`template-viewer`, `wiki-viewer`, `blueprint-editor`, `tower-app`, `uml-viewer`,
-`uml-editor`) and `@ipab/uml-core` now use `@ipab/viewer-sdk` over the zero-port
-`ipab.mcp` channel. Browser views are strictly read-only (`bootViewer` +
-`mountViewerSelection`), displaying session status (`revision`, `dirty`,
-`confirmedCid`) and bidirectional `[1]` / `[2]` Citation selection
-(`data-ipab-target` + Agent `set_citations`). Write `operators`, `save`,
-`load_bundle` (with `force?: boolean`), and `set_citations` are Agent-only
+All Viewer SDK bundles (`bug-app`, `weekly-draft-viewer`, `template-viewer`,
+`wiki-viewer`, `blueprint-viewer`, `tower-app`, `uml-viewer`) and
+`@ipab/uml-core` use `@ipab/viewer-sdk` over the zero-port `ipab.mcp` channel.
+Browser views are strictly read-only (`bootViewer` + `mountViewerSelection`),
+displaying session status (`revision`, `dirty`, `confirmedCid`) and
+bidirectional `[1]` / `[2]` Citation selection (`data-ipab-target` + Agent
+`set_citations`). Write `operators`, `save`, `load_bundle` (with
+`force?: boolean`), and `set_citations` are Agent-only
 (`visibility: ["model"]`). Office Opener remains an external-application
 launcher.
 

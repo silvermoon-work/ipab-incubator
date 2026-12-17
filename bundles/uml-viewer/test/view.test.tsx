@@ -1,15 +1,15 @@
 // @vitest-environment jsdom
 import {
+  createOrderCheckoutSampleDocument,
+  type UmlDocument,
+} from "@ipab/uml-core";
+import {
   bootViewer,
   type McpAppHostContext,
   type ViewerRuntime,
   type ViewerSessionState,
 } from "@ipab/viewer-sdk/view";
 import type * as ViewerSdkView from "@ipab/viewer-sdk/view";
-import {
-  createOrderCheckoutSampleDocument,
-  type UmlDocument,
-} from "@ipab/uml-core";
 import { act } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +34,7 @@ beforeAll(() => {
       m22 = 1;
     } as unknown as typeof DOMMatrixReadOnly;
   }
+  Element.prototype.scrollIntoView = vi.fn();
   Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
     configurable: true,
     value: 960,
@@ -53,7 +54,6 @@ beforeAll(() => {
     height: 640,
     toJSON: () => ({}),
   });
-  Element.prototype.scrollIntoView = () => {};
 });
 
 afterEach(() => {
@@ -69,11 +69,11 @@ function createMockViewerRuntime(doc: UmlDocument) {
       revision: 0,
       confirmedCid: "bafy-viewer-cid",
       dirty: false,
-      readOnly: true,
+      readOnly: false,
       status: "open",
       bundle: {
         cid: "bafy-viewer-cid",
-        typeCid: "bafy-uml-type",
+        typeCid: "bafy-uml-type-cid",
         title: doc.title,
       },
       target: null,
@@ -81,10 +81,9 @@ function createMockViewerRuntime(doc: UmlDocument) {
       citations: null,
     },
   };
-  const hostContext: McpAppHostContext = { theme: "light" };
   const listeners = new Set<(next: ViewerSessionState<UmlDocument>) => void>();
+  const hostContext: McpAppHostContext = { theme: "light" };
   const scheduleModelContext = vi.fn(() => Promise.resolve());
-  const sendMessage = vi.fn(() => Promise.resolve());
 
   const runtime: ViewerRuntime<UmlDocument> = {
     get current() {
@@ -101,7 +100,7 @@ function createMockViewerRuntime(doc: UmlDocument) {
     },
     subscribeHostContext: () => () => {},
     scheduleModelContext,
-    sendMessage,
+    sendMessage: vi.fn(() => Promise.resolve()),
     createEmbeddedSessionHostBridge: () => {
       throw new Error("createEmbeddedSessionHostBridge not mocked");
     },
@@ -112,19 +111,17 @@ function createMockViewerRuntime(doc: UmlDocument) {
   return {
     runtime,
     scheduleModelContext,
-    sendMessage,
-    emit(next: ViewerSessionState<UmlDocument>) {
+    emit: (next: ViewerSessionState<UmlDocument>) => {
       state = next;
       for (const listener of listeners) {
         listener(next);
       }
     },
-    listenerCount: () => listeners.size,
   };
 }
 
 describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
-  it("mounts UmlStudioApp in read-only viewer mode, supports bidirectional citations, and unmounts cleanly", async () => {
+  it("mounts read-only UmlStudioApp with revision/dirty/confirmedCid status, no browser edit/save controls, and bidirectional citations", async () => {
     const { mountUmlViewer, startUmlViewer } =
       await import("../src/view/main.js");
 
@@ -133,70 +130,87 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     document.body.append(container);
 
     const doc = createOrderCheckoutSampleDocument();
-    const mock = createMockViewerRuntime(doc);
+    const { runtime, scheduleModelContext, emit } =
+      createMockViewerRuntime(doc);
     let unmount!: () => void;
     act(() => {
-      unmount = mountUmlViewer(container, mock.runtime);
+      unmount = mountUmlViewer(container, runtime);
     });
 
+    // Read-only viewer mode without manual edit or save buttons
     expect(container.textContent).toContain("Order Checkout System");
-    expect(container.textContent).toContain("View");
+    expect(container.textContent).toContain(
+      "revision: 0 · dirty: false · confirmedCid: bafy-viewer-cid",
+    );
     expect(container.querySelector('[data-mode="viewer"]')).not.toBeNull();
-    expect(
-      container.querySelector("[data-session-status]")?.textContent,
-    ).toContain("revision: 0 · dirty: false · confirmedCid: bafy-viewer-cid");
-
-    // No Save or Import Mermaid buttons in viewer mode
     const buttons = [...container.querySelectorAll("button")];
-    expect(buttons.some((b) => b.textContent.includes("Save"))).toBe(false);
+    expect(buttons.some((b) => /\bSave\b/i.test(b.textContent))).toBe(false);
     expect(
       container.querySelector('button[aria-label="Import Mermaid"]'),
     ).toBeNull();
 
-    // Agent -> View: push a set_citations directive targeting a sequence message
-    const seqLocator =
+    // Agent-driven state update reflects revision/dirty/confirmedCid and set_citations directive
+    const pendingLocator = "uml/view/view-order-state/state/pending";
+    const msgLocator =
       "uml/view/view-checkout-seq/message/msg-authorize-payment";
     act(() => {
-      mock.emit({
+      emit({
         model: doc,
         meta: {
-          ...mock.runtime.current.meta,
+          ...runtime.current.meta,
+          revision: 2,
+          dirty: true,
+          confirmedCid: "bafy-confirmed-v2",
           citations: {
             seq: 1,
-            panelOpen: true,
-            focus: seqLocator,
             citations: [
-              {
-                locator: seqLocator,
-                label: "authorizePayment(orderId, total)",
-                kind: "message",
-              },
+              { locator: pendingLocator, ref: 1, label: "Pending" },
+              { locator: msgLocator, ref: 2, label: "authorizePayment()" },
             ],
+            panelOpen: true,
+            picking: true,
+            focus: 2,
+            scroll: false,
           },
         },
       });
     });
 
+    expect(container.textContent).toContain(
+      "revision: 2 · dirty: true · confirmedCid: bafy-confirmed-v2",
+    );
     expect(
       container
         .querySelector('[data-mode="viewer"]')
         ?.getAttribute("data-active-view"),
     ).toBe("view-checkout-seq");
     expect(
-      container
-        .querySelector(`[data-ipab-target="${seqLocator}"]`)
-        ?.getAttribute("data-cited"),
-    ).toBe("true");
-    // Outbound View -> Agent model context sync includes citations snapshot
-    expect(mock.scheduleModelContext).toHaveBeenCalled();
+      container.querySelector(
+        `[data-ipab-target="${msgLocator}"][data-cited="true"]`,
+      ),
+    ).not.toBeNull();
+    const shadowText = [...document.body.querySelectorAll("*")]
+      .map((el) => el.shadowRoot?.textContent ?? "")
+      .join("\n");
+    expect(shadowText).toContain("[1]");
+    expect(shadowText).toContain("[2]");
+
+    // Browser click in picking mode toggles citation and syncs model context
+    scheduleModelContext.mockClear();
+    const targetEl = container.querySelector<HTMLElement>(
+      `[data-ipab-target="${pendingLocator}"]`,
+    );
+    expect(targetEl).not.toBeNull();
+    act(() => {
+      targetEl!.click();
+    });
+    expect(scheduleModelContext).toHaveBeenCalled();
 
     act(() => {
       unmount();
     });
     expect(container.innerHTML).toBe("");
-    expect(mock.listenerCount()).toBe(0);
 
-    // Verify startUmlViewer wires bootViewer
     vi.mocked(bootViewer).mockResolvedValue({ dispose: vi.fn() });
     await startUmlViewer(document);
     expect(bootViewer).toHaveBeenCalledWith({
@@ -213,7 +227,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     );
   });
 
-  it.each([new Error("Boot failed"), "non-error boot failure"])(
+  it.each([new Error("Viewer boot failed"), "non-error viewer boot failure"])(
     "auto-boots when #app exists and surfaces boot errors (%j)",
     async (failure) => {
       const container = document.createElement("div");

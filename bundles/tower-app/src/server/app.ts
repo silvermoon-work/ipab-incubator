@@ -674,7 +674,7 @@ export function createTowerViewer(
       },
       get_focus_context: {
         description:
-          "Inspect what the Director is currently viewing in the workbench (dual focus: deliverable layer or independent Blueprint editor, plus Blueprint context and next priority action).",
+          "Inspect what the Director is currently viewing in the workbench (dual focus: deliverable layer or independent Blueprint viewer, plus Blueprint context and next priority action).",
         input: emptyInput,
         execute: async (model, _input, ctx) => {
           const [inspections, blueprintInspection] = await Promise.all([
@@ -1289,7 +1289,7 @@ export function createTowerViewer(
         name: "workbench",
         resourceUri: TOWER_VIEW_URI,
         description:
-          "Tower of Consensus v3 Director Workbench (Full-Screen Canvas, Floating Capsule & 3-Tab Floating Menu, Embedded Deliverables & Blueprint Editor)",
+          "Tower of Consensus v3 Director Workbench (Full-Screen Canvas, Floating Capsule & 3-Tab Floating Menu, Embedded Deliverables & Blueprint Viewer)",
         entry: "resources/mcp/index.html",
       },
     ],

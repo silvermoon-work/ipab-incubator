@@ -481,7 +481,7 @@ describe(
       ).map((b) => b.cid.toV1().toString()) as [string, string, string];
 
       const initialBp = createHeteroDemoBlueprint({
-        noteSchemaCid,
+        markdownSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
       });
@@ -672,7 +672,7 @@ describe(
       };
 
       const baseModel = createHeteroTowerDemoModel({
-        noteSchemaCid,
+        markdownSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
         blueprintBundleCid: matInitBp.cid,
@@ -700,10 +700,10 @@ describe(
           ([layerId, meta]) =>
             [`deliverables/${layerId}/meta.yaml`, encodeYaml(meta)] as const,
         ),
-        ["apps/blueprint/.bundle.yaml", encodeYaml({ title: "bp-editor" })],
+        ["apps/blueprint/.bundle.yaml", encodeYaml({ title: "bp-viewer" })],
         [
           "apps/layers/l1-brief/.bundle.yaml",
-          encodeYaml({ title: "open-note" }),
+          encodeYaml({ title: "markdown-reader" }),
         ],
       ]);
 
@@ -1107,7 +1107,7 @@ describe(
           expectedModelHash: towerSnap.hash,
           bundleCid: env.bpNewCid,
           updatedBy: "embedded_app",
-          changeSummary: "由嵌入式 Blueprint Editor 保存回流",
+          changeSummary: "由嵌入式 Blueprint Viewer 保存回流",
         })
       ).result.structuredContent as {
         hash: string;
@@ -2263,7 +2263,7 @@ describe(
       });
 
       const baseBp = createHeteroDemoBlueprint({
-        noteSchemaCid,
+        markdownSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
       });
@@ -2272,7 +2272,7 @@ describe(
         DEFAULT_BLUEPRINT_BUNDLE_TYPE,
       );
       const demoModel = createHeteroTowerDemoModel({
-        noteSchemaCid,
+        markdownSchemaCid: noteSchemaCid,
         umlSchemaCid,
         weeklySchemaCid,
         blueprintBundleCid: matBp.cid,

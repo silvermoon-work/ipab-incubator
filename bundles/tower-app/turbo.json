@@ -4,10 +4,10 @@
     "build": {
       "dependsOn": [
         "^build",
-        "@ipab/blueprint-editor#build",
-        "@ipab/open-note#build",
-        "@ipab/uml-editor#build",
-        "@ipab/weekly-draft-editor#build"
+        "@ipab/blueprint-viewer#build",
+        "@ipab/markdown-reader#build",
+        "@ipab/uml-viewer#build",
+        "@ipab/weekly-draft-viewer#build"
       ]
     },
     "test": { "dependsOn": ["build"] },

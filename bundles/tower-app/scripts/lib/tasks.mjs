@@ -118,31 +118,31 @@ export async function buildApp() {
     const suite = await buildHeteroSampleSuite({
       towerSchema: readJson(join(root, "schemas", "tower-project.json")),
       blueprintSchema: readJson(
-        join(bundlesDir, "blueprint-editor", "schemas", "blueprint.json"),
+        join(bundlesDir, "blueprint-viewer", "schemas", "blueprint.json"),
       ),
-      noteSchema: readJson(
-        join(bundlesDir, "open-note", "schemas", "note.json"),
+      markdownSchema: readJson(
+        join(bundlesDir, "markdown-reader", "schemas", "markdown.json"),
       ),
       umlSchema: readJson(
-        join(bundlesDir, "uml-editor", "schemas", "uml-studio.json"),
+        join(bundlesDir, "uml-viewer", "schemas", "uml-studio.json"),
       ),
       weeklySchema: readJson(
-        join(bundlesDir, "weekly-draft-editor", "schemas", "contribution.json"),
+        join(bundlesDir, "weekly-draft-viewer", "schemas", "contribution.json"),
       ),
       umlSampleCarBytes: readFileSync(
-        join(bundlesDir, "uml-editor", "dist", "samples", "order-checkout.car"),
+        join(bundlesDir, "uml-viewer", "dist", "samples", "order-checkout.car"),
       ),
-      blueprintEditorAppCarBytes: readFileSync(
-        join(bundlesDir, "blueprint-editor", "dist", "app.car"),
+      blueprintViewerAppCarBytes: readFileSync(
+        join(bundlesDir, "blueprint-viewer", "dist", "app.car"),
       ),
-      openNoteAppCarBytes: readFileSync(
-        join(bundlesDir, "open-note", "dist", "app.car"),
+      markdownReaderAppCarBytes: readFileSync(
+        join(bundlesDir, "markdown-reader", "dist", "app.car"),
       ),
-      umlEditorAppCarBytes: readFileSync(
-        join(bundlesDir, "uml-editor", "dist", "app.car"),
+      umlViewerAppCarBytes: readFileSync(
+        join(bundlesDir, "uml-viewer", "dist", "app.car"),
       ),
-      weeklyDraftAppCarBytes: readFileSync(
-        join(bundlesDir, "weekly-draft-editor", "dist", "app.car"),
+      weeklyDraftViewerAppCarBytes: readFileSync(
+        join(bundlesDir, "weekly-draft-viewer", "dist", "app.car"),
       ),
     });
 

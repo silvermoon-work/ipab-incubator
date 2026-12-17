@@ -77,8 +77,8 @@ Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用�
 ## 构建与验证
 
 工作区依赖由主控统一安装。样例 CAR 构建依赖已经构建好的
-`blueprint-editor`、`open-note`、`uml-editor`、`weekly-draft-editor` 的 App
-CAR，
+`blueprint-viewer`、`markdown-reader`、`uml-viewer`、`weekly-draft-viewer` 的
+App CAR，
 以及 UML 的 `dist/samples/order-checkout.car`。完整工作区构建会按依赖顺序生成。
 
 ```sh
@@ -89,7 +89,7 @@ npx eslint bundles/tower-app --max-warnings=0
 npx prettier --check bundles/tower-app
 ```
 
-产物为 `dist/app.car` 和 `dist/samples/` 中的 Blueprint、Note、UML、Weekly
+产物为 `dist/app.car` 和 `dist/samples/` 中的 Blueprint、Markdown、UML、Weekly
 与常规/重估示范塔 CAR。测试覆盖 codec 无损保存/重开、Agent operators、
 MCP visibility、save/load_bundle/force/set_citations、只读 UI、嵌入桥接与
 Citation DOM/编号同步、反向展开聚焦及卸载清理。

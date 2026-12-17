@@ -1,0 +1,14 @@
+entry: app.cjs
+resources:
+  - mcp
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.json
+      entry: src/main.ts
+app:
+  name: Weekly Draft Viewer
+  description:
+    Portable Weekly contribution draft viewer with read-only citation view and
+    Agent-only editing operators.

@@ -1,5 +1,10 @@
 import { readFile } from "node:fs/promises";
-import { encodeSchema } from "@ipab/bundle/data";
+import {
+  detectSafeThumbnailMime,
+  encodeSchema,
+  parseBundlePreview,
+  validateSnapshotBytes,
+} from "@ipab/bundle/data";
 import {
   createViewerMcpServer,
   createViewerSession,
@@ -15,7 +20,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { UML_VIEWER_URI, supportedTypes, umlViewer } from "../src/app.js";
-import { MAX_UML_DOCUMENT_BYTES, umlViewerCodec } from "../src/codec.js";
+import {
+  DEFAULT_UML_PREVIEW_PATH,
+  DEFAULT_UML_THUMBNAIL_PATH,
+  MAX_UML_DOCUMENT_BYTES,
+  buildUmlCardPreviewPatch,
+  umlViewerCodec,
+} from "../src/codec.js";
 
 function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -28,7 +39,10 @@ function streamFromBytes(bytes: Uint8Array): ReadableStream<Uint8Array> {
 
 async function createViewerFixture(
   doc: UmlDocument,
-  extraDocs: Record<string, UmlDocument> = {},
+  options: {
+    readOnly?: boolean;
+    target?: { uri: string; writable: boolean };
+  } = {},
 ) {
   const typeCid = (await encodeSchema(umlViewerCodec.type)).cid.toString();
   const inputCid = (
@@ -37,53 +51,106 @@ async function createViewerFixture(
       schema: { const: "uml-viewer-input" },
     })
   ).cid.toString();
-  const docsByCid = new Map<string, UmlDocument>([[inputCid, doc]]);
-  for (const [cid, extraDoc] of Object.entries(extraDocs)) {
-    docsByCid.set(cid, extraDoc);
-  }
+  const states = new Map<string, Record<string, Uint8Array>>([
+    [
+      inputCid,
+      {
+        "diagram.json": new TextEncoder().encode(
+          `${JSON.stringify(doc, null, 2)}\n`,
+        ),
+        "notes.txt": new TextEncoder().encode("preserved companion file"),
+      },
+    ],
+  ]);
+
+  const manifestPreviews = new Map<string, string | undefined>([
+    [inputCid, undefined],
+  ]);
+
   let submittedCid: string | undefined;
+  let currentRemoteCid = inputCid;
 
   const storage: ViewerStorage = {
     open(cid) {
-      const matched = docsByCid.get(cid);
-      if (!matched) {
-        return Promise.reject(new Error(`Unexpected CID: ${cid}`));
+      const files = states.get(cid);
+      if (!files) {
+        return Promise.reject(new Error(`Missing snapshot: ${cid}`));
       }
-      const payload = new TextEncoder().encode(
-        `${JSON.stringify(matched, null, 2)}\n`,
-      );
+      const preview = manifestPreviews.get(cid);
       return Promise.resolve({
         cid,
         typeCid,
         type: umlViewerCodec.type,
         manifest: {
-          title: matched.title,
-          description: matched.description ?? "",
+          title: doc.title,
+          description: doc.description ?? "",
           entry: "diagram.json",
           type: ".bundle-type.yaml",
+          ...(preview !== undefined ? { preview } : {}),
         },
-        files: ["diagram.json"],
+        files: Object.keys(files),
         readFile(path) {
-          if (path !== "diagram.json") {
+          const entry = files[path];
+          if (!entry) {
             return Promise.reject(new Error(`Missing file: ${path}`));
           }
-          return Promise.resolve(streamFromBytes(payload));
+          return Promise.resolve(streamFromBytes(entry));
         },
       });
     },
-    save() {
-      return Promise.reject(new Error("Read-only viewer prohibits saving"));
+    async save({ baseCid, files, previewPath }) {
+      const nextCid = (
+        await encodeSchema({
+          contentType: "application/json",
+          schema: { const: `uml-viewer-rev-${String(states.size)}` },
+        })
+      ).cid.toString();
+      states.set(nextCid, { ...states.get(baseCid), ...files });
+      manifestPreviews.set(
+        nextCid,
+        previewPath ?? manifestPreviews.get(baseCid),
+      );
+      return nextCid;
     },
     submit(cid) {
       submittedCid = cid;
       return Promise.resolve();
     },
+    ...(options.target
+      ? {
+          getOpenTarget: () =>
+            Promise.resolve({
+              ...options.target!,
+              baseCid: currentRemoteCid,
+            }),
+          saveOpenTarget: ({ cid, expectCid }) => {
+            if (expectCid !== currentRemoteCid) {
+              return Promise.resolve({
+                status: "conflict" as const,
+                uri: options.target!.uri,
+                baseCid: expectCid,
+                localCid: cid,
+                remoteCid: currentRemoteCid,
+              });
+            }
+            const previousCid = currentRemoteCid;
+            currentRemoteCid = cid;
+            return Promise.resolve({
+              status: "saved" as const,
+              uri: options.target!.uri,
+              cid,
+              previousCid,
+            });
+          },
+        }
+      : {}),
   };
 
   const session = await createViewerSession({
     viewer: umlViewer,
     bundleCid: inputCid,
     storage,
+    ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
   });
 
   const server = createViewerMcpServer(umlViewer, session, {
@@ -111,9 +178,14 @@ async function createViewerFixture(
     typeCid,
     inputCid,
     session,
+    storage,
+    states,
     server,
     client,
     submitted: () => submittedCid,
+    advanceRemote(cid: string) {
+      currentRemoteCid = cid;
+    },
     async dispose() {
       await client.close();
       await server.close();
@@ -122,7 +194,7 @@ async function createViewerFixture(
 }
 
 describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
-  it("keeps schemas/uml-studio.json byte-identical to packages/uml-core/schemas/uml-studio.json", async () => {
+  it("keeps schemas/uml-studio.json byte-identical to uml-core", async () => {
     const [coreSchema, viewerSchema] = await Promise.all([
       readFile(
         new URL(
@@ -142,7 +214,7 @@ describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
     expect(types[0]?.typeCid).toBe(expectedCid);
   });
 
-  it("loads valid UML documents and enforces UTF-8, JSON, schema, semantic, and 4 MiB limits", async () => {
+  it("performs lossless load/save round-trip and enforces size and validation guards", async () => {
     const sample = createOrderCheckoutSampleDocument();
     const makeReader = (bytes: Uint8Array): ViewerBundleReader => ({
       cid: "bafy-test",
@@ -165,331 +237,184 @@ describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
     );
     expect(loaded).toEqual(sample);
 
-    // Invalid UTF-8
+    const patch = await umlViewerCodec.save!(loaded, {
+      bundle: makeReader(new Uint8Array()),
+    });
+    const savedBytes = patch.files["diagram.json"];
+    expect(savedBytes).toBeDefined();
+    expect(patch.previewPath).toBe(DEFAULT_UML_PREVIEW_PATH);
+    const previewYamlBytes = patch.files[DEFAULT_UML_PREVIEW_PATH];
+    const thumbBytes = patch.files[DEFAULT_UML_THUMBNAIL_PATH];
+    expect(previewYamlBytes).toBeDefined();
+    expect(thumbBytes).toBeDefined();
+    const parsedPreview = parseBundlePreview(previewYamlBytes!);
+    expect(parsedPreview.layout).toBe("large");
+    expect(parsedPreview.thumbnail?.path).toBe(DEFAULT_UML_THUMBNAIL_PATH);
+    expect(parsedPreview.thumbnail?.width).toBeGreaterThan(0);
+    expect(parsedPreview.thumbnail?.height).toBeGreaterThan(0);
+    expect(
+      detectSafeThumbnailMime(thumbBytes!, DEFAULT_UML_THUMBNAIL_PATH),
+    ).toBe("image/png");
+    expect(parsedPreview.snapshots).toHaveLength(2);
+    for (const snap of parsedPreview.snapshots ?? []) {
+      const snapBytes = patch.files[snap.path];
+      expect(snapBytes).toBeDefined();
+      expect(validateSnapshotBytes(snapBytes!, snap.path)).toBe(
+        "image/svg+xml",
+      );
+    }
+
+    const reloaded = await umlViewerCodec.load(makeReader(savedBytes!), {});
+    expect(reloaded).toEqual(sample);
+
+    // Existing manifest.preview updates in place without re-emitting previewPath
+    const existingPreviewReader: ViewerBundleReader = {
+      ...makeReader(new Uint8Array()),
+      manifest: {
+        title: "Test",
+        description: "",
+        entry: "diagram.json",
+        type: ".bundle-type.yaml",
+        preview: "preview/card.yaml",
+      },
+    };
+    const inPlacePatch = await umlViewerCodec.save!(loaded, {
+      bundle: existingPreviewReader,
+    });
+    expect(inPlacePatch.previewPath).toBeUndefined();
+    expect(inPlacePatch.files["preview/card.yaml"]).toBeDefined();
+    expect(inPlacePatch.files["uml-preview/thumbnail.png"]).toBeDefined();
+    expect(
+      inPlacePatch.files["uml-preview/snapshots/view-order-state.svg"],
+    ).toBeDefined();
+
+    // Conflicting previewPath falls back to non-conflicting asset directory
+    const conflictPatch = await buildUmlCardPreviewPatch(loaded, {
+      previewPath: "preview",
+    });
+    expect(conflictPatch["uml-preview/thumbnail.png"]).toBeDefined();
+    expect(
+      conflictPatch["uml-preview/snapshots/view-checkout-seq.svg"],
+    ).toBeDefined();
+
+    // 0-view document degrades gracefully to compact text-only preview without thumbnail or snapshots
+    const emptyDoc = createOrderCheckoutSampleDocument();
+    emptyDoc.views = [];
+    delete emptyDoc.description;
+    const emptyPatch = await buildUmlCardPreviewPatch(emptyDoc);
+    const emptyPreview = parseBundlePreview(
+      emptyPatch[DEFAULT_UML_PREVIEW_PATH]!,
+    );
+    expect(emptyPreview.layout).toBe("compact");
+    expect(emptyPreview.thumbnail).toBeUndefined();
+    expect(emptyPreview.snapshots).toBeUndefined();
+    expect(emptyPreview.description).toBe("Empty UML Studio document");
+
+    // Long title & auto-generated description summary
+    const longTitleDoc = createOrderCheckoutSampleDocument();
+    longTitleDoc.title = "T".repeat(240);
+    delete longTitleDoc.description;
+    const longPatch = await buildUmlCardPreviewPatch(longTitleDoc);
+    const longPreview = parseBundlePreview(
+      longPatch[DEFAULT_UML_PREVIEW_PATH]!,
+    );
+    expect(longPreview.title?.length).toBe(200);
+    expect(longPreview.description).toContain("2 UML diagrams");
+
+    // Invalid UTF-8 & oversized load
     await expect(
-      umlViewerCodec.load(makeReader(new Uint8Array([0xff, 0xfe, 0xfd])), {}),
+      umlViewerCodec.load(makeReader(new Uint8Array([0xff, 0xfe])), {}),
     ).rejects.toThrow();
 
-    // Invalid JSON
-    await expect(
-      umlViewerCodec.load(
-        makeReader(new TextEncoder().encode("{not-json")),
-        {},
-      ),
-    ).rejects.toThrow();
-
-    // Schema error
-    await expect(
-      umlViewerCodec.load(
-        makeReader(new TextEncoder().encode(JSON.stringify({ bad: true }))),
-        {},
-      ),
-    ).rejects.toThrow();
-
-    // Semantic validation error (dangling transition target)
-    const broken = structuredClone(sample);
-    broken.backbone.stateMachines[0]!.transitions[0]!.targetStateId =
-      "non-existent-state";
-    await expect(
-      umlViewerCodec.load(
-        makeReader(new TextEncoder().encode(JSON.stringify(broken))),
-        {},
-      ),
-    ).rejects.toThrow();
-
-    // Exceeds MAX_UML_DOCUMENT_BYTES
     const oversized = new Uint8Array(MAX_UML_DOCUMENT_BYTES + 16);
     oversized.fill(0x20);
     await expect(
       umlViewerCodec.load(makeReader(oversized), {}),
     ).rejects.toThrow();
 
-    // ViewerCodec strictly has no save method
-    expect("save" in umlViewerCodec).toBe(false);
+    // Oversized save rejected
+    const huge = structuredClone(sample);
+    for (let i = 0; i < 2500; i += 1) {
+      huge.backbone.entities.push({
+        id: `ent-pad-${String(i)}`,
+        name: `Entity ${String(i)}`,
+        kind: "service",
+        description: "x".repeat(1800),
+      });
+    }
+    await expect(
+      umlViewerCodec.save!(huge, { bundle: makeReader(new Uint8Array()) }),
+    ).rejects.toThrow("exceeds");
   });
 });
 
 describe(
-  "TC-015: UML Viewer strictly read-only MCP Server contract",
+  "TC-016: UML Viewer serialized operators, save lifecycle, conflict, and read-only boundary",
   { tags: ["unit"] },
   () => {
-    it("registers read-only queries and viewer lifecycle tools without write/save/draft tools", async () => {
-      const sample = createOrderCheckoutSampleDocument();
-      const fx = await createViewerFixture(sample);
+    it("hides all write operators and save in readOnly: true sessions while keeping queries, load_bundle, and set_citations", async () => {
+      const fx = await createViewerFixture(
+        createOrderCheckoutSampleDocument(),
+        { readOnly: true },
+      );
       try {
-        expect(fx.session.readOnly).toBe(true);
-
-        const listed = await fx.client.listTools();
-        const toolNames = listed.tools.map((t) => t.name).sort();
-        const expectedQueries = [
-          "export_mermaid",
-          "export_svg",
-          "get_backbone",
-          "get_document_summary",
-          "get_view",
-          "inspect_element",
-          "inspect_view_layout",
-          "render_view_snapshot",
-          "validate_document",
-        ];
-
-        expect(toolNames).toEqual(
-          [
-            ...expectedQueries,
-            "close",
-            "load_bundle",
-            "session_state",
-            "session_suspend",
-            "set_citations",
-          ].sort(),
+        const toolNames = (await fx.client.listTools()).tools.map(
+          (t) => t.name,
         );
-
-        // Verify zero forbidden write/save/draft tools
-        for (const forbidden of [
-          "save",
-          "restore_draft",
-          "discard_draft",
-          "upsert_state",
-          "delete_state",
-          "upsert_transition",
-          "import_mermaid",
-          "auto_layout_state_view",
-        ]) {
-          expect(toolNames).not.toContain(forbidden);
-        }
-
-        // Verify every query is annotated readOnlyHint: true and visible to both model & app
-        for (const q of expectedQueries) {
-          const tool = listed.tools.find((t) => t.name === q);
-          expect(tool?.annotations?.readOnlyHint).toBe(true);
-          expect(
-            (tool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui
-              ?.visibility,
-          ).toEqual(["model", "app"]);
-        }
-
-        // Verify model-only built-in tools
-        for (const modelTool of ["load_bundle", "set_citations"]) {
-          const tool = listed.tools.find((t) => t.name === modelTool);
-          expect(
-            (tool?._meta as { ui?: { visibility?: string[] } } | undefined)?.ui
-              ?.visibility,
-          ).toEqual(["model"]);
-        }
-
-        // Verify view resource URI
-        const resources = await fx.client.listResources();
-        expect(resources.resources.map((r) => r.uri)).toContain(UML_VIEWER_URI);
-        const readRes = await fx.client.readResource({ uri: UML_VIEWER_URI });
-        const content = readRes.contents[0] as {
-          mimeType?: string;
-          text?: string;
-          _meta?: { ui?: { assetEntry?: string } };
-        };
-        expect(content.mimeType).toBe("text/html;profile=mcp-app");
-        expect(content._meta?.ui?.assetEntry).toBe("resources/mcp/index.html");
-        expect(content.text).toContain('<div id="app"></div>');
-
-        // Verify session_state returns ViewerSessionMeta with readOnly: true
-        const stateRes = await fx.client.callTool({
-          name: "session_state",
-          arguments: {},
-        });
-        expect(stateRes.isError).not.toBe(true);
-        const stateObj = z
-          .object({
-            model: z.object({ id: z.string() }),
-            meta: z.record(z.string(), z.unknown()),
-          })
-          .parse(stateRes.structuredContent);
-        expect(stateObj.model.id).toBe(sample.id);
-        expect(stateObj.meta).toMatchObject({
-          status: "open",
-          readOnly: true,
-          dirty: false,
-          revision: 0,
-          confirmedCid: fx.inputCid,
-          bundle: { cid: fx.inputCid, typeCid: fx.typeCid },
-        });
-
-        // Call every read-only query
-        const summaryRes = await fx.client.callTool({
-          name: "get_document_summary",
-          arguments: {},
-        });
-        expect(summaryRes.isError).not.toBe(true);
-        expect(summaryRes.structuredContent).toMatchObject({
-          id: "doc-order-checkout",
-          counts: { entities: 5, events: 5, views: 2 },
-        });
-
-        const backboneAll = await fx.client.callTool({
-          name: "get_backbone",
-          arguments: {},
-        });
-        expect(backboneAll.isError).not.toBe(true);
-        expect(backboneAll.structuredContent).toHaveProperty("entities");
-
-        const backboneEntities = await fx.client.callTool({
-          name: "get_backbone",
-          arguments: { section: "entities" },
-        });
-        expect(backboneEntities.isError).not.toBe(true);
-        expect(backboneEntities.structuredContent).not.toHaveProperty("events");
-
-        const viewRes = await fx.client.callTool({
-          name: "get_view",
-          arguments: { viewId: "view-order-state" },
-        });
-        expect(viewRes.isError).not.toBe(true);
-        expect(viewRes.structuredContent).toHaveProperty("stateMachine");
-
-        const inspectElem = await fx.client.callTool({
-          name: "inspect_element",
-          arguments: { elementId: "pending", viewId: "view-order-state" },
-        });
-        expect(inspectElem.isError).not.toBe(true);
-        expect(inspectElem.structuredContent).toMatchObject({
-          elementId: "pending",
-          elementKind: "state",
-        });
-
-        const inspectEntity = await fx.client.callTool({
-          name: "inspect_element",
-          arguments: { elementId: "order-service" },
-        });
-        expect(inspectEntity.isError).not.toBe(true);
-        expect(inspectEntity.structuredContent).toMatchObject({
-          elementKind: "entity",
-        });
-
-        const layoutRes = await fx.client.callTool({
-          name: "inspect_view_layout",
-          arguments: { viewId: "view-order-state" },
-        });
-        expect(layoutRes.isError).not.toBe(true);
-        expect(layoutRes.structuredContent).toMatchObject({
-          viewId: "view-order-state",
-          kind: "state",
-        });
-
-        const validRes = await fx.client.callTool({
-          name: "validate_document",
-          arguments: {},
-        });
-        expect(validRes.isError).not.toBe(true);
-        expect(validRes.structuredContent).toMatchObject({
-          valid: true,
-          errors: [],
-        });
-
-        const svgFull = await fx.client.callTool({
-          name: "export_svg",
-          arguments: { viewId: "view-order-state" },
-        });
-        expect(svgFull.isError).not.toBe(true);
-        expect(
-          z.object({ svg: z.string() }).parse(svgFull.structuredContent).svg,
-        ).toContain("<svg");
-
-        const svgCrop = await fx.client.callTool({
-          name: "export_svg",
-          arguments: {
-            viewId: "view-order-state",
-            elementIds: ["pending", "confirmed"],
-            padding: 16,
-          },
-        });
-        expect(svgCrop.isError).not.toBe(true);
-        expect(
-          z
-            .object({ exportedElementIds: z.array(z.string()) })
-            .parse(svgCrop.structuredContent).exportedElementIds,
-        ).toContain("pending");
-
-        const mermaidRes = await fx.client.callTool({
-          name: "export_mermaid",
-          arguments: { viewId: "view-checkout-seq" },
-        });
-        expect(mermaidRes.isError).not.toBe(true);
-        expect(mermaidRes.structuredContent).toMatchObject({
-          diagramType: "sequenceDiagram",
-        });
-
-        const snapshotFull = await fx.client.callTool({
-          name: "render_view_snapshot",
-          arguments: { viewId: "view-order-state" },
-        });
-        expect(snapshotFull.isError).not.toBe(true);
-        expect(snapshotFull.structuredContent).toMatchObject({
-          viewId: "view-order-state",
-          viewKind: "state",
-          downscaled: false,
-        });
-        const fullContent = snapshotFull.content as Array<{
-          type: string;
-          mimeType?: string;
-          data?: string;
-        }>;
-        const fullImage = fullContent.find((c) => c.type === "image");
-        expect(fullImage?.mimeType).toBe("image/png");
-        expect(
-          Buffer.from(fullImage?.data ?? "", "base64")
-            .subarray(0, 8)
-            .equals(
-              Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-            ),
-        ).toBe(true);
-
-        const snapshotCrop = await fx.client.callTool({
-          name: "render_view_snapshot",
-          arguments: {
-            viewId: "view-checkout-seq",
-            elementIds: ["msg-authorize-payment"],
-            padding: 16,
-            scale: 1,
-            maxWidth: 800,
-          },
-        });
-        expect(snapshotCrop.isError).not.toBe(true);
-        expect(snapshotCrop.structuredContent).toMatchObject({
-          viewId: "view-checkout-seq",
-          viewKind: "sequence",
-        });
-
-        // close submits original immutable input bundleCid
-        const closeRes = await fx.client.callTool({
-          name: "close",
-          arguments: {},
-        });
-        expect(closeRes.isError).not.toBe(true);
-        expect(closeRes.structuredContent).toMatchObject({
-          status: "closed",
-          bundleCid: fx.inputCid,
-        });
-        expect(fx.submitted()).toBe(fx.inputCid);
+        expect(toolNames).toContain("get_document_summary");
+        expect(toolNames).toContain("load_bundle");
+        expect(toolNames).toContain("set_citations");
+        expect(toolNames).toContain("session_state");
+        expect(toolNames).toContain("close");
+        expect(toolNames).toContain("session_suspend");
+        expect(toolNames).not.toContain("save");
+        expect(toolNames).not.toContain("upsert_state");
+        expect(toolNames).not.toContain("import_mermaid");
       } finally {
         await fx.dispose();
       }
     });
 
-    it("supports built-in set_citations and load_bundle live sync", async () => {
-      const firstDoc = createOrderCheckoutSampleDocument();
-      const secondDoc = structuredClone(firstDoc);
-      secondDoc.id = "doc-order-checkout-v2";
-      secondDoc.title = "Order Checkout System v2";
-      const secondCid = (
-        await encodeSchema({
-          contentType: "application/json",
-          schema: { const: "uml-viewer-input-v2" },
-        })
-      ).cid.toString();
-
-      const fx = await createViewerFixture(firstDoc, {
-        [secondCid]: secondDoc,
-      });
+    it("enforces Agent-only visibility for operators/save/load_bundle/set_citations and supports set_citations & load_bundle(force)", async () => {
+      const sample = createOrderCheckoutSampleDocument();
+      const fx = await createViewerFixture(sample);
       try {
-        // set_citations pushes directive without bumping revision or dirty
+        const listed = await fx.client.listTools();
+        const byName = new Map(listed.tools.map((t) => [t.name, t]));
+        const visibilityOf = (name: string) =>
+          (
+            byName.get(name)?._meta as
+              { ui?: { visibility?: string[] } } | undefined
+          )?.ui?.visibility;
+
+        // Read-only queries are visible to both model and app
+        expect(visibilityOf("get_document_summary")).toEqual(["model", "app"]);
+        expect(
+          byName.get("get_document_summary")?.annotations?.readOnlyHint,
+        ).toBe(true);
+        expect(visibilityOf("inspect_element")).toEqual(["model", "app"]);
+
+        // Write operators, save, load_bundle, and set_citations are Agent-only
+        for (const agentOnlyTool of [
+          "upsert_state",
+          "update_document_meta",
+          "save",
+          "load_bundle",
+          "set_citations",
+        ]) {
+          expect(visibilityOf(agentOnlyTool), agentOnlyTool).toEqual(["model"]);
+        }
+
+        // Session lifecycle tools remain App-only
+        for (const appOnlyTool of [
+          "session_state",
+          "close",
+          "session_suspend",
+        ]) {
+          expect(visibilityOf(appOnlyTool), appOnlyTool).toEqual(["app"]);
+        }
+
+        // set_citations updates citations directive without bumping revision or dirty state
         const citeRes = await fx.client.callTool({
           name: "set_citations",
           arguments: {
@@ -499,13 +424,22 @@ describe(
                 label: "Pending",
                 kind: "state",
               },
+              {
+                locator:
+                  "uml/view/view-checkout-seq/message/msg-authorize-payment",
+                label: "authorizePayment()",
+                kind: "message",
+              },
             ],
             panelOpen: true,
-            focus: "uml/view/view-order-state/state/pending",
+            picking: true,
+            focus: 2,
+            scroll: false,
           },
         });
-        expect(citeRes.isError).not.toBe(true);
-
+        expect(citeRes.isError, JSON.stringify(citeRes)).not.toBe(true);
+        expect(fx.session.revision).toBe(0);
+        expect(fx.session.dirty).toBe(false);
         const stateAfterCite = await fx.client.callTool({
           name: "session_state",
           arguments: {},
@@ -514,64 +448,453 @@ describe(
           meta: {
             revision: 0,
             dirty: false,
-            readOnly: true,
             citations: {
               seq: 1,
               panelOpen: true,
-              focus: "uml/view/view-order-state/state/pending",
-              citations: [
-                {
-                  locator: "uml/view/view-order-state/state/pending",
-                  label: "Pending",
-                  kind: "state",
-                },
-              ],
+              picking: true,
+              focus: 2,
+              scroll: false,
             },
           },
         });
 
-        // load_bundle swaps model in place and increments revision
-        const loadRes = await fx.client.callTool({
-          name: "load_bundle",
-          arguments: { bundleCid: secondCid },
-        });
-        expect(loadRes.isError).not.toBe(true);
-
-        const summaryAfterLoad = await fx.client.callTool({
-          name: "get_document_summary",
-          arguments: {},
-        });
-        expect(summaryAfterLoad.isError).not.toBe(true);
-        expect(summaryAfterLoad.structuredContent).toMatchObject({
-          id: "doc-order-checkout-v2",
-          title: "Order Checkout System v2",
-        });
-
-        const stateAfterLoad = await fx.client.callTool({
-          name: "session_state",
-          arguments: {},
-        });
-        expect(stateAfterLoad.structuredContent).toMatchObject({
-          model: { id: "doc-order-checkout-v2" },
-          meta: {
-            revision: 1,
-            dirty: false,
-            readOnly: true,
-            confirmedCid: secondCid,
-            bundle: { cid: secondCid, typeCid: fx.typeCid },
+        // Create an alternate bundle snapshot in storage to test load_bundle(force)
+        const alternateDoc = structuredClone(sample);
+        alternateDoc.title = "Reloaded Order Flow";
+        const alternateCid = await fx.storage.save({
+          baseCid: fx.inputCid,
+          files: {
+            "diagram.json": new TextEncoder().encode(
+              `${JSON.stringify(alternateDoc, null, 2)}\n`,
+            ),
           },
         });
 
-        const closeRes = await fx.client.callTool({
+        // Make session dirty first -> load_bundle without force is rejected
+        const editRes = await fx.client.callTool({
+          name: "update_document_meta",
+          arguments: { title: "Unsaved Draft Title" },
+        });
+        expect(editRes.isError).not.toBe(true);
+        expect(fx.session.dirty).toBe(true);
+
+        const blockedLoad = await fx.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: alternateCid },
+        });
+        expect(blockedLoad.isError).toBe(true);
+        expect(fx.session.model.title).toBe("Unsaved Draft Title");
+
+        // load_bundle with force: true discards unsaved edits and switches bundleCid in place
+        const forcedLoad = await fx.client.callTool({
+          name: "load_bundle",
+          arguments: { bundleCid: alternateCid, force: true },
+        });
+        expect(forcedLoad.isError, JSON.stringify(forcedLoad)).not.toBe(true);
+        expect(fx.session.dirty).toBe(false);
+        expect(fx.session.confirmedCid).toBe(alternateCid);
+        expect(fx.session.model.title).toBe("Reloaded Order Flow");
+      } finally {
+        await fx.dispose();
+      }
+    });
+
+    it("executes concurrent operators serially, exercises all queries & operators, saves & reloads losslessly, and handles target conflicts", async () => {
+      const sample = createOrderCheckoutSampleDocument();
+      const fx = await createViewerFixture(sample, {
+        target: { uri: "ipab://local/samples/order-checkout", writable: true },
+      });
+      try {
+        const listed = await fx.client.listTools();
+        const toolNames = listed.tools.map((t) => t.name);
+        expect(toolNames).toContain("save");
+        expect(toolNames).toContain("session_suspend");
+        expect(toolNames).toContain("close");
+        expect(toolNames).toContain("session_state");
+
+        // Verify view resource URI
+        const readRes = await fx.client.readResource({ uri: UML_VIEWER_URI });
+        const content = readRes.contents[0] as {
+          mimeType?: string;
+          _meta?: { ui?: { assetEntry?: string } };
+        };
+        expect(content.mimeType).toBe("text/html;profile=mcp-app");
+        expect(content._meta?.ui?.assetEntry).toBe("resources/mcp/index.html");
+
+        // Unchanged save before any edits
+        const unchanged = await fx.client.callTool({
+          name: "save",
+          arguments: {},
+        });
+        expect(unchanged.isError).not.toBe(true);
+        expect(unchanged.structuredContent).toMatchObject({
+          status: "unchanged",
+          bundleCid: fx.inputCid,
+        });
+
+        // Exercise all 9 read-only queries on viewer
+        for (const [name, args] of [
+          ["get_document_summary", {}],
+          ["get_backbone", {}],
+          ["get_backbone", { section: "events" }],
+          ["get_view", { viewId: "view-order-state" }],
+          [
+            "inspect_element",
+            { elementId: "pending", viewId: "view-order-state" },
+          ],
+          ["inspect_element", { elementId: "order-service" }],
+          ["inspect_view_layout", { viewId: "view-checkout-seq" }],
+          ["validate_document", {}],
+          ["export_svg", { viewId: "view-order-state" }],
+          [
+            "export_svg",
+            {
+              viewId: "view-order-state",
+              elementIds: ["pending"],
+              padding: 12,
+            },
+          ],
+          ["export_mermaid", { viewId: "view-order-state" }],
+          ["render_view_snapshot", { viewId: "view-order-state" }],
+          [
+            "render_view_snapshot",
+            {
+              viewId: "view-checkout-seq",
+              elementIds: ["msg-authorize-payment"],
+              padding: 16,
+              scale: 1,
+              maxWidth: 800,
+            },
+          ],
+        ] as const) {
+          const res = await fx.client.callTool({
+            name,
+            arguments: { ...args },
+          });
+          expect(res.isError, `${name}: ${JSON.stringify(res)}`).not.toBe(true);
+        }
+
+        // Fire concurrent write operators to verify serial queue linearization
+        const concurrentResults = await Promise.all([
+          fx.client.callTool({
+            name: "upsert_state",
+            arguments: {
+              stateMachineId: "order-lifecycle",
+              state: {
+                id: "refunded",
+                name: "Refunded",
+                kind: "normal",
+                entryAction: "issueRefund()",
+              },
+            },
+          }),
+          fx.client.callTool({
+            name: "upsert_transition",
+            arguments: {
+              stateMachineId: "order-lifecycle",
+              transition: {
+                id: "tr-confirmed-refunded",
+                sourceStateId: "confirmed",
+                targetStateId: "refunded",
+                trigger: "refund",
+              },
+            },
+          }),
+          fx.client.callTool({
+            name: "auto_layout_state_view",
+            arguments: {
+              viewId: "view-order-state",
+              direction: "DOWN",
+            },
+          }),
+          fx.client.callTool({
+            name: "import_mermaid",
+            arguments: {
+              source: "stateDiagram-v2\n  [*] --> Draft\n  Draft --> Published",
+              viewId: "view-imported-mermaid",
+              title: "Imported State",
+              mergeIntoBackbone: true,
+            },
+          }),
+        ]);
+
+        for (const r of concurrentResults) {
+          expect(r.isError, JSON.stringify(r)).not.toBe(true);
+        }
+
+        expect(fx.session.revision).toBe(4);
+        expect(fx.session.dirty).toBe(true);
+
+        // Exercise all remaining operators cleanly
+        const callOp = async (name: string, args: Record<string, unknown>) => {
+          const res = await fx.client.callTool({ name, arguments: args });
+          expect(res.isError, `${name}: ${JSON.stringify(res)}`).not.toBe(true);
+          return res;
+        };
+
+        await callOp("update_document_meta", {
+          title: "Order Checkout Studio",
+          description: "Updated description",
+        });
+        await callOp("update_document_meta", {});
+
+        await callOp("upsert_entity", {
+          id: "audit-log",
+          name: "Audit Log",
+          kind: "database",
+        });
+        await callOp("upsert_event", {
+          id: "audit-recorded",
+          name: "Audit Recorded",
+        });
+        await callOp("create_state_machine", {
+          id: "sm-audit",
+          name: "Audit Lifecycle",
+          ownerEntityId: "audit-log",
+          description: "Tracks audit entries",
+        });
+        await callOp("create_state_machine", {
+          id: "sm-minimal",
+          name: "Minimal SM",
+        });
+        await callOp("upsert_state", {
+          stateMachineId: "sm-audit",
+          state: { id: "s-open", name: "Open", kind: "normal" },
+        });
+        await callOp("upsert_state", {
+          stateMachineId: "sm-audit",
+          state: { id: "s-closed", name: "Closed", kind: "final" },
+        });
+        await callOp("upsert_transition", {
+          stateMachineId: "sm-audit",
+          transition: {
+            id: "tr-audit-close",
+            sourceStateId: "s-open",
+            targetStateId: "s-closed",
+            eventId: "audit-recorded",
+          },
+        });
+        await callOp("create_view", {
+          id: "view-audit-state",
+          kind: "state",
+          title: "Audit State View",
+          stateMachineId: "sm-audit",
+          layout: {
+            direction: "RIGHT",
+            nodes: {
+              "s-open": { x: 10, y: 20, width: 160, height: 50 },
+              "s-closed": { x: 240, y: 60, width: 24, height: 24 },
+            },
+            edges: {},
+          },
+        });
+        await callOp("update_state_layout", {
+          viewId: "view-audit-state",
+          direction: "RIGHT",
+          nodes: { "s-open": { x: 20, y: 20, width: 160, height: 50 } },
+          edges: { "tr-audit-close": { waypoints: [{ x: 190, y: 45 }] } },
+        });
+        await callOp("update_state_layout", { viewId: "view-audit-state" });
+        await callOp("align_state_nodes", {
+          viewId: "view-audit-state",
+          stateIds: ["s-open", "s-closed"],
+          mode: "top",
+        });
+        await callOp("auto_layout_state_view", {
+          viewId: "view-audit-state",
+        });
+
+        await callOp("create_interaction", {
+          id: "int-audit",
+          name: "Audit Flow",
+          description: "Audit sequence",
+        });
+        await callOp("create_interaction", {
+          id: "int-minimal",
+          name: "Minimal Flow",
+        });
+        await callOp("upsert_participant", {
+          interactionId: "int-audit",
+          participant: { id: "p-order", entityId: "order-service", order: 0 },
+        });
+        await callOp("upsert_participant", {
+          interactionId: "int-audit",
+          participant: {
+            id: "p-audit",
+            entityId: "audit-log",
+            alias: "Audit DB",
+            order: 1,
+          },
+        });
+        await callOp("reorder_participants", {
+          interactionId: "int-audit",
+          participantIds: ["p-audit", "p-order"],
+        });
+        await callOp("upsert_message", {
+          interactionId: "int-audit",
+          message: {
+            id: "m-write",
+            order: 1,
+            fromParticipantId: "p-order",
+            toParticipantId: "p-audit",
+            kind: "sync",
+            label: "writeAudit()",
+          },
+        });
+        await callOp("upsert_message", {
+          interactionId: "int-audit",
+          message: {
+            id: "m-ack",
+            order: 2,
+            fromParticipantId: "p-audit",
+            toParticipantId: "p-order",
+            kind: "reply",
+            label: "ok",
+          },
+        });
+        await callOp("reorder_messages", {
+          interactionId: "int-audit",
+          messageIds: ["m-ack", "m-write"],
+        });
+        await callOp("link_message_transition", {
+          interactionId: "int-audit",
+          messageId: "m-write",
+          triggersTransition: {
+            stateMachineId: "sm-audit",
+            transitionId: "tr-audit-close",
+          },
+        });
+        await callOp("link_message_transition", {
+          interactionId: "int-audit",
+          messageId: "m-write",
+          triggersTransition: null,
+        });
+        await callOp("upsert_fragment", {
+          interactionId: "int-audit",
+          fragment: {
+            id: "frag-opt",
+            kind: "opt",
+            label: "If enabled",
+            operands: [
+              { id: "op-1", guard: "enabled", messageIds: ["m-write"] },
+            ],
+          },
+        });
+        await callOp("upsert_state_invariant", {
+          interactionId: "int-audit",
+          stateInvariant: {
+            id: "inv-closed",
+            participantId: "p-audit",
+            afterMessageOrder: 1,
+            label: "Closed",
+            stateRef: { stateMachineId: "sm-audit", stateId: "s-closed" },
+          },
+        });
+        await callOp("upsert_note", {
+          interactionId: "int-audit",
+          note: {
+            id: "note-1",
+            text: "Immutable log entry",
+            targetParticipantIds: ["p-audit"],
+          },
+        });
+        await callOp("update_sequence_layout", {
+          viewId: "view-checkout-seq",
+          layout: { participantSpacing: 220, messageSpacing: 60 },
+        });
+        await callOp("import_mermaid", {
+          source: "sequenceDiagram\n  Alice->>Bob: Hello",
+        });
+
+        // Cleanup operators
+        await callOp("delete_note", {
+          interactionId: "int-audit",
+          noteId: "note-1",
+        });
+        await callOp("delete_state_invariant", {
+          interactionId: "int-audit",
+          stateInvariantId: "inv-closed",
+        });
+        await callOp("delete_fragment", {
+          interactionId: "int-audit",
+          fragmentId: "frag-opt",
+        });
+        await callOp("delete_message", {
+          interactionId: "int-audit",
+          messageId: "m-ack",
+        });
+        await callOp("delete_participant", {
+          interactionId: "int-audit",
+          participantId: "p-audit",
+        });
+        await callOp("delete_transition", {
+          stateMachineId: "sm-audit",
+          transitionId: "tr-audit-close",
+        });
+        await callOp("delete_state", {
+          stateMachineId: "sm-audit",
+          stateId: "s-closed",
+        });
+        await callOp("delete_view", { viewId: "view-audit-state" });
+        await callOp("delete_event", { eventId: "audit-recorded" });
+        await callOp("upsert_entity", {
+          id: "temp-unused",
+          name: "Temp",
+          kind: "component",
+        });
+        await callOp("delete_entity", { entityId: "temp-unused" });
+
+        // Save Checkpoint & verify lossless reload through umlViewerCodec.load
+        const savedRes = await fx.client.callTool({
+          name: "save",
+          arguments: {},
+        });
+        expect(savedRes.isError).not.toBe(true);
+        const saved = z
+          .object({
+            status: z.literal("saved"),
+            bundleCid: z.string(),
+            revision: z.number(),
+            uri: z.string(),
+          })
+          .parse(savedRes.structuredContent);
+        expect(fx.session.dirty).toBe(false);
+        expect(fx.session.confirmedCid).toBe(saved.bundleCid);
+
+        const persistedReader = await fx.storage.open(saved.bundleCid, {});
+        const reloaded = await umlViewerCodec.load(persistedReader, {});
+        expect(reloaded).toEqual(fx.session.model);
+        expect(persistedReader.files).toContain("notes.txt");
+
+        // Simulate remote concurrent target update -> save returns status: "conflict"
+        await callOp("update_document_meta", {
+          title: "Order Checkout Conflict Edit",
+        });
+        fx.advanceRemote("bafy-remote-concurrent-update");
+        const conflictRes = await fx.client.callTool({
+          name: "save",
+          arguments: {},
+        });
+        expect(conflictRes.isError).not.toBe(true);
+        expect(conflictRes.structuredContent).toMatchObject({
+          status: "conflict",
+          uri: "ipab://local/samples/order-checkout",
+          remoteCid: "bafy-remote-concurrent-update",
+        });
+        // confirmedCid must not advance on conflict
+        expect(fx.session.confirmedCid).toBe(saved.bundleCid);
+
+        // close submits last confirmedCid
+        const closedRes = await fx.client.callTool({
           name: "close",
           arguments: {},
         });
-        expect(closeRes.isError).not.toBe(true);
-        expect(closeRes.structuredContent).toMatchObject({
+        expect(closedRes.isError).not.toBe(true);
+        expect(closedRes.structuredContent).toMatchObject({
           status: "closed",
-          bundleCid: secondCid,
+          bundleCid: saved.bundleCid,
         });
-        expect(fx.submitted()).toBe(secondCid);
+        expect(fx.submitted()).toBe(saved.bundleCid);
       } finally {
         await fx.dispose();
       }

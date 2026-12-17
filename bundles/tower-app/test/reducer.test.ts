@@ -34,7 +34,7 @@ import {
 import { reduceTowerState } from "../src/shared/reducer.js";
 import {
   buildCarBundle,
-  buildNoteContentCar,
+  buildMarkdownContentCar,
   SLOT_V1,
 } from "../src/shared/samples.js";
 import { encodeYaml, parseYaml, stringifyYaml } from "../src/shared/yaml.js";
@@ -368,7 +368,7 @@ describe(
             id: "l1-brief",
             name: "需求定位",
             expectedSchemaCid: null,
-            typeLabel: "Open Note",
+            typeLabel: "Markdown Brief",
             prompt: "第一行提示\n第二行提示",
             consensusLevel: "director",
           },
@@ -567,7 +567,7 @@ describe(
             id: "l1-brief",
             name: "需求定位",
             expectedSchemaCid: noteSchemaCid,
-            typeLabel: "Open Note v1",
+            typeLabel: "Markdown Brief",
             prompt: "第一行提示\n第二行提示",
             consensusLevel: "director",
           },
@@ -831,12 +831,12 @@ describe(
   { tags: ["unit"] },
   () => {
     it("scans apps/blueprint and apps/layers/<layerId>, resolves 3-tier priority cleanly, and ignores legacy blueprint/apps/", async () => {
-      const appNote = await buildNoteContentCar({
-        schema: NOTE_SCHEMA,
+      const appNote = await buildMarkdownContentCar({
+        schema: { contentType: "text/markdown" },
         bundleTitle: "Mock App Bundle",
         bundleDescription: "Shared App Bundle for CAS dedup",
-        noteTitle: "App",
-        noteText: "App body",
+        documentTitle: "App",
+        markdownBody: "App body",
       });
       const bp = {
         kind: "tower-blueprint" as const,
@@ -847,7 +847,7 @@ describe(
             id: "l1-brief",
             name: "L1",
             expectedSchemaCid: null,
-            typeLabel: "Open Note",
+            typeLabel: "Markdown Brief",
             prompt: "P1",
             consensusLevel: "director" as const,
             embed: { appCid: "APP_L1_BLUEPRINT" },
@@ -1077,7 +1077,7 @@ describe(
         id: "l1-brief",
         name: "需求定位",
         expectedSchemaCid: SCHEMA_NOTE,
-        typeLabel: "Open Note",
+        typeLabel: "Markdown Brief",
         prompt: "Prompt 1",
         consensusLevel: "director" as const,
       };
@@ -1355,7 +1355,7 @@ describe(
               id: "l1",
               name: "Missing Layer",
               expectedSchemaCid: SCHEMA_NOTE,
-              typeLabel: "Open Note",
+              typeLabel: "Markdown Brief",
               prompt: "P1",
               consensusLevel: "director",
             },

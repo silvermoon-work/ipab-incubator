@@ -106,7 +106,7 @@ export function describeEmbedError(
         title: "未找到绑定的 IPAB App",
         detail:
           targetKind === "blueprint"
-            ? "当前项目既未在 apps/blueprint/ 内联 Blueprint Editor，也未配置 Swarm 默认绑定，已切换为只读结构摘要视图。"
+            ? "当前项目既未在 apps/blueprint/ 内联 Blueprint Viewer，也未配置 Swarm 默认绑定，已切换为只读结构摘要视图。"
             : "当前层既未在 apps/layers/<layerId>/ 内联 App，也未配置蓝图或 Swarm 默认 Schema 绑定，无法自动内嵌打开。",
       };
     case "EMBED_FORBIDDEN":

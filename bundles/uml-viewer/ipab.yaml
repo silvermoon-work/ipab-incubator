@@ -11,4 +11,9 @@ build:
       entry: src/main.ts
     - config: tsconfig.web.json
       entry: src/view/main.tsx
-app: {}
+app:
+  name: IPAB UML Viewer
+  version: 1.0.0
+  description:
+    Multi-diagram UML Studio viewer with bidirectional citations and Agent-only
+    editing operators.

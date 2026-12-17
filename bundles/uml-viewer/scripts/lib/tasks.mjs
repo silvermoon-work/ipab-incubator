@@ -1,10 +1,23 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
+import { validateSnapshotBytes } from "@ipab/bundle/data";
 import { prepareApp } from "@ipab/cli/devtools";
+import { createOrderCheckoutSampleDocument } from "@ipab/uml-core";
+import {
+  renderDocumentPreviewSnapshots,
+  renderDocumentPreviewThumbnail,
+} from "@ipab/uml-core/render";
 import { build as buildEsbuild } from "esbuild";
 import { build as buildVite } from "vite";
 
@@ -116,25 +129,111 @@ export async function buildApp() {
   const work = await mkdtemp(join(root, ".ipab-uml-viewer-build-"));
   try {
     await prepareApp(root, { replace: true });
-    const result = spawnSync(
-      process.execPath,
-      [
-        cli,
-        "--state-dir",
-        join(work, "state"),
-        "bundle",
-        "assemble",
-        join(root, "dist", "prepared-app"),
-        "--output",
-        join(root, "dist", "app.car"),
-        "--no-import",
-        "--replace",
-      ],
-      { stdio: "inherit", shell: false },
+
+    const sampleDir = join(work, "order-checkout");
+    await mkdir(sampleDir, { recursive: true });
+    await copyFile(
+      join(root, "schemas", "uml-studio.json"),
+      join(sampleDir, ".bundle-type.yaml"),
     );
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      throw new Error(`app.car build failed (${String(result.status)})`);
+    const samplePreviewPath = ".bundle-preview.yaml";
+    await writeFile(
+      join(sampleDir, ".bundle.yaml"),
+      [
+        "title: Order Checkout System",
+        "description: Multi-diagram UML Studio sample modeling order lifecycle states and checkout payment interactions over one shared Logic Backbone.",
+        "entry: diagram.json",
+        "type: .bundle-type.yaml",
+        `preview: ${samplePreviewPath}`,
+        "",
+      ].join("\n"),
+    );
+    const sampleDoc = createOrderCheckoutSampleDocument();
+    await writeFile(
+      join(sampleDir, "diagram.json"),
+      `${JSON.stringify(sampleDoc, null, 2)}\n`,
+    );
+    const [sampleThumb, sampleSnapshots] = await Promise.all([
+      renderDocumentPreviewThumbnail(sampleDoc),
+      renderDocumentPreviewSnapshots(sampleDoc),
+    ]);
+    if (!sampleThumb || sampleSnapshots.length === 0) {
+      throw new Error(
+        "Failed to render preview thumbnail/snapshots for order-checkout sample.",
+      );
+    }
+    const previewLines = [
+      `title: ${JSON.stringify(sampleDoc.title)}`,
+      `description: ${JSON.stringify(sampleDoc.description ?? "")}`,
+      "layout: large",
+      "thumbnail:",
+      '  path: "preview/thumbnail.png"',
+      `  alt: ${JSON.stringify(sampleThumb.alt)}`,
+      `  width: ${String(sampleThumb.width)}`,
+      `  height: ${String(sampleThumb.height)}`,
+      "snapshots:",
+    ];
+    const samplePreviewFiles = {
+      "preview/thumbnail.png": sampleThumb.png,
+    };
+    for (const snap of sampleSnapshots) {
+      const snapPath = `preview/snapshots/${snap.id}.${snap.extension}`;
+      validateSnapshotBytes(snap.bytes, snapPath);
+      previewLines.push(
+        `  - id: ${JSON.stringify(snap.id)}`,
+        `    path: ${JSON.stringify(snapPath)}`,
+        `    title: ${JSON.stringify(snap.title)}`,
+        `    alt: ${JSON.stringify(snap.alt)}`,
+        `    width: ${String(snap.width)}`,
+        `    height: ${String(snap.height)}`,
+      );
+      samplePreviewFiles[snapPath] = snap.bytes;
+    }
+    samplePreviewFiles[samplePreviewPath] = new TextEncoder().encode(
+      `${previewLines.join("\n")}\n`,
+    );
+    for (const [relPath, content] of Object.entries(samplePreviewFiles)) {
+      const target = join(sampleDir, relPath);
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, content);
+    }
+
+    const samplesOutDir = join(root, "dist", "samples");
+    await mkdir(samplesOutDir, { recursive: true });
+
+    for (const [command, input, output] of [
+      [
+        ["bundle", "assemble"],
+        join(root, "dist", "prepared-app"),
+        join(root, "dist", "app.car"),
+      ],
+      [
+        ["bundle", "build"],
+        sampleDir,
+        join(samplesOutDir, "order-checkout.car"),
+      ],
+    ]) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          cli,
+          "--state-dir",
+          join(work, "state"),
+          ...command,
+          input,
+          "--output",
+          output,
+          "--no-import",
+          "--replace",
+        ],
+        { stdio: "inherit", shell: false },
+      );
+      if (result.error) throw result.error;
+      if (result.status !== 0) {
+        throw new Error(
+          `Bundle build failed for ${output} (${String(result.status)})`,
+        );
+      }
     }
   } finally {
     await rm(work, { recursive: true, force: true });
