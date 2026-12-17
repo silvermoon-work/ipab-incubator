@@ -77,8 +77,7 @@ Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用�
 ## 构建与验证
 
 工作区依赖由主控统一安装。样例 CAR 构建依赖已经构建好的
-`blueprint-viewer`、`markdown-viewer`、`uml-viewer`、`weekly-draft-viewer` 的
-App CAR，
+`markdown-viewer`、`uml-viewer`、`weekly-draft-viewer` 的 App CAR，
 以及 UML 的 `dist/samples/order-checkout.car`。完整工作区构建会按依赖顺序生成。
 
 ```sh

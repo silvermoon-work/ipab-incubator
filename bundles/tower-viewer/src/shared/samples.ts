@@ -1,7 +1,10 @@
 import { encodeSchema, type BundleType } from "@ipab/bundle/data";
 import { encodeBundleCar, memoryTree } from "@ipab/bundle-builder";
 import { CID } from "multiformats/cid";
-import { materializeBlueprintBundle } from "./blueprint-bundle.js";
+import {
+  DEFAULT_BLUEPRINT_BUNDLE_TYPE,
+  materializeBlueprintBundle,
+} from "./blueprint-bundle.js";
 import {
   hashLayerPrompt,
   towerBlueprintSchema,
@@ -601,12 +604,10 @@ export async function buildTowerCarFromModel(options: {
 
 export interface HeteroSampleSuiteInput {
   readonly towerSchema: BundleType;
-  readonly blueprintSchema: BundleType;
   readonly markdownSchema: BundleType;
   readonly umlSchema: BundleType;
   readonly weeklySchema: BundleType;
   readonly umlSampleCarBytes: Uint8Array;
-  readonly blueprintViewerAppCarBytes: Uint8Array;
   readonly markdownViewerAppCarBytes: Uint8Array;
   readonly umlViewerAppCarBytes: Uint8Array;
   readonly weeklyDraftViewerAppCarBytes: Uint8Array;
@@ -641,7 +642,7 @@ export async function buildHeteroSampleSuite(
     weeklySchemaBlock,
   ] = await Promise.all([
     encodeSchema(input.towerSchema),
-    encodeSchema(input.blueprintSchema),
+    encodeSchema(DEFAULT_BLUEPRINT_BUNDLE_TYPE),
     encodeSchema(input.markdownSchema),
     encodeSchema(input.umlSchema),
     encodeSchema(input.weeklySchema),
@@ -665,8 +666,8 @@ export async function buildHeteroSampleSuite(
   });
 
   const [materializedDemoBp, materializedReevalBp] = await Promise.all([
-    materializeBlueprintBundle(demoBlueprintObj, input.blueprintSchema),
-    materializeBlueprintBundle(reevalBlueprintObj, input.blueprintSchema),
+    materializeBlueprintBundle(demoBlueprintObj),
+    materializeBlueprintBundle(reevalBlueprintObj),
   ]);
 
   const blueprintDemo: BuiltCarBundle = {
@@ -688,7 +689,7 @@ export async function buildHeteroSampleSuite(
     markdownBody: [
       "核心目标：",
       "1. 移除 Tower Viewer 内部硬编码领域渲染器与静态外壳，提供 100% 全屏嵌入式画布；",
-      "2. Blueprint 独立为标准 IPAB Content Bundle（v1），由 @ipab/blueprint-viewer 浏览与协同查看；",
+      "2. Blueprint 独立为标准 IPAB Content Bundle（v1），由 Tower Viewer 内置只读视图展示与协同查看；",
       "3. 单根 CAR 对称内联 Blueprint 槽位、交付物槽位与顶层 apps/，实现离线自闭环。",
     ].join("\n"),
   });
@@ -700,7 +701,7 @@ export async function buildHeteroSampleSuite(
     documentTitle: "共识之塔 v3（修订版）：对称槽位自闭环 + 安全降级",
     markdownBody: [
       "核心目标（v2 修订）：",
-      "1. 移除 Tower Viewer 内部硬编码渲染器，基于 ipab.embed/v1 嵌入异构 Viewer App 与 Blueprint Viewer；",
+      "1. 移除 Tower Viewer 内部硬编码领域渲染器，基于 ipab.embed/v1 嵌入异构 Viewer App；",
       "2. 单根 CAR 对称内联 blueprint/bundles 与 deliverables/<layerId>/bundles 槽位，统一内联 App 于顶层 apps/；",
       "3. 当 Daemon 尚未配置 IPAB_SESSION_EMBED_ALLOWLIST 时，展示 Card Preview 与结构化 Blueprint 富降级卡片而不阻塞巡塔。",
     ].join("\n"),
@@ -719,27 +720,21 @@ export async function buildHeteroSampleSuite(
     bundleDescription: "面向团队的 Tower v3 开放式层渲染发布周报草稿",
     title: "Tower of Consensus v3：全屏悬浮极简工作台与独立 Blueprint 正式交付",
     body: [
-      "本周完成了 @ipab/tower-viewer v3 与 @ipab/blueprint-viewer 改造，使共识之塔彻底实现全屏画布与 Blueprint 独立化。",
+      "本周完成了 @ipab/tower-viewer v3 改造，使共识之塔彻底实现全屏画布与 Blueprint 独立化。",
       "",
       "主要进展：",
       "- tower-project v3 对称 CAS 槽位结构（blueprint/bundles 与 deliverables/<layerId>/bundles）与顶层 apps/ 内联；",
-      "- 新建独立 Viewer App @ipab/blueprint-viewer，支持独立打开与 Tower 内嵌双用查看；",
+      "- 支持独立 Blueprint Content Bundle（v1）并在 Tower 内直接展示只读结构视图；",
       "- 支持交付物与 Blueprint 协同变更回流，串行自动联动保存并触发跨层 State Reducing。",
     ].join("\n"),
     authors: ["Tower Core Team"],
   });
 
-  const blueprintViewerApp = extractCarV1(input.blueprintViewerAppCarBytes);
   const markdownViewerApp = extractCarV1(input.markdownViewerAppCarBytes);
   const umlViewerApp = extractCarV1(input.umlViewerAppCarBytes);
   const weeklyDraftViewerApp = extractCarV1(input.weeklyDraftViewerAppCarBytes);
 
   const appImports: CarImportEntry[] = [
-    {
-      path: "apps/blueprint",
-      cid: blueprintViewerApp.cid,
-      blocks: blueprintViewerApp.blocks,
-    },
     {
       path: "apps/layers/l1-brief",
       cid: markdownViewerApp.cid,

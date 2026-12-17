@@ -13,9 +13,8 @@ const UTF8_ENCODER = new TextEncoder();
 export const DEFAULT_BLUEPRINT_PREVIEW_PATH = ".bundle-preview.yaml";
 
 /**
- * Exact byte-for-byte mirror of bundles/blueprint-viewer/schemas/blueprint.json
- * so runtime materialization inside bundled app.cjs produces the exact same
- * IPFS Schema CID and Blueprint Content Bundle CID as @ipab/blueprint-viewer.
+ * Self-contained Blueprint Content Bundle type definition used for runtime
+ * materialization inside bundled app.cjs and deterministic Schema/Bundle CIDs.
  */
 export const DEFAULT_BLUEPRINT_BUNDLE_TYPE: BundleType = {
   contentType: "application/yaml",

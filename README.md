@@ -9,8 +9,6 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 - [Craft App](bundles/craft-app/README.md) (`@ipab/craft-app`)
 - [Tower Viewer](bundles/tower-viewer/README.md) (`@ipab/tower-viewer`,
   [Deployment & Acceptance Guide](bundles/tower-viewer/DEPLOYMENT.md))
-- [Blueprint Viewer](bundles/blueprint-viewer/README.md)
-  (`@ipab/blueprint-viewer`)
 - [Weekly Draft Viewer](bundles/weekly-draft-viewer/README.md)
   (`@ipab/weekly-draft-viewer`)
 - [Markdown Viewer](bundles/markdown-viewer/README.md) (`@ipab/markdown-viewer`)
@@ -41,15 +39,14 @@ published `rc` channel for the remaining core packages: CLI (including Daemon)
 `0.1.0-rc.6`.
 
 All Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`, `template-viewer`,
-`wiki-viewer`, `blueprint-viewer`, `tower-viewer`, `uml-viewer`) and
-`@ipab/uml-core` use `@ipab/viewer-sdk` over the zero-port `ipab.mcp` channel.
-Browser views are strictly read-only (`bootViewer` + `mountViewerSelection`),
-displaying session status (`revision`, `dirty`, `confirmedCid`) and
-bidirectional `[1]` / `[2]` Citation selection (`data-ipab-target` + Agent
-`set_citations`). Write `operators`, `save`, `load_bundle` (with
-`force?: boolean`), and `set_citations` are Agent-only
-(`visibility: ["model"]`). Office Opener remains an external-application
-launcher.
+`wiki-viewer`, `tower-viewer`, `uml-viewer`) and `@ipab/uml-core` use
+`@ipab/viewer-sdk` over the zero-port `ipab.mcp` channel. Browser views are
+strictly read-only (`bootViewer` + `mountViewerSelection`), displaying session
+status (`revision`, `dirty`, `confirmedCid`) and bidirectional `[1]` / `[2]`
+Citation selection (`data-ipab-target` + Agent `set_citations`). Write
+`operators`, `save`, `load_bundle` (with `force?: boolean`), and `set_citations`
+are Agent-only (`visibility: ["model"]`). Office Opener remains an
+external-application launcher.
 
 Craft's MCP migration is blocked on native browser ESM support in the Daemon
 host. Its existing Web runtime and exact Viewer module semantics are retained;

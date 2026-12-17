@@ -27,28 +27,23 @@ function readJson<T>(filePath: string): T {
 }
 
 describe(
-  "Tower v3 sample CAR suite and Blueprint schema parity",
+  "Tower v3 sample CAR suite and self-contained Blueprint schema",
   { tags: ["unit"] },
   () => {
-    it("keeps DEFAULT_BLUEPRINT_BUNDLE_TYPE byte-identical to bundles/blueprint-viewer/schemas/blueprint.json", async () => {
-      const viewerBlueprintSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "blueprint-viewer", "schemas", "blueprint.json"),
-      );
-      expect(DEFAULT_BLUEPRINT_BUNDLE_TYPE).toEqual(viewerBlueprintSchema);
-
+    it("encodes self-contained DEFAULT_BLUEPRINT_BUNDLE_TYPE deterministically", async () => {
       const [a, b] = await Promise.all([
         encodeSchema(DEFAULT_BLUEPRINT_BUNDLE_TYPE),
-        encodeSchema(viewerBlueprintSchema),
+        encodeSchema(DEFAULT_BLUEPRINT_BUNDLE_TYPE),
       ]);
       expect(a.cid.toV1().toString()).toBe(b.cid.toV1().toString());
+      expect(DEFAULT_BLUEPRINT_BUNDLE_TYPE.contentType).toBe(
+        "application/yaml",
+      );
     });
 
     it("builds self-contained v3 demo & reeval CAR suites with symmetric blueprint/deliverable slots and top-level apps/", async () => {
       const towerSchema = readJson<BundleType>(
         resolve(BUNDLE_ROOT, "schemas", "tower-project.json"),
-      );
-      const blueprintSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "blueprint-viewer", "schemas", "blueprint.json"),
       );
       const markdownSchema = readJson<BundleType>(
         resolve(BUNDLES_DIR, "markdown-viewer", "schemas", "markdown.json"),
@@ -65,10 +60,7 @@ describe(
         ),
       );
 
-      // Build lightweight valid CARs for external dependencies (plus real blueprint-viewer app.car)
-      const blueprintViewerAppBytes = readFileSync(
-        resolve(BUNDLES_DIR, "blueprint-viewer", "dist", "app.car"),
-      );
+      // Build lightweight valid CARs for external dependencies
       const [umlSample, markdownViewerApp, umlApp, weeklyApp] =
         await Promise.all([
           buildCarBundle({
@@ -126,18 +118,21 @@ describe(
 
       const suite = await buildHeteroSampleSuite({
         towerSchema,
-        blueprintSchema,
         markdownSchema,
         umlSchema,
         weeklySchema,
         umlSampleCarBytes: umlSample.carBytes,
-        blueprintViewerAppCarBytes: blueprintViewerAppBytes,
         markdownViewerAppCarBytes: markdownViewerApp.carBytes,
         umlViewerAppCarBytes: umlApp.carBytes,
         weeklyDraftViewerAppCarBytes: weeklyApp.carBytes,
       });
 
-      const blueprintViewerApp = extractCarV1(blueprintViewerAppBytes);
+      const expectedBlueprintSchema = await encodeSchema(
+        DEFAULT_BLUEPRINT_BUNDLE_TYPE,
+      );
+      expect(suite.schemas.blueprintSchemaCid).toBe(
+        expectedBlueprintSchema.cid.toV1().toString(),
+      );
 
       // Verify independent Blueprint CAR matches materializeBlueprintBundle
       const demoBp = createHeteroDemoBlueprint({
@@ -145,20 +140,16 @@ describe(
         umlSchemaCid: suite.schemas.umlSchemaCid,
         weeklySchemaCid: suite.schemas.weeklySchemaCid,
       });
-      const materialized = await materializeBlueprintBundle(
-        demoBp,
-        blueprintSchema,
-      );
+      const materialized = await materializeBlueprintBundle(demoBp);
       expect(suite.blueprintDemo.cid).toBe(materialized.cid);
       expect(suite.blueprintReeval.cid).not.toBe(suite.blueprintDemo.cid);
 
-      // Demo tower CAR must self-contain blueprintDemo, L1, L2, L3, and all 4 Apps
+      // Demo tower CAR must self-contain blueprintDemo, L1, L2, L3, and all 3 layer Apps
       for (const cid of [
         suite.blueprintDemo.cid,
         suite.l1BriefNote.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        blueprintViewerApp.cid,
         markdownViewerApp.cid,
         umlApp.cid,
         weeklyApp.cid,
@@ -166,7 +157,7 @@ describe(
         expect(suite.towerHeteroDemo.blocks.has(cid)).toBe(true);
       }
 
-      // Reeval tower CAR must self-contain BOTH blueprint v1/v2, BOTH L1 v1/v2, L2, L3, and all 4 Apps
+      // Reeval tower CAR must self-contain BOTH blueprint v1/v2, BOTH L1 v1/v2, L2, L3, and all 3 layer Apps
       for (const cid of [
         suite.blueprintDemo.cid,
         suite.blueprintReeval.cid,
@@ -174,7 +165,6 @@ describe(
         suite.l1BriefNoteV2.cid,
         suite.l2ArchitectureUml.cid,
         suite.l3DeliveryDraft.cid,
-        blueprintViewerApp.cid,
         markdownViewerApp.cid,
         umlApp.cid,
         weeklyApp.cid,
