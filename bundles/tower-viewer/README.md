@@ -1,7 +1,7 @@
 # Tower Viewer (`@ipab/tower-viewer`)
 
-基于 `@ipab/viewer-sdk@0.1.0` 的共识之塔工作台。浏览器只读浏览，
-Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用页面内容。
+基于 `@ipab/viewer-sdk@0.2.0` 的共识之塔工作台。浏览器只读浏览，
+Agent 通过 MCP 修改、保存和加载 Bundle；内容级 Citation 点选由内嵌子 Viewer 负责。
 
 ## 数据与后端能力
 
@@ -35,7 +35,7 @@ Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用�
 前端不提供编辑表单、手工绑定、共识确认、意见写入、只读切换或保存入口，
 也不调用 `runtime.apply` / `runtime.save`，不再保留 mutation queue。
 
-## 只读工作台与双向 Citation
+## 只读工作台与内嵌子 Viewer
 
 - 保留全屏嵌入画布、可拖动 Floating Capsule、三 Tab Floating Menu、
   最多三个子视图的 Keep-Alive/LRU 与先 detach 后 open 的生命周期协调。
@@ -43,31 +43,9 @@ Agent 通过 MCP 修改、保存和加载 Bundle，并可与用户双向引用�
   查看状态、信号、规则差异、base 血缘、Supervisor 建议、意见及共识历史；
   「会话」展示 `revision`、`dirty`、`confirmedCid`、Bundle/App 与会话状态。
   刷新仅执行只读查询。Agent 的修改、保存和加载通过 runtime 订阅同步。
-- `bootViewer` + `mountViewerSelection` 提供点选、`[1]` / `[2]` 引用、
-  高亮与 Citations 面板。项目、Blueprint、层、卡片、状态、意见、历史、
-  进度与会话节点均有 `data-ipab-target/label/kind/excerpt`。
-- 稳定 locator 示例：`tower`、`blueprint`、`layer:l1-brief`、
-  `layer:l1-brief:card`、`layer:l1-brief:status`、`session`、`tower:progress`。
-  Agent 可调用：
-
-  ```json
-  {
-    "citations": [
-      { "locator": "layer:l1-brief:status", "ref": 1 },
-      { "locator": "session", "ref": 2 }
-    ],
-    "panelOpen": true,
-    "picking": false,
-    "focus": 1
-  }
-  ```
-
-  此为 `set_citations` 参数；可用 locator 或编号指定 `focus`。隐藏的导航/
-  状态区块保持挂载，指令会展开对应 Tab、切换层并聚焦目标。
-  重渲染后执行 `selection.syncDom()`，卸载时 `selection.dispose()`。
-  Citation overlay/dock 使用 z-index
-  350/400，高于菜单 200、胶囊 250 和通知 300。
-  加载不同 Bundle 会清除旧引用。
+- 外层 Tower Viewer 不挂载独立 Citation 选择器，所有内容点选与引用统一由
+  内嵌子 Viewer（Blueprint / Wiki / UML / Weekly Draft 等）承担，避免双层
+  Citation FAB 冲突。
 
 嵌入依赖 `session.embed` 能力与 Daemon 的
 `IPAB_SESSION_EMBED_ALLOWLIST=<TOWER_VIEWER_CID>` 配置。未授权或加载降级时，

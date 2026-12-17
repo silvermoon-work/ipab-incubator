@@ -1,6 +1,7 @@
 import type { DeliverablePreviewCard, FocusState } from "../shared/model.js";
 import type { ReducedLayerState } from "../shared/reducer.js";
 import type { TowerSnapshot } from "./api.js";
+import { CAPSULE_STATUS_COLORS } from "./FloatingCapsule.js";
 import type { FloatingMenuPlacement } from "./layout.js";
 
 export type FloatingMenuTab = "nav" | "consensus" | "session";
@@ -77,7 +78,11 @@ export function FloatingMenu({
         ))}
       </div>
       <div className="menu-body">
-        <section hidden={activeTab !== "nav"} data-menu-tab="nav">
+        <section
+          className="menu-pane"
+          hidden={activeTab !== "nav"}
+          data-menu-tab="nav"
+        >
           <button
             type="button"
             className={`nav-blueprint-card ${focus.target === "blueprint" ? "is-active" : ""}`}
@@ -90,166 +95,307 @@ export function FloatingMenu({
               snapshot.blueprint.description ?? snapshot.blueprint.title,
             )}
           >
-            Blueprint · {snapshot.blueprint.title}
+            <span
+              className="status-dot-sm"
+              style={{ backgroundColor: CAPSULE_STATUS_COLORS.blueprint }}
+              aria-hidden="true"
+            />
+            <span className="nav-blueprint-copy">
+              <strong>Blueprint · 塔结构</strong>
+              <span className="muted">{snapshot.blueprint.title}</span>
+            </span>
+            <span className="pill pill-blueprint">
+              {snapshot.reduced.totalCount} 层
+            </span>
           </button>
+          <ul className="menu-layer-list">
+            {snapshot.reduced.layers.map((item) => {
+              const card = item.currentDeliverableCid
+                ? previewCards[item.currentDeliverableCid]
+                : null;
+              const statusColor = CAPSULE_STATUS_COLORS[item.status];
+              return (
+                <li
+                  key={item.layerId}
+                  {...citationAttrs(
+                    `layer:${item.layerId}`,
+                    item.layer.name,
+                    "layer",
+                    item.layer.prompt,
+                  )}
+                >
+                  <button
+                    type="button"
+                    className={`nav-layer-card ${focus.layerId === item.layerId ? "is-active" : ""}`}
+                    aria-current={focus.layerId === item.layerId}
+                    onClick={() => {
+                      onSelectLayer(item.layerId);
+                    }}
+                  >
+                    <div className="nav-layer-top">
+                      <span className="layer-seq">L{item.index + 1}</span>
+                      <span className="sr-only"> · </span>
+                      <span className="layer-title">{item.layer.name}</span>
+                      <span className={`pill pill-${item.status}`}>
+                        <span
+                          className="status-dot-xs"
+                          style={{ backgroundColor: statusColor }}
+                          aria-hidden="true"
+                        />
+                        {item.statusLabel}
+                      </span>
+                    </div>
+                    <div className="nav-layer-meta">
+                      <span className="meta-tag">{item.layer.typeLabel}</span>
+                      <span className="meta-tag meta-tag-level">
+                        {item.layer.consensusLevel}
+                      </span>
+                    </div>
+                    <div
+                      className="nav-layer-preview"
+                      {...citationAttrs(
+                        `layer:${item.layerId}:card`,
+                        card?.title ?? item.layer.name,
+                        "card",
+                        card?.description ??
+                          item.currentDeliverableCid ??
+                          "尚无交付物",
+                      )}
+                    >
+                      {card?.thumbnail ? (
+                        <img
+                          className="nav-preview-thumb"
+                          src={card.thumbnail.dataUrl}
+                          alt={card.title}
+                        />
+                      ) : null}
+                      <p className="nav-preview-desc">
+                        {card?.description ??
+                          (item.currentDeliverableCid
+                            ? item.layer.prompt
+                            : "尚无交付物")}
+                      </p>
+                    </div>
+                    {item.signals.length > 0 ? (
+                      <div className="signal-row">
+                        {item.signals.map((signal) => (
+                          <span key={signal.code} className="signal-chip">
+                            {signal.label}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {snapshot.reduced.orphanedDeliverables.length > 0 ? (
+            <div className="menu-collapse">
+              <div className="section-label">
+                历史产物（{snapshot.reduced.orphanedDeliverables.length}）
+              </div>
+              <ul className="orphan-list">
+                {snapshot.reduced.orphanedDeliverables.map((item) => (
+                  <li
+                    key={item.layerId}
+                    className="orphan-row"
+                    {...citationAttrs(
+                      `orphan:${item.layerId}`,
+                      item.title,
+                      "archive",
+                      item.bundleCid ?? item.title,
+                    )}
+                  >
+                    <div className="orphan-copy">
+                      <strong>{item.title}</strong>
+                      <span className="muted code-sub">{item.bundleCid}</span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </section>
+        <section
+          className="menu-pane"
+          hidden={activeTab !== "consensus"}
+          data-menu-tab="consensus"
+        >
+          <p className="guide-tip muted">
+            只读工作台：当前焦点为{" "}
+            <strong>
+              {activeLayer?.layer.name ?? snapshot.blueprint.title}
+            </strong>
+            ，写入、确认共识与保存由 Agent 执行。
+          </p>
           {snapshot.reduced.layers.map((item) => {
-            const card = item.currentDeliverableCid
-              ? previewCards[item.currentDeliverableCid]
-              : null;
+            const statusColor = CAPSULE_STATUS_COLORS[item.status];
             return (
               <article
                 key={item.layerId}
+                className="session-meta-card"
                 {...citationAttrs(
-                  `layer:${item.layerId}`,
+                  `layer:${item.layerId}:status`,
                   item.layer.name,
-                  "layer",
-                  item.layer.prompt,
+                  "status",
+                  item.statusLabel,
                 )}
               >
-                <button
-                  type="button"
-                  className={`nav-layer-card ${focus.layerId === item.layerId ? "is-active" : ""}`}
-                  aria-current={focus.layerId === item.layerId}
-                  onClick={() => {
-                    onSelectLayer(item.layerId);
-                  }}
-                >
-                  L{item.index + 1} · {item.layer.name} · {item.statusLabel}
-                </button>
-                <p>{item.layer.prompt}</p>
-                <div
-                  {...citationAttrs(
-                    `layer:${item.layerId}:card`,
-                    card?.title ?? item.layer.name,
-                    "card",
-                    card?.description ??
-                      item.currentDeliverableCid ??
-                      "尚无交付物",
-                  )}
-                >
-                  {card?.thumbnail ? (
-                    <img
-                      src={card.thumbnail.dataUrl}
-                      alt={card.title}
-                      width="96"
+                <div className="status-strip">
+                  <strong>
+                    L{item.index + 1} · {item.layer.name}
+                  </strong>
+                  <span className={`pill pill-${item.status}`}>
+                    <span
+                      className="status-dot-xs"
+                      style={{ backgroundColor: statusColor }}
+                      aria-hidden="true"
                     />
-                  ) : null}
-                  <strong>{card?.title ?? item.layer.name}</strong>
-                  <p>
-                    {card?.description ??
-                      item.currentDeliverableCid ??
-                      "尚无交付物"}
-                  </p>
+                    {item.statusLabel}
+                  </span>
                 </div>
+                {item.signals.length > 0 ? (
+                  <ul className="signal-detail-list">
+                    {item.signals.map((signal) => (
+                      <li key={signal.code} className="signal-detail-item">
+                        <strong>{signal.label}</strong>
+                        <span className="muted">{signal.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {item.promptDiff ? (
+                  <div
+                    className="panel-section prompt-diff-box"
+                    {...citationAttrs(
+                      `layer:${item.layerId}:prompt-diff`,
+                      "规则变更",
+                      "diff",
+                      item.promptDiff.current,
+                    )}
+                  >
+                    <span className="section-label">规则变更</span>
+                    <div className="diff-block diff-prev">
+                      <span className="diff-tag">旧</span>
+                      <p>
+                        <del>{item.promptDiff.previous}</del>
+                      </p>
+                    </div>
+                    <div className="diff-block diff-curr">
+                      <span className="diff-tag">新</span>
+                      <p>{item.promptDiff.current}</p>
+                    </div>
+                  </div>
+                ) : null}
+                {item.baseLinks.length > 0 ? (
+                  <div className="panel-section">
+                    <span className="section-label">下层依赖基线</span>
+                    <div className="base-chip-row">
+                      {item.baseLinks.map((base) => (
+                        <span
+                          key={base.layerId}
+                          className={`base-chip base-${base.status}`}
+                          {...citationAttrs(
+                            `layer:${item.layerId}:base:${base.layerId}`,
+                            base.layerName,
+                            "lineage",
+                            base.status,
+                          )}
+                        >
+                          {base.layerName} · {base.status}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {item.evaluation ? (
+                  <div
+                    className={`evaluation-card eval-${item.evaluation.recommendation}`}
+                    {...citationAttrs(
+                      `layer:${item.layerId}:evaluation`,
+                      "Supervisor 建议",
+                      "evaluation",
+                      item.evaluation.summary,
+                    )}
+                  >
+                    <div className="evaluation-head">
+                      <strong>Supervisor 建议</strong>
+                      <span className="eval-badge">
+                        {item.evaluation.recommendation}
+                      </span>
+                    </div>
+                    <p>{item.evaluation.summary}</p>
+                  </div>
+                ) : null}
+                {item.openFeedback.length > 0 ? (
+                  <div className="panel-section">
+                    <span className="section-label">
+                      待处理意见（{item.openFeedback.length}）
+                    </span>
+                    <ul className="feedback-list">
+                      {item.openFeedback.map((feedback) => (
+                        <li
+                          key={feedback.id}
+                          className="feedback-item"
+                          {...citationAttrs(
+                            `layer:${item.layerId}:feedback:${feedback.id}`,
+                            "修订意见",
+                            "feedback",
+                            feedback.message,
+                          )}
+                        >
+                          <div className="feedback-copy">
+                            {feedback.anchor ? (
+                              <span className="feedback-anchor">
+                                {feedback.anchor}
+                              </span>
+                            ) : null}
+                            <p>{feedback.message}</p>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {item.consensusHistory.length > 0 ? (
+                  <div className="panel-section">
+                    <span className="section-label">
+                      共识历史（{item.consensusHistory.length}）
+                    </span>
+                    <ul className="history-timeline">
+                      {item.consensusHistory.map((event, index) => (
+                        <li
+                          key={index}
+                          className="history-item"
+                          {...citationAttrs(
+                            `layer:${item.layerId}:consensus:${String(index)}`,
+                            "共识历史",
+                            "consensus",
+                            event.note ?? event.deliverableCid,
+                          )}
+                        >
+                          <div className="history-head">
+                            <strong>{event.confirmedBy}</strong>
+                            <span className="muted">{event.at}</span>
+                          </div>
+                          <div className="history-meta muted code-sub">
+                            {event.deliverableCid}
+                          </div>
+                          {event.note ? (
+                            <p className="history-note">{event.note}</p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </article>
             );
           })}
-          {snapshot.reduced.orphanedDeliverables.map((item) => (
-            <article
-              key={item.layerId}
-              {...citationAttrs(
-                `orphan:${item.layerId}`,
-                item.title,
-                "archive",
-                item.bundleCid ?? item.title,
-              )}
-            >
-              <h3>{item.title}（历史产物）</h3>
-              <p>{item.bundleCid}</p>
-            </article>
-          ))}
-        </section>
-        <section hidden={activeTab !== "consensus"} data-menu-tab="consensus">
-          <h3>{activeLayer?.layer.name ?? snapshot.blueprint.title}</h3>
-          <p>只读工作台：写入、确认共识与保存由 Agent 执行。</p>
-          {snapshot.reduced.layers.map((item) => (
-            <article
-              key={item.layerId}
-              {...citationAttrs(
-                `layer:${item.layerId}:status`,
-                item.layer.name,
-                "status",
-                item.statusLabel,
-              )}
-            >
-              <h4>
-                {item.layer.name} · {item.statusLabel}
-              </h4>
-              {item.signals.map((signal) => (
-                <p key={signal.code}>
-                  {signal.label} · {signal.detail}
-                </p>
-              ))}
-              {item.promptDiff ? (
-                <div
-                  {...citationAttrs(
-                    `layer:${item.layerId}:prompt-diff`,
-                    "规则变更",
-                    "diff",
-                    item.promptDiff.current,
-                  )}
-                >
-                  <del>{item.promptDiff.previous}</del>
-                  <p>{item.promptDiff.current}</p>
-                </div>
-              ) : null}
-              {item.baseLinks.map((base) => (
-                <p
-                  key={base.layerId}
-                  {...citationAttrs(
-                    `layer:${item.layerId}:base:${base.layerId}`,
-                    base.layerName,
-                    "lineage",
-                    base.status,
-                  )}
-                >
-                  {base.layerName} · {base.status} · {base.recordedCid} →{" "}
-                  {base.currentCid}
-                </p>
-              ))}
-              {item.evaluation ? (
-                <p
-                  {...citationAttrs(
-                    `layer:${item.layerId}:evaluation`,
-                    "Supervisor 建议",
-                    "evaluation",
-                    item.evaluation.summary,
-                  )}
-                >
-                  {item.evaluation.summary}
-                </p>
-              ) : null}
-              {item.openFeedback.map((feedback) => (
-                <p
-                  key={feedback.id}
-                  {...citationAttrs(
-                    `layer:${item.layerId}:feedback:${feedback.id}`,
-                    "修订意见",
-                    "feedback",
-                    feedback.message,
-                  )}
-                >
-                  {feedback.anchor} · {feedback.message}
-                </p>
-              ))}
-              {item.consensusHistory.map((event, index) => (
-                <p
-                  key={index}
-                  {...citationAttrs(
-                    `layer:${item.layerId}:consensus:${String(index)}`,
-                    "共识历史",
-                    "consensus",
-                    event.note ?? event.deliverableCid,
-                  )}
-                >
-                  {event.at} · {event.confirmedBy} · {event.deliverableCid} ·{" "}
-                  {event.note}
-                </p>
-              ))}
-            </article>
-          ))}
         </section>
         <section
+          className="menu-pane"
           hidden={activeTab !== "session"}
           data-menu-tab="session"
           {...citationAttrs(
@@ -259,17 +405,32 @@ export function FloatingMenu({
             snapshot.meta.status,
           )}
         >
-          <h3>{snapshot.project.title}</h3>
-          <p>视图：只读</p>
-          <p>revision: {snapshot.meta.revision}</p>
-          <p>dirty: {String(snapshot.meta.dirty)}</p>
-          <p>confirmedCid: {snapshot.meta.confirmedCid}</p>
-          <p>Bundle: {snapshot.meta.bundle.cid}</p>
-          <p>App: {snapshot.appCid}</p>
-          <p>状态：{snapshot.meta.status}</p>
-          <button type="button" className="menu-btn" onClick={onRefresh}>
-            刷新
-          </button>
+          <div className="session-readonly-row">
+            <div>
+              <strong>{snapshot.project.title}</strong>
+              <span className="muted block-sub">只读工作台 · 状态同步</span>
+            </div>
+            <span className="pill pill-blueprint">{snapshot.meta.status}</span>
+          </div>
+          <div className="session-meta-card">
+            <dl className="compact-meta-grid">
+              <dt>revision: </dt>
+              <dd>{snapshot.meta.revision}</dd>
+              <dt>dirty: </dt>
+              <dd>{String(snapshot.meta.dirty)}</dd>
+              <dt>confirmedCid: </dt>
+              <dd className="code-sub">{snapshot.meta.confirmedCid}</dd>
+              <dt>Bundle</dt>
+              <dd className="code-sub">{snapshot.meta.bundle.cid}</dd>
+              <dt>App</dt>
+              <dd className="code-sub">{snapshot.appCid ?? "—"}</dd>
+            </dl>
+          </div>
+          <div className="session-actions">
+            <button type="button" className="menu-btn" onClick={onRefresh}>
+              刷新
+            </button>
+          </div>
         </section>
       </div>
     </aside>

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import {
-  mountViewerSelection,
   type ViewerRuntime,
   type ViewerSessionState,
   type ViewerEmbeddedSessionHostBridgeOptions,
@@ -40,11 +39,7 @@ import {
   layerSlotKey,
 } from "../src/web/layout.js";
 import { mountTowerWorkbench, startTowerWorkbench } from "../src/web/main.js";
-import {
-  isTowerTargetValid,
-  Workbench,
-  type WorkbenchTargetBridge,
-} from "../src/web/Workbench.js";
+import { Workbench } from "../src/web/Workbench.js";
 import type { EmbedOpenResult } from "../src/server/embed-bridge.js";
 import type {
   EmbedDegradedReason,
@@ -340,18 +335,8 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     click(button("刷新"));
     await flush();
     expect(mock.query).toHaveBeenCalledWith("read_tower", {});
-    const shadow = document.querySelector(
-      "[data-ipab-selection-host]",
-    )!.shadowRoot!;
-    click(shadow.querySelector<HTMLButtonElement>(".fab")!);
-    const pick = shadow.querySelector<HTMLButtonElement>(
-      'button[aria-label="完成"]',
-    )!;
-    click(
-      container.querySelector<HTMLElement>('[data-ipab-target="session"]')!,
-    );
-    expect(shadow.textContent).toContain("1 项引用");
-    click(pick);
+    // Outer Tower Viewer intentionally does not mount a Citation picker so embedded child viewers own content citations.
+    expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
     act(() => {
       mock.update({
         ...mock.runtime.current,
@@ -377,160 +362,6 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     });
     dispose = undefined;
     expect(mock.listeners.size).toBe(0);
-    expect(document.querySelector("[data-ipab-selection-host]")).toBeNull();
-  });
-
-  it("keeps all citation targets annotated, syncs [1]/[2] picking, and applies Agent panel/picking/focus directives", async () => {
-    const mock = makeRuntime();
-    const client = createRuntimeTowerClient(mock.runtime);
-    const targetBridge: WorkbenchTargetBridge = {};
-    const selection = mountViewerSelection(mock.runtime, {
-      strategy: {
-        type: "dom",
-        root: container,
-        onFocusTarget: (locator, options) =>
-          targetBridge.onFocusTarget?.(locator, options),
-        isTargetValid: (locator) =>
-          targetBridge.isTargetValid
-            ? targetBridge.isTargetValid(locator)
-            : true,
-      },
-      document,
-      zIndex: { overlay: 350, dock: 400 },
-      debounceMs: 0,
-    });
-    const sync = vi.spyOn(selection, "syncDom");
-    root = createRoot(container);
-    act(() => {
-      root!.render(
-        <Workbench
-          client={client}
-          selection={selection}
-          targetBridge={targetBridge}
-        />,
-      );
-    });
-    dispose = () => {
-      selection.dispose();
-    };
-    await flush();
-    const targets =
-      container.querySelectorAll<HTMLElement>("[data-ipab-target]");
-    expect(targets.length).toBeGreaterThan(10);
-    for (const target of targets) {
-      for (const attr of [
-        "data-ipab-label",
-        "data-ipab-kind",
-        "data-ipab-excerpt",
-      ]) {
-        expect(target.getAttribute(attr)).toBeTruthy();
-      }
-    }
-    click(container.querySelector<HTMLButtonElement>(".floating-capsule")!);
-    selection.setPicking(true);
-    const layer = container.querySelector<HTMLElement>(
-      '[data-ipab-target="layer:l1-brief"]',
-    )!;
-    const blueprint = container.querySelector<HTMLElement>(
-      '[data-ipab-target="blueprint"]',
-    )!;
-    act(() => {
-      layer.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-      blueprint.dispatchEvent(
-        new MouseEvent("click", { bubbles: true, cancelable: true }),
-      );
-    });
-    expect(
-      selection.getSnapshot().items.map((item) => [item.ref, item.locator]),
-    ).toEqual([
-      [1, "layer:l1-brief"],
-      [2, "blueprint"],
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const context = mock.scheduleModelContext.mock.calls
-      .filter(([params]) =>
-        Array.isArray(params?.structuredContent?.["citations"]),
-      )
-      .at(-1)?.[0];
-    expect(context?.structuredContent?.["citations"]).toMatchObject([
-      { ref: 1, tag: "[1]", locator: "layer:l1-brief" },
-      { ref: 2, tag: "[2]", locator: "blueprint" },
-    ]);
-    selection.setPicking(false);
-    click(container.querySelector<HTMLButtonElement>(".floating-capsule")!);
-    act(() => {
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          citations: {
-            seq: 1,
-            citations: [
-              { locator: "layer:l2-architecture:status", ref: 1 },
-              { locator: "session", ref: 2 },
-            ],
-            panelOpen: true,
-            picking: true,
-            focus: 1,
-          },
-        },
-      });
-    });
-    await flush();
-    await act(async () => {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    });
-    expect(selection.getSnapshot()).toMatchObject({
-      expanded: true,
-      picking: true,
-    });
-    expect(selection.getSnapshot().items.map((item) => item.locator)).toEqual([
-      "layer:l2-architecture:status",
-      "session",
-    ]);
-    expect(
-      container
-        .querySelector(".floating-capsule")
-        ?.getAttribute("aria-expanded"),
-    ).toBe("true");
-    expect(
-      container
-        .querySelector('[data-menu-tab="consensus"]')
-        ?.hasAttribute("hidden"),
-    ).toBe(false);
-    expect(document.activeElement?.getAttribute("data-ipab-target")).toBe(
-      "layer:l2-architecture:status",
-    );
-    expect(sync).toHaveBeenCalled();
-    act(() => {
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          citations: { seq: 2, focus: 2, picking: false },
-        },
-      });
-    });
-    await flush();
-    expect(
-      container
-        .querySelector('[data-menu-tab="session"]')
-        ?.hasAttribute("hidden"),
-    ).toBe(false);
-    act(() => {
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          bundle: { cid: "tower-v2", typeCid: "schema-tower" },
-          citations: null,
-        },
-      });
-    });
-    await flush();
-    expect(selection.getSnapshot().items).toEqual([]);
   });
 
   it("forces read-only embedded bridge control, resizes without reopening and preserves a bounded keep-alive pool", async () => {
@@ -756,241 +587,6 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     );
   });
 
-  it("reveals Agent and panel citations via onFocusTarget across hidden embeds and tabs, honors scroll:false, validates targets, and cancels focus on unmount", async () => {
-    const mock = makeRuntime();
-    act(() => {
-      dispose = mountTowerWorkbench(container, mock.runtime);
-    });
-    await flush();
-    click(button("Blueprint ·"));
-    await flush();
-    const scroll = vi.fn();
-    for (const target of container.querySelectorAll<HTMLElement>(
-      "[data-ipab-target]",
-    )) {
-      target.scrollIntoView = scroll;
-    }
-    let seq = 0;
-    const direct = async (
-      fields: Omit<
-        NonNullable<ViewerSessionState<TowerModel>["meta"]["citations"]>,
-        "seq"
-      >,
-    ) => {
-      act(() => {
-        mock.update({
-          ...mock.runtime.current,
-          meta: {
-            ...mock.runtime.current.meta,
-            citations: { seq: ++seq, ...fields },
-          },
-        });
-      });
-      await flush();
-      await act(async () => {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      });
-      await flush();
-    };
-    await direct({ citations: [{ locator: "blueprint" }], focus: "blueprint" });
-    expect(
-      container
-        .querySelector(".floating-capsule")
-        ?.getAttribute("data-capsule-tone"),
-    ).toBe("blueprint");
-    expect(document.activeElement?.getAttribute("data-ipab-target")).toBe(
-      "blueprint",
-    );
-    expect(scroll).toHaveBeenCalled();
-    scroll.mockClear();
-    await direct({
-      citations: [{ locator: "embed:layer:l1-brief:status" }],
-      focus: "embed:layer:l1-brief:status",
-      scroll: false,
-    });
-    expect(
-      container
-        .querySelector('[data-slot-key="layer:l1-brief"]')
-        ?.hasAttribute("hidden"),
-    ).toBe(false);
-    expect(scroll).not.toHaveBeenCalled();
-    await direct({ focus: "embed:blueprint:status" });
-    expect(
-      container
-        .querySelector('[data-slot-key="blueprint"]')
-        ?.hasAttribute("hidden"),
-    ).toBe(false);
-    await direct({
-      citations: [
-        { locator: "session" },
-        { locator: "layer:l1-brief:card" },
-        { locator: "orphan:l0-old" },
-      ],
-      panelOpen: true,
-      focus: 1,
-    });
-    expect(
-      container
-        .querySelector('[data-menu-tab="session"]')
-        ?.hasAttribute("hidden"),
-    ).toBe(false);
-    // Clicking Locate in the Citations panel also invokes onFocusTarget
-    const shadow = document.querySelector(
-      "[data-ipab-selection-host]",
-    )!.shadowRoot!;
-    const layerCardLocate = shadow.querySelector<HTMLButtonElement>(
-      '.item[data-locator="layer:l1-brief:card"] button[data-action="focus"]',
-    )!;
-    click(layerCardLocate);
-    await act(async () => {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-    });
-    await flush();
-    expect(
-      container.querySelector('[data-menu-tab="nav"]')?.hasAttribute("hidden"),
-    ).toBe(false);
-    await direct({ focus: "orphan:l0-old" });
-    await direct({ focus: "layer:l1-brief:empty" });
-    await direct({ focus: "missing-target" });
-    await direct({ focus: 99 });
-    await direct({ panelOpen: true });
-    // Rapid consecutive focus supersedes pending animation frame
-    act(() => {
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          citations: { seq: ++seq, focus: "embed:blueprint" },
-        },
-      });
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          citations: { seq: ++seq, focus: "tower" },
-        },
-      });
-    });
-    await flush();
-    // Validate isTowerTargetValid across all locator kinds
-    const reevalModel = createHeteroTowerReevalModel({
-      wikiSchemaCid: "schema-wiki",
-      umlSchemaCid: "schema-uml",
-      weeklySchemaCid: "schema-weekly",
-      blueprintBundleCid: "blueprint-v1",
-      blueprintV2BundleCid: "blueprint-v2",
-      l1BundleCid: "deliverable-1",
-      l1V2BundleCid: "deliverable-1-v2",
-      l2BundleCid: "deliverable-2",
-      l3BundleCid: "deliverable-3",
-    });
-    reevalModel.blueprint.layers[1]!.prompt = "Updated L2 prompt";
-    reevalModel.deliverables["l1-brief"]!.feedback.push({
-      id: "fb-1",
-      createdAt: "2026-12-17T00:00:00.000Z",
-      message: "needs update",
-      resolved: false,
-    });
-    reevalModel.deliverables["orphan-legacy"] = {
-      kind: "tower-layer-meta",
-      version: 3,
-      layerId: "orphan-legacy",
-      title: "Archived",
-      bundleCid: "bafy-old",
-      inlined: false,
-      baseRefs: {},
-      consensusEvents: [],
-      feedback: [],
-    };
-    const reevalSnap = snapshotFromViewState(
-      {
-        model: reevalModel,
-        meta: mock.runtime.current.meta,
-      },
-      {
-        inspections: {
-          "l1-brief": {
-            bundleCid: "deliverable-1-v2",
-            reachable: true,
-            files: [],
-            actualSchemaCid: "schema-wiki",
-            resolvedAppCid: null,
-            appSource: "swarm_default",
-          },
-          "l2-architecture": {
-            bundleCid: "deliverable-2",
-            reachable: true,
-            files: [],
-            actualSchemaCid: "schema-uml",
-            resolvedAppCid: null,
-            appSource: "swarm_default",
-          },
-          "l3-delivery": {
-            bundleCid: "deliverable-3",
-            reachable: true,
-            files: [],
-            actualSchemaCid: "schema-weekly",
-            resolvedAppCid: null,
-            appSource: "swarm_default",
-          },
-        },
-      },
-    );
-    expect(isTowerTargetValid(reevalSnap, "tower")).toBe(true);
-    expect(isTowerTargetValid(reevalSnap, "embed:blueprint:status")).toBe(true);
-    expect(
-      isTowerTargetValid(reevalSnap, "embed:blueprint:layer:l1-brief"),
-    ).toBe(true);
-    expect(
-      isTowerTargetValid(reevalSnap, "embed:blueprint:layer:missing"),
-    ).toBe(false);
-    expect(isTowerTargetValid(reevalSnap, "orphan:orphan-legacy")).toBe(true);
-    expect(isTowerTargetValid(reevalSnap, "orphan:missing")).toBe(false);
-    expect(isTowerTargetValid(reevalSnap, "embed:layer:l1-brief:status")).toBe(
-      true,
-    );
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:card")).toBe(true);
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:empty")).toBe(false);
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:prompt-diff")).toBe(
-      false,
-    );
-    expect(
-      isTowerTargetValid(reevalSnap, "layer:l2-architecture:prompt-diff"),
-    ).toBe(true);
-    expect(isTowerTargetValid(reevalSnap, "layer:l3-delivery:evaluation")).toBe(
-      true,
-    );
-    expect(
-      isTowerTargetValid(reevalSnap, "layer:l2-architecture:base:l1-brief"),
-    ).toBe(true);
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:feedback:fb-1")).toBe(
-      true,
-    );
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:consensus:0")).toBe(
-      true,
-    );
-    expect(isTowerTargetValid(reevalSnap, "layer:l1-brief:consensus:99")).toBe(
-      false,
-    );
-    expect(isTowerTargetValid(reevalSnap, "layer:missing")).toBe(false);
-    expect(isTowerTargetValid(reevalSnap, "unknown-locator")).toBe(false);
-    act(() => {
-      mock.update({
-        ...mock.runtime.current,
-        meta: {
-          ...mock.runtime.current.meta,
-          citations: { seq: ++seq, focus: "tower" },
-        },
-      });
-    });
-    await flush();
-    act(() => {
-      dispose?.();
-    });
-    dispose = undefined;
-    expect(mock.listeners.size).toBe(0);
-  });
-
   it("handles Agent load/update removing the current layer and represents missing deliverables without edit controls", async () => {
     const mock = makeRuntime();
     const initial = snapshotFromViewState(mock.runtime.current, {
@@ -1050,6 +646,24 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
         .querySelector(".floating-capsule")
         ?.getAttribute("data-capsule-tone"),
     ).toBe("blueprint");
+    snapshot = {
+      ...snapshot,
+      blueprint: { ...snapshot.blueprint, layers: [] },
+      reduced: { ...snapshot.reduced, layers: [], totalCount: 0 },
+      focus: { target: "layer", layerId: null },
+    };
+    act(() => {
+      listener?.(snapshot);
+    });
+    await flush();
+    expect(
+      container
+        .querySelector(".floating-capsule")
+        ?.getAttribute("data-capsule-tone"),
+    ).toBe("missing");
+    expect(
+      container.querySelector('[data-testid="capsule-title"]')?.textContent,
+    ).toBe("共识之塔");
     snapshot = { ...snapshot, meta: { ...snapshot.meta, status: "closed" } };
     act(() => {
       listener?.(snapshot);
@@ -1497,13 +1111,21 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     );
     model.deliverables["orphan-old"].layerId = "orphan-old";
     delete model.deliverables["orphan-old"].bundleCid;
-    model.deliverables["l1-brief"]!.feedback.push({
-      id: "agent-note",
-      message: "Review this node",
-      createdAt: "2026-12-17T00:00:00Z",
-      resolved: false,
-      anchor: "paragraph-1",
-    });
+    model.deliverables["l2-architecture"]!.feedback.push(
+      {
+        id: "agent-note",
+        message: "Review this node",
+        createdAt: "2026-12-17T00:00:00Z",
+        resolved: false,
+        anchor: "paragraph-1",
+      },
+      {
+        id: "agent-general",
+        message: "General review note",
+        createdAt: "2026-12-17T00:01:00Z",
+        resolved: false,
+      },
+    );
     delete model.deliverables["l1-brief"]!.consensusEvents[0]!.note;
     const layer = model.blueprint.layers[0]!;
     layer.embed = { viewUri: "ui://custom/note" };
