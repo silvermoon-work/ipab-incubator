@@ -1,0 +1,21 @@
+entry: app.cjs
+resources:
+  - mcp
+  - ipab-discovery.v1.json
+supportedSchemas:
+  - schemas/design-arena.json
+build:
+  includeSource: true
+  strategy: ipab-prebuild
+  typecheck:
+    - config: tsconfig.server.json
+      entry: src/server/main.ts
+    - config: tsconfig.web.json
+      entry: src/web/main.tsx
+app:
+  name: IPAB Design Arena Viewer
+  version: 0.1.0
+  description:
+    Read-only Design Arena viewer for multi-model technical proposal blind
+    evaluations with round switching, leaderboards, judge matrices, score
+    heatmaps, critiques, and a built-in Markdown proposal reader.

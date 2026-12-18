@@ -1,0 +1,283 @@
+{
+  "contentType": "application/json",
+  "schema": {
+    "$id": "urn:ipab:design-arena.v1",
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "version",
+      "title",
+      "description",
+      "createdAt",
+      "requirementsPath",
+      "dimensions",
+      "judges",
+      "rounds"
+    ],
+    "properties": {
+      "version": {
+        "const": 1
+      },
+      "title": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": {
+        "type": "string",
+        "maxLength": 2000
+      },
+      "createdAt": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "requirementsPath": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "dimensions": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "label", "maxScore"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "maxScore": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            }
+          }
+        }
+      },
+      "judges": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "label"],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        }
+      },
+      "rounds": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "description",
+            "candidates",
+            "rankings",
+            "scores"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 2000
+            },
+            "candidates": {
+              "type": "array",
+              "minItems": 2,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "blindId",
+                  "id",
+                  "label",
+                  "docPath",
+                  "bytes",
+                  "avgRank",
+                  "bordaScore",
+                  "maxBorda",
+                  "overallScore",
+                  "dimensionAverages"
+                ],
+                "properties": {
+                  "blindId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "isAnchor": {
+                    "type": "boolean"
+                  },
+                  "docPath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "bytes": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "avgRank": {
+                    "type": "number",
+                    "minimum": 1
+                  },
+                  "bordaScore": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "maxBorda": {
+                    "type": "number",
+                    "minimum": 1
+                  },
+                  "overallScore": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "dimensionAverages": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            },
+            "rankings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["judge", "ranking", "summary", "perDesign"],
+                "properties": {
+                  "judge": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "ranking": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32
+                    }
+                  },
+                  "summary": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "perDesign": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["rank", "strengths", "weaknesses"],
+                      "properties": {
+                        "rank": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "strengths": {
+                          "type": "string",
+                          "maxLength": 4000
+                        },
+                        "weaknesses": {
+                          "type": "string",
+                          "maxLength": 4000
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "scores": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "judge",
+                  "blindId",
+                  "overall",
+                  "scores",
+                  "comment"
+                ],
+                "properties": {
+                  "judge": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "blindId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "overall": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "scores": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "number",
+                      "minimum": 0
+                    }
+                  },
+                  "comment": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
