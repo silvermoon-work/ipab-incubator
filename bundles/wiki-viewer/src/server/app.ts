@@ -4,6 +4,7 @@ import {
   type CallToolResult,
   type SchemaParser,
   type ViewerCodec,
+  type ViewerOperator,
   type ViewerQuery,
 } from "@ipab/viewer-sdk";
 import { z } from "zod";
@@ -14,7 +15,13 @@ import {
   type WikiPageRecord,
 } from "../shared/model.js";
 import { normalizeWikiPath, searchWiki } from "../shared/wiki-index.js";
-import { getFullWikiModel, loadWikiBundle } from "./load.js";
+import {
+  getFullWikiModel,
+  loadWikiBundle,
+  MAX_PAGE_BYTES,
+  saveWikiBundle,
+  updateWikiPage,
+} from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
 
@@ -35,12 +42,13 @@ export const wikiModelParser: SchemaParser<WikiModel> = {
 export const wikiCodec: ViewerCodec<WikiModel> = {
   type: wikiBundleType,
   load: (bundle, ctx) => loadWikiBundle(bundle, ctx),
+  save: saveWikiBundle,
 };
 
 interface ActivePageState {
   readonly path: string;
   readonly seq: number;
-  readonly bundleCid: string;
+  readonly contentKey: string;
 }
 
 const activePageBySession = new Map<string, ActivePageState>();
@@ -64,15 +72,16 @@ function getActivePage(
   const existing = activePageBySession.get(sessionKey(sessionId));
   if (
     existing &&
-    existing.bundleCid === model.cid &&
+    existing.contentKey === model.contentKey &&
     Object.hasOwn(model.pageIndex, existing.path)
   ) {
     return existing;
   }
   return {
     path: model.home,
-    seq: existing ? existing.seq + 1 : 0,
-    bundleCid: model.cid,
+    // A content revision is not an Agent navigation request.
+    seq: existing?.seq ?? 0,
+    contentKey: model.contentKey,
   };
 }
 
@@ -86,7 +95,7 @@ function setActivePage(
   const next: ActivePageState = {
     path,
     seq: prev.path === path ? prev.seq : prev.seq + 1,
-    bundleCid: model.cid,
+    contentKey: model.contentKey,
   };
   activePageBySession.set(key, next);
   return next;
@@ -133,7 +142,7 @@ function buildOverviewResult(
   return {
     content: [{ type: "text", text: lines.join("\n") }],
     structuredContent: {
-      cid: model.cid,
+      contentKey: model.contentKey,
       title: model.title,
       description: model.description,
       home: model.home,
@@ -263,6 +272,29 @@ export const wikiViewStateSchema = z
 
 export type WikiViewState = z.infer<typeof wikiViewStateSchema>;
 
+export const updatePageOperator: ViewerOperator<
+  WikiModel,
+  { readonly path: string; readonly content: string }
+> = {
+  description:
+    "Replace the complete UTF-8 content of an existing Wiki page (Markdown or a referenced text attachment, at most 2 MiB). Rebuilds headings, search and backlinks and updates the open read-only view. Call save to persist the edited Bundle.",
+  input: pagePathInputSchema
+    .extend({ content: z.string().max(MAX_PAGE_BYTES) })
+    .strict(),
+  apply(prev, input, { signal }) {
+    signal?.throwIfAborted();
+    const page = resolvePageOrThrow(prev, input.path);
+    const model = updateWikiPage(prev, page.path, input.content);
+    return {
+      model,
+      result: {
+        content: [{ type: "text", text: `Updated Wiki page: ${page.path}` }],
+        structuredContent: { path: page.path },
+      },
+    };
+  },
+};
+
 export const wikiViewer = defineViewer<WikiModel>({
   name: "ipab-wiki-viewer",
   version: "0.1.0",
@@ -273,6 +305,9 @@ export const wikiViewer = defineViewer<WikiModel>({
     read_page: readPageQuery,
     search_wiki: searchWikiQuery,
     navigate_page: navigatePageQuery,
+  },
+  operators: {
+    update_page: updatePageOperator,
   },
   viewState: {
     schema: wikiViewStateSchema,

@@ -85,7 +85,7 @@ describe("wiki-index", { tags: ["unit"] }, () => {
   it("handles absent navigation, duplicate entries, missing nav files and a non-Markdown home", () => {
     expect(() =>
       buildWikiModel({
-        cid: "missing",
+        contentKey: "missing",
         manifest: { title: "Missing", home: "none.md" },
         files: [],
       }),
@@ -101,7 +101,7 @@ describe("wiki-index", { tags: ["unit"] }, () => {
       { path: "beta.md", content: "", sizeBytes: 0 },
     ];
     const model = buildWikiModel({
-      cid: "attachments",
+      contentKey: "attachments",
       manifest: {
         title: "Attachments",
         home: "data.json",
@@ -136,7 +136,7 @@ describe("wiki-index", { tags: ["unit"] }, () => {
       "json",
     );
     const noNav = buildWikiModel({
-      cid: "no-nav",
+      contentKey: "no-nav",
       manifest: { title: "No nav", home: "data.json" },
       files,
     });
@@ -156,7 +156,7 @@ describe("wiki-index", { tags: ["unit"] }, () => {
 
   it("ranks full-text and lightweight searches with badges, descriptions, snippets and limits", () => {
     const full = buildWikiModel({
-      cid: "search",
+      contentKey: "search",
       manifest: {
         title: "Search",
         home: "a.md",
@@ -345,7 +345,7 @@ describe("wiki-index", { tags: ["unit"] }, () => {
     });
 
     const model = buildWikiModel({
-      cid: SAMPLE_CID,
+      contentKey: SAMPLE_CID,
       manifest,
       files: [
         {

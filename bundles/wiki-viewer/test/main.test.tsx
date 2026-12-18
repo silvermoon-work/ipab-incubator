@@ -39,7 +39,7 @@ describe("viewer browser entry", { tags: ["unit"] }, () => {
   it("mounts the actual read-only component and disposes its selection host", async () => {
     const model = toLightWikiModel(
       buildWikiModel({
-        cid: "entry",
+        contentKey: "entry",
         manifest: { title: "Entry", home: "home.md" },
         files: [{ path: "home.md", content: "# Entry", sizeBytes: 7 }],
       }),

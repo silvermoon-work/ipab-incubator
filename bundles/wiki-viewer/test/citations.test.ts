@@ -10,7 +10,7 @@ describe("citation helpers", { tags: ["unit"] }, () => {
   it("parses wiki citation pages and validates locators against the wiki model", () => {
     const model = toLightWikiModel(
       buildWikiModel({
-        cid: "cit-test",
+        contentKey: "cit-test",
         manifest: { title: "Wiki", home: "docs/hello world.md" },
         files: [
           { path: "docs/hello world.md", content: "# Hello", sizeBytes: 7 },

@@ -1,7 +1,7 @@
 # `@ipab/wiki-viewer`
 
-Read-only multi-Markdown Wiki Viewer Bundle for IPAB, powered by
-`@ipab/viewer-sdk@0.2.0`.
+Multi-Markdown Wiki Viewer Bundle for IPAB, with a read-only MCP App and
+Agent-only MCP editing tools, powered by `@ipab/viewer-sdk@0.2.1`.
 
 ## Bundle Schema (`schemas/wiki.json`)
 
@@ -27,8 +27,27 @@ All four queries are read-only and visible to both the model and app. The SDK
 provides `load_bundle` for live Bundle replacement, `set_citations` for
 Agent-driven reference highlights, panel expansion, picking and focus, and
 `get_view_state` / `set_view_state` for bidirectional, non-persistent active
-page (`{ activePage }`) synchronization. The codec has no `save`, and the viewer
-exposes no write operators.
+page (`{ activePage }`) synchronization.
+
+Writable sessions additionally expose these **Agent-only** tools
+(`visibility: ["model"]`), never to the browser App:
+
+- `update_page({ path, content })` replaces an existing Markdown page or
+  referenced text attachment with complete UTF-8 content (at most 2 MiB). Empty
+  content is allowed. Paths use the same normalization and optional `.md` suffix
+  as `read_page`. Wiki and Bundle metadata cannot be edited as pages; adding,
+  deleting and renaming pages are not supported.
+- `save` persists edits to a derived Bundle, using the SDK's target write-back
+  and conflict checks when opened with a writable target.
+
+Edits rebuild headings, search and backlinks and automatically refresh the open
+App while preserving the active page. Save patches only changed page files; the
+original Wiki manifest, hidden files, binary assets and other unmodified files
+are retained. The transport model contains a deterministic `contentKey` for its
+server-side content snapshot rather than a source Bundle CID; use session
+`meta.bundle.cid` and `meta.confirmedCid` for Bundle identity. Independent
+sessions opened from the same Bundle do not share mutable drafts. Explicitly
+read-only sessions omit both write tools and reject writes.
 
 ## View and citations
 
@@ -68,4 +87,7 @@ functions and lines. Tests exercise MCP queries and lifecycle tools, bounded
 UTF-8 Bundle loading, search ranking and snippets, navigation history, browser
 mount/unmount, grouped and mobile navigation, attachment rendering, theme
 updates, debounced search, failed/stale page requests, and bidirectional
-citations across page and Bundle changes.
+citations across page and Bundle changes. Editing tests cover Agent-only tool
+visibility, read-only session enforcement, UTF-8 byte limits, independent
+drafts, rebuilt indexes, active-page refresh, save failures and lossless
+save/reopen roundtrips.

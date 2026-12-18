@@ -16,5 +16,5 @@ app:
   name: IPAB Wiki Viewer
   version: 0.1.0
   description:
-    Read-only multi-Markdown Wiki viewer with grouped navigation, full-text
-    search, on-page TOC, and automatic backlinks.
+    Multi-Markdown Wiki viewer with a read-only UI, Agent-only page editing,
+    grouped navigation, full-text search, TOC, and backlinks.

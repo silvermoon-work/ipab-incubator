@@ -10,7 +10,7 @@ import { buildWikiModel, toLightWikiModel } from "../src/shared/wiki-index.js";
 describe("wiki transport validation", { tags: ["unit"] }, () => {
   it("accepts loaded payloads and rejects malformed records at the transport boundary", () => {
     const full = buildWikiModel({
-      cid: "validation",
+      contentKey: "validation",
       manifest: { title: "Wiki", home: "home.md" },
       files: [{ path: "home.md", content: "# Home", sizeBytes: 6 }],
     });

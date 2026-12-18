@@ -109,7 +109,7 @@ export interface WikiPageSummary {
 }
 
 export interface WikiFullModel {
-  readonly cid: string;
+  readonly contentKey: string;
   readonly title: string;
   readonly description: string;
   readonly home: string;
@@ -120,7 +120,7 @@ export interface WikiFullModel {
 }
 
 export interface WikiModel {
-  readonly cid: string;
+  readonly contentKey: string;
   readonly title: string;
   readonly description: string;
   readonly home: string;
@@ -170,7 +170,7 @@ export function isWikiSearchHit(value: unknown): value is WikiSearchHit {
 export function isWikiModel(value: unknown): value is WikiModel {
   if (!isObjectRecord(value)) return false;
   if (
-    typeof value.cid !== "string" ||
+    typeof value.contentKey !== "string" ||
     typeof value.title !== "string" ||
     typeof value.description !== "string" ||
     typeof value.home !== "string" ||

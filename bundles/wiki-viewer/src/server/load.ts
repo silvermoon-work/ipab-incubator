@@ -1,8 +1,16 @@
-import { parseData } from "@ipab/bundle/data";
-import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
+import { createHash } from "node:crypto";
+import { parseData, safePath } from "@ipab/bundle/data";
+import {
+  pathsConflict,
+  readViewerFile,
+  type ViewerBundleReader,
+  type ViewerFilePatch,
+  type ViewerSaveContext,
+} from "@ipab/viewer-sdk";
 import {
   parseWikiManifest,
   type WikiFullModel,
+  type WikiManifest,
   type WikiModel,
 } from "../shared/model.js";
 import {
@@ -14,18 +22,27 @@ import {
 } from "../shared/wiki-index.js";
 
 const MAX_MANIFEST_BYTES = 512 * 1024;
-const MAX_PAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_PAGE_BYTES = 2 * 1024 * 1024;
 
 // Keep full page bodies in server memory only; `session_state` transmits the
 // lightweight `WikiModel` (~25 KB) so large wikis never exceed the 1 MiB IPC frame limit.
-const fullWikiByModel = new WeakMap<WikiModel, WikiFullModel>();
-const fullWikiByCid = new Map<string, WikiFullModel>();
+interface WikiSnapshot {
+  readonly full: WikiFullModel;
+  readonly manifest: WikiManifest;
+  readonly files: readonly RawWikiFile[];
+  readonly entryPath: string;
+  readonly typePath: string;
+}
+
+// Content-derived keys survive SDK cloning and save/load roundtrips without
+// sharing mutable drafts between sessions opened from the same Bundle.
+const snapshots = new Map<string, WikiSnapshot>();
 
 export function getFullWikiModel(model: WikiModel): WikiFullModel {
-  const existing = fullWikiByModel.get(model) ?? fullWikiByCid.get(model.cid);
-  if (existing) return existing;
+  const existing = snapshots.get(model.contentKey);
+  if (existing) return existing.full;
   return {
-    cid: model.cid,
+    contentKey: model.contentKey,
     title: model.title,
     description: model.description,
     home: model.home,
@@ -38,10 +55,92 @@ export function getFullWikiModel(model: WikiModel): WikiFullModel {
 
 function decodeUtf8(bytes: Uint8Array, path: string): string {
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      bytes,
+    );
   } catch (cause) {
     throw new Error(`Wiki file must be valid UTF-8: ${path}`, { cause });
   }
+}
+
+function cacheSnapshot(input: Omit<WikiSnapshot, "full">): WikiModel {
+  const files = [...input.files].sort((a, b) => a.path.localeCompare(b.path));
+  const contentKey = createHash("sha256")
+    .update(
+      JSON.stringify([input.entryPath, input.typePath, input.manifest, files]),
+    )
+    .digest("hex");
+  const full = buildWikiModel({
+    contentKey,
+    manifest: input.manifest,
+    files,
+  });
+  snapshots.set(contentKey, { ...input, files, full });
+  return toLightWikiModel(full);
+}
+
+function requireSnapshot(model: WikiModel): WikiSnapshot {
+  const snapshot = snapshots.get(model.contentKey);
+  if (!snapshot) {
+    throw new Error("Wiki content snapshot is unavailable; reload the Bundle.");
+  }
+  return snapshot;
+}
+
+export function updateWikiPage(
+  model: WikiModel,
+  path: string,
+  content: string,
+): WikiModel {
+  const snapshot = requireSnapshot(model);
+  safePath(path);
+  if (
+    [snapshot.entryPath, snapshot.typePath, ".bundle.yaml"].some((reserved) =>
+      pathsConflict(path, reserved),
+    )
+  ) {
+    throw new Error(`Cannot edit Wiki or Bundle metadata as a page: ${path}`);
+  }
+  if (!Object.hasOwn(snapshot.full.pages, path)) {
+    throw new Error(`Wiki page not found: ${path}`);
+  }
+  const bytes = new TextEncoder().encode(content);
+  if (bytes.byteLength > MAX_PAGE_BYTES) {
+    throw new Error(
+      `Wiki page exceeds ${String(MAX_PAGE_BYTES)} bytes: ${path}`,
+    );
+  }
+  if (decodeUtf8(bytes, path) !== content) {
+    throw new Error(`Wiki page must contain valid Unicode: ${path}`);
+  }
+  return cacheSnapshot({
+    manifest: snapshot.manifest,
+    files: snapshot.files.map((file) =>
+      file.path === path && file.content !== content
+        ? { path, content, sizeBytes: bytes.byteLength }
+        : file,
+    ),
+    entryPath: snapshot.entryPath,
+    typePath: snapshot.typePath,
+  });
+}
+
+export async function saveWikiBundle(
+  model: WikiModel,
+  { bundle, signal }: ViewerSaveContext,
+): Promise<ViewerFilePatch> {
+  signal?.throwIfAborted();
+  const { full } = requireSnapshot(model);
+  const files: Record<string, Uint8Array> = {};
+  for (const page of Object.values(full.pages)) {
+    const stream = await bundle.readFile(page.path, signal ? { signal } : {});
+    const original = await readViewerFile(stream, MAX_PAGE_BYTES, signal);
+    if (decodeUtf8(original, page.path) !== page.content) {
+      files[page.path] = new TextEncoder().encode(page.content);
+    }
+  }
+  signal?.throwIfAborted();
+  return files;
 }
 
 export async function loadWikiBundle(
@@ -105,13 +204,10 @@ export async function loadWikiBundle(
     });
   }
 
-  const full = buildWikiModel({
-    cid: bundle.cid,
+  return cacheSnapshot({
     manifest,
     files: rawFiles,
+    entryPath: bundle.manifest.entry,
+    typePath: bundle.manifest.type,
   });
-  const light = toLightWikiModel(full);
-  fullWikiByModel.set(light, full);
-  fullWikiByCid.set(full.cid, full);
-  return light;
 }

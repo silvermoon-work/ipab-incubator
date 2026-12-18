@@ -462,9 +462,10 @@ export function WikiApp({ runtime }: WikiAppProps) {
         modelRef.current = nextModel;
         setModel(nextModel);
         setError("");
-        const replaced =
-          next.meta.revision !== previous.meta.revision ||
+        const bundleReplaced =
           next.meta.bundle.cid !== previous.meta.bundle.cid;
+        const replaced =
+          next.meta.revision !== previous.meta.revision || bundleReplaced;
         const nextViewStateSeq = next.meta.viewStateSeq ?? 0;
         const viewStatePath = readActivePageViewState(
           next.meta.viewState,
@@ -472,19 +473,38 @@ export function WikiApp({ runtime }: WikiAppProps) {
         );
         if (replaced) {
           lastViewStateSeqRef.current = nextViewStateSeq;
-          setPageCache({ [nextModel.initialPage.path]: nextModel.initialPage });
-          setActivePath(nextModel.home);
-          activePathRef.current = nextModel.home;
-          setNavHistory(createNavHistory(nextModel.home));
-          setCollapsedGroups(
-            Object.fromEntries(
-              nextModel.nav.map((group) => [group.id, group.collapsed]),
-            ),
-          );
+          const nextPath =
+            !bundleReplaced &&
+            Object.hasOwn(nextModel.pageIndex, activePathRef.current)
+              ? activePathRef.current
+              : nextModel.home;
+          const freshCache = {
+            [nextModel.initialPage.path]: nextModel.initialPage,
+          };
+          pageCacheRef.current = freshCache;
+          setPageCache(freshCache);
+          setActivePath(nextPath);
+          activePathRef.current = nextPath;
+          if (bundleReplaced) {
+            setNavHistory(createNavHistory(nextPath));
+            setCollapsedGroups(
+              Object.fromEntries(
+                nextModel.nav.map((group) => [group.id, group.collapsed]),
+              ),
+            );
+            lastRemoteSeqRef.current = 0;
+          }
           setLoadingPath(null);
           setPageLoadError("");
           setRemoteSearch(null);
-          lastRemoteSeqRef.current = 0;
+          if (nextPath !== nextModel.initialPage.path) {
+            void applyPageNavigationRef.current(nextPath, {
+              notifyServer: true,
+              recordHistory: false,
+              scroll: false,
+              closeMobileSidebar: false,
+            });
+          }
         } else {
           setPageCache((prev) => ({
             ...prev,

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Read-only multi-Markdown Wiki Open App with grouped navigation, full-text search, on-page TOC, and automatic backlinks.",
+  "description": "Multi-Markdown Wiki Open App with a read-only UI, Agent-only page editing, grouped navigation, full-text search, TOC, and backlinks.",
   "license": "MIT",
   "engines": {
     "node": ">=22.20.0"

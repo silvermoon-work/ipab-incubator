@@ -15,7 +15,7 @@ import { wikiTarget } from "../src/web/citations.js";
 
 function model(cid = "bundle-a", content = "Original body") {
   const full = buildWikiModel({
-    cid,
+    contentKey: cid,
     manifest: {
       title: "Test wiki",
       home: "home.md",
@@ -235,7 +235,7 @@ async function tick(ms: number) {
 describe("wiki citations", { tags: ["unit"] }, () => {
   it("renders metadata, attachment languages, severity badges and ungrouped backlinks", async () => {
     const full = buildWikiModel({
-      cid: "attachments",
+      contentKey: "attachments",
       manifest: {
         title: "Attachments",
         home: "home.md",
@@ -333,7 +333,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
 
   it("reports invalid initial and subsequent payloads and recovers after a valid load", async () => {
     const app = harness();
-    Object.assign(app.runtime.current.model, { cid: null });
+    Object.assign(app.runtime.current.model, { contentKey: null });
     vi.stubGlobal(
       "matchMedia",
       vi.fn(() => ({ matches: true })),
@@ -566,10 +566,56 @@ describe("wiki citations", { tags: ["unit"] }, () => {
     await flush(() => {
       resolve?.({
         content: [],
-        structuredContent: { ...model().full.pages["other.md"] },
+        structuredContent: {
+          ...model().full.pages["other.md"],
+          content: "Obsolete page response",
+        },
       });
     });
-    expect(element(".wiki-prose").textContent).toContain("Fresh content");
+    expect(element(".wiki-prose").textContent).toContain("Details");
+    expect(container.textContent).not.toContain("Obsolete page response");
+  });
+
+  it("refreshes the active non-home page after an Agent edit without exposing browser editing", async () => {
+    const app = harness();
+    await flush(() => {
+      root.render(<WikiApp runtime={app.runtime} />);
+    });
+    await click(".wiki-pager-btn[data-dir='next']");
+    expect(element(".wiki-prose").textContent).toContain("Details");
+    const updated = model("edited");
+    const freshPage = {
+      ...updated.full.pages["other.md"],
+      content: "# Other\n\n## Updated heading\n\nAgent edited body.",
+      headings: [{ level: 2, text: "Updated heading", id: "updated-heading" }],
+    };
+    app.query.mockResolvedValueOnce({
+      content: [],
+      structuredContent: freshPage,
+    });
+    await flush(() => {
+      app.emit({
+        model: updated.light,
+        meta: {
+          ...app.runtime.current.meta,
+          revision: 1,
+          dirty: true,
+          readOnly: false,
+        },
+      });
+    });
+    expect(app.query).toHaveBeenLastCalledWith("navigate_page", {
+      path: "other.md",
+    });
+    expect(element(".wiki-prose").textContent).toContain("Agent edited body.");
+    expect(element(".wiki-toc").textContent).toContain("Updated heading");
+    expect(container.textContent).toContain("revision 1 · dirty true");
+    expect(element("[aria-label='Back']").hasAttribute("disabled")).toBe(false);
+    expect(
+      container.querySelector("textarea, [contenteditable='true']"),
+    ).toBeNull();
+    await click("[aria-label='Back']");
+    expect(element(".wiki-prose").textContent).toContain("Home");
   });
 
   it("polls agent navigation only for newer sequences and visible documents", async () => {

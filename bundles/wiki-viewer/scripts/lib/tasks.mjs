@@ -12,10 +12,10 @@ const require = createRequire(import.meta.url);
 const DISCOVERY_METADATA = {
   version: 1,
   mode: "viewer",
-  capabilities: ["read"],
+  capabilities: ["read", "edit"],
   tags: ["docs", "knowledge-base", "markdown", "wiki"],
   summary:
-    "Read-only multi-Markdown Wiki viewer with grouped navigation, full-text search, on-page TOC, and automatic backlinks.",
+    "Multi-Markdown Wiki viewer with a read-only UI, Agent-only page editing, grouped navigation, full-text search, TOC, and backlinks.",
 };
 
 export function run(entry, args) {

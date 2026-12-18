@@ -300,7 +300,7 @@ export interface RawWikiFile {
 }
 
 export interface BuildWikiModelInput {
-  readonly cid: string;
+  readonly contentKey: string;
   readonly manifest: WikiManifest;
   readonly files: readonly RawWikiFile[];
 }
@@ -563,7 +563,7 @@ export function buildWikiModel(input: BuildWikiModelInput): WikiFullModel {
   }
 
   return {
-    cid: input.cid,
+    contentKey: input.contentKey,
     title: input.manifest.title,
     description: input.manifest.description ?? "",
     home: homePath,
@@ -655,7 +655,7 @@ export function toLightWikiModel(full: WikiFullModel): WikiModel {
   }
 
   return {
-    cid: full.cid,
+    contentKey: full.contentKey,
     title: full.title,
     description: full.description,
     home: full.home,
