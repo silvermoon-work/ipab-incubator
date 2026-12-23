@@ -20,7 +20,7 @@ const COMPARE_BUNDLE_TYPE = {
 
 const DISCOVERY_METADATA = {
   version: 1,
-  mode: "opener",
+  mode: "viewer",
   capabilities: ["read"],
   tags: ["eval", "rsi", "compare", "benchmark"],
   summary:
