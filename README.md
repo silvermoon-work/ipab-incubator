@@ -31,37 +31,30 @@ pnpm check
 
 ### IPAB compatibility
 
-The workspace catalog pins `@ipab/viewer-sdk` `0.2.1` (`latest`) alongside the
-published `rc` channel for the remaining core packages: CLI (including Daemon)
-`0.1.0-rc.25`, Bundle and Bundle Builder `0.1.0-rc.15`, IPFS Store
-`0.1.0-rc.10`, App SDK `0.1.0-rc.2`, Web App SDK `0.1.0-rc.3`, and MCP Apps SDK
-`0.1.0-rc.6`.
+The workspace catalog pins the Kernel ABI 1.0.0 core packages: `@ipab/kernel`
+`0.3.0`, `@ipab/kernel-client` `0.2.0`, `@ipab/app-sdk` `0.2.0`,
+`@ipab/mcp-apps-sdk` `0.2.0`, `@ipab/web-app-sdk` `0.2.0`, `@ipab/viewer-sdk`
+`0.3.0`, `@ipab/bundle` `0.2.0`, `@ipab/bundle-builder` `0.2.0`, and `@ipab/cli`
+`0.1.0`.
 
-All Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`, `template-viewer`,
-`wiki-viewer`, `tower-viewer`, `uml-viewer`) and `@ipab/uml-core` use
-`@ipab/viewer-sdk` over the zero-port `ipab.mcp` channel. Browser views are
-strictly read-only (`bootViewer` + `mountViewerSelection`), displaying session
-status (`revision`, `dirty`, `confirmedCid`) and bidirectional `[1]` / `[2]`
-Citation selection (`data-ipab-target` + Agent `set_citations`). Write
-`operators`, `save`, `load_bundle` (with `force?: boolean`), and `set_citations`
-are Agent-only (`visibility: ["model"]`). Office Opener remains an
-external-application launcher.
+All App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` + `KernelClient`).
+Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`, `template-viewer`,
+`wiki-viewer`, `tower-viewer`, `uml-viewer`, `design-arena-viewer`) and
+`@ipab/uml-core` use `@ipab/viewer-sdk` + `@ipab/mcp-apps-sdk` over Kernel
+session request/event transport. Browser views are strictly read-only
+(`bootViewer` + `mountViewerSelection`), displaying session status (`revision`,
+`dirty`, `confirmedCid`) and bidirectional `[1]` / `[2]` Citation selection
+(`data-ipab-target` + Agent `set_citations`). Write `operators`, `save`,
+`load_bundle` (with `force?: boolean`), and `set_citations` are Agent-only
+(`visibility: ["model"]`). Editable viewers persist saves natively via
+`KernelClient.uploadFile` + `content.commit`. Office Opener remains an
+external-application launcher adapted to `runKernelApp`.
 
-Craft's MCP migration is blocked on native browser ESM support in the Daemon
-host. Its existing Web runtime and exact Viewer module semantics are retained;
-the Viewer contract is not narrowed to accommodate the host's current CSP. Do
-not treat this upgrade as completion of the all-MCP Apps migration.
+Craft App runs via `@ipab/web-app-sdk`'s `createWebKernelApp` under
+`runKernelApp`, retaining its Web runtime and exact Viewer module semantics.
 
-CLI rc.21 also renames authoring and delivery commands: `build` becomes
-`bundle assemble`, `templates` becomes `template`, `register` becomes `binding`,
-and `get` / `publish` become `fs get` / `fs publish`. Builds explicitly compile
-through `prepareApp` before assembling the prepared project. Use `daemon run`
-for a foreground Daemon and `session view ID --no-open` to resolve its
-browser-hosted UI without launching a browser. Installing workspace dependencies
-does not update the global CLI or restart an already running Daemon.
-
-After an IPAB upgrade, run `pnpm check` and then `pnpm test-coverage` to include
-the real CAR, IPC, HTTP and MCP integration tests as well as coverage gates.
-Build scratch directories (`.ipab-*-build-*`, `.ipab-app-*`) are generated
-output, excluded from source checks so parallel formatting and builds do not
-race.
+After an IPAB upgrade, run `pnpm check` for static checks, builds, lint, and
+unit/mock tests, and `pnpm check-release` to run coverage gates and real
+`@ipab/kernel` E2E tests. Build scratch directories (`.ipab-*-build-*`,
+`.ipab-app-*`) are generated output, excluded from source checks so parallel
+formatting and builds do not race.

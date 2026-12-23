@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { canonicalJson, safePath } from "@ipab/bundle/data";
+import { canonicalJson, safePath } from "@ipab/bundle";
 import { z } from "zod";
 
 const text = (maximum: number) =>

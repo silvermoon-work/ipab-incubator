@@ -49,13 +49,10 @@ function harness(initial = model(), hostContext: McpAppHostContext = {}) {
     model: initial.light,
     meta: {
       revision: 0,
-      confirmedCid: "bundle-a",
-      dirty: false,
+      bundleCid: "bundle-a",
       readOnly: true,
       status: "open",
       bundle: { cid: "bundle-a", typeCid: "wiki-type" },
-      target: null,
-      pendingDraft: null,
     },
   };
   const listeners = new Set<(next: ViewerSessionState<WikiModel>) => void>();
@@ -599,8 +596,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
         meta: {
           ...app.runtime.current.meta,
           revision: 1,
-          dirty: true,
-          readOnly: false,
+          readOnly: true,
         },
       });
     });
@@ -609,7 +605,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
     });
     expect(element(".wiki-prose").textContent).toContain("Agent edited body.");
     expect(element(".wiki-toc").textContent).toContain("Updated heading");
-    expect(container.textContent).toContain("revision 1 · dirty true");
+    expect(container.textContent).toContain("revision 1 · bundleCid bundle-a");
     expect(element("[aria-label='Back']").hasAttribute("disabled")).toBe(false);
     expect(
       container.querySelector("textarea, [contenteditable='true']"),
@@ -675,9 +671,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
         ).toBeTruthy();
       }
     }
-    expect(container.textContent).toContain(
-      "revision 0 · dirty false · confirmedCid bundle-a",
-    );
+    expect(container.textContent).toContain("revision 0 · bundleCid bundle-a");
     const shadow = document.querySelector(
       "[data-ipab-selection-host]",
     )?.shadowRoot;
@@ -765,7 +759,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
         meta: {
           ...app.runtime.current.meta,
           revision: 1,
-          confirmedCid: "bundle-b",
+          bundleCid: "bundle-b",
           bundle: { cid: "bundle-b", typeCid: "wiki-type" },
           citations: null,
         },
@@ -778,9 +772,7 @@ describe("wiki citations", { tags: ["unit"] }, () => {
       "Original body",
     );
     expect(shadow?.querySelectorAll(".item")).toHaveLength(0);
-    expect(container.textContent).toContain(
-      "revision 1 · dirty false · confirmedCid bundle-b",
-    );
+    expect(container.textContent).toContain("revision 1 · bundleCid bundle-b");
   });
 
   it("preserves cross-page citations across navigation, restores overlay on return, and navigates on panel Locate or scroll:false focus", async () => {

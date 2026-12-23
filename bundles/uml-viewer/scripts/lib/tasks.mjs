@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
-import { validateSnapshotBytes } from "@ipab/bundle/data";
+import { validateSnapshotBytes } from "@ipab/bundle";
 import { prepareApp } from "@ipab/cli/devtools";
 import { createOrderCheckoutSampleDocument } from "@ipab/uml-core";
 import {

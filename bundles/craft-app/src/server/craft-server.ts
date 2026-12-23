@@ -1,10 +1,13 @@
+import { Readable } from "node:stream";
 import { openBundle } from "@ipab/bundle";
+import type { KernelClient } from "@ipab/kernel-client";
 import {
   defineWebAppMethod,
   type JsonValue,
   type WebAppResource,
 } from "@ipab/web-app-sdk";
 import { CID } from "multiformats/cid";
+import { extractCarV1Blocks } from "../shared/dag.js";
 import { inspectCraft } from "../shared/inspect.js";
 import type { CraftInspection, DagReader } from "../shared/types.js";
 
@@ -28,6 +31,100 @@ export interface CraftHostContext extends DagReader {
     path: string,
     options?: { signal?: AbortSignal },
   ): Promise<ReadableStream<Uint8Array>>;
+}
+
+export function createKernelCraftHostContext(
+  client: KernelClient,
+  appCid: string,
+): CraftHostContext {
+  const blockCache = new Map<string, Uint8Array>();
+
+  return {
+    appCid,
+    async readBlock(cid, options) {
+      const cached = blockCache.get(cid);
+      if (cached) {
+        return cached;
+      }
+      const download = await client.downloadCar({
+        target: { root: cid, path: "/" },
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of download.stream) {
+        chunks.push(
+          chunk instanceof Uint8Array
+            ? chunk
+            : new Uint8Array(chunk as ArrayBufferLike),
+        );
+      }
+      const combined = Buffer.concat(chunks);
+      const { blocks } = extractCarV1Blocks(
+        new Uint8Array(
+          combined.buffer,
+          combined.byteOffset,
+          combined.byteLength,
+        ),
+      );
+      for (const [blockCid, bytes] of blocks) {
+        blockCache.set(blockCid, bytes);
+      }
+      const block = blockCache.get(cid);
+      if (!block) {
+        throw new Error(`Block not found in CAR export: ${cid}`);
+      }
+      return block;
+    },
+    async inspectBundle(reference, options) {
+      let target: { root: string | null; path: string };
+      try {
+        CID.parse(reference);
+        target = { root: reference, path: "/" };
+      } catch {
+        target = {
+          root: null,
+          path: reference.startsWith("/") ? reference : `/${reference}`,
+        };
+      }
+      const inspection = await client.content.inspect(
+        { target },
+        options?.signal ? { signal: options.signal } : undefined,
+      );
+      const node = inspection.node;
+      if (node.kind === "bundle") {
+        return {
+          cid: inspection.cid,
+          targetCid: inspection.cid,
+          title: node.manifest.title,
+          description: node.manifest.description,
+          entry: node.manifest.entry,
+          contentType: node.manifest.type,
+          schemaCid: node.tid,
+          files: [],
+        };
+      }
+      return {
+        cid: inspection.cid,
+        targetCid: inspection.cid,
+        title: "",
+        description: "",
+        entry: "",
+        contentType: "",
+        schemaCid: "",
+        files: [],
+      };
+    },
+    async readFile(rootCid, path, options) {
+      const download = await client.downloadFile({
+        target: {
+          root: rootCid,
+          path: path.startsWith("/") ? path : `/${path}`,
+        },
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
+      return Readable.toWeb(download.stream) as ReadableStream<Uint8Array>;
+    },
+  };
 }
 
 export async function readTextStream(

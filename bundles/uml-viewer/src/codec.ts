@@ -7,15 +7,13 @@ import {
   validateSnapshotBytes,
   type BundlePreviewMetadata,
   type BundlePreviewSnapshot,
-} from "@ipab/bundle/data";
+} from "@ipab/bundle";
+import { readViewerFile, type BundleTypeDefinition } from "@ipab/viewer-sdk";
 import {
   pathsConflict,
-  readViewerFile,
-  type BundleTypeDefinition,
-  type ViewerCodec,
-  type ViewerFilePatch,
-  type ViewerSavePatch,
-} from "@ipab/viewer-sdk";
+  type EditableCodec,
+  type EditableFilePatch,
+} from "./editable-runtime.js";
 import {
   assertValidUmlDocument,
   parseUmlDocument,
@@ -110,7 +108,7 @@ export async function buildUmlCardPreviewPatch(
     readonly forbiddenThumbnailPaths?: readonly string[];
     readonly signal?: AbortSignal;
   } = {},
-): Promise<ViewerFilePatch> {
+): Promise<EditableFilePatch> {
   options.signal?.throwIfAborted();
   const previewPath = safePath(options.previewPath ?? DEFAULT_UML_PREVIEW_PATH);
   const [thumbnail, renderedSnapshots] = await Promise.all([
@@ -183,7 +181,7 @@ export async function buildUmlCardPreviewPatch(
   return Object.freeze(patch);
 }
 
-export const umlViewerCodec: ViewerCodec<UmlDocument, ViewerSavePatch> = {
+export const umlViewerCodec: EditableCodec<UmlDocument> = {
   type: umlStudioType,
   async load(bundle, { signal }) {
     const stream = await bundle.readFile(
@@ -214,7 +212,7 @@ export const umlViewerCodec: ViewerCodec<UmlDocument, ViewerSavePatch> = {
       forbiddenThumbnailPaths: [bundle.manifest.entry, bundle.manifest.type],
       ...(signal ? { signal } : {}),
     });
-    const files: ViewerFilePatch = {
+    const files: EditableFilePatch = {
       [bundle.manifest.entry]: bytes,
       ...previewPatch,
     };

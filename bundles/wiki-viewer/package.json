@@ -17,8 +17,13 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
+    "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
+    "@ipab/bundle-builder": "catalog:",
+    "@ipab/kernel-client": "catalog:",
+    "@ipab/mcp-apps-sdk": "catalog:",
     "@ipab/viewer-sdk": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-markdown": "catalog:",
@@ -26,9 +31,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@ipab/bundle-builder": "catalog:",
     "@ipab/cli": "catalog:",
-    "@modelcontextprotocol/sdk": "catalog:",
     "@types/jsdom": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

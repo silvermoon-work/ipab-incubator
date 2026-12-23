@@ -1,10 +1,4 @@
 import {
-  IpabAbiError,
-  type IpabAppContext,
-  type IpabChannel,
-  type JsonRpcMessage,
-} from "@ipab/app-sdk";
-import {
   IPAB_EMBED_CAPABILITY,
   IPAB_EMBED_CHANNEL_NAME,
   type EmbedDetachRequest,
@@ -16,6 +10,37 @@ import {
   type EmbedSessionHandle,
   type EmbedSessionOpenRequest,
 } from "@ipab/mcp-apps-sdk/view";
+
+export type EmbedJsonRpcMessage = Readonly<Record<string, unknown>>;
+
+export interface EmbedChannel {
+  readonly channelId: string;
+  readonly sessionId: string;
+  readonly name: string;
+  readonly closed: boolean;
+  send(message: EmbedJsonRpcMessage): Promise<void>;
+  onMessage(listener: (message: EmbedJsonRpcMessage) => void): () => void;
+  onClose(listener: (reason?: string) => void): () => void;
+  close(reason?: string): Promise<void>;
+}
+
+export interface EmbedChannelContext {
+  readonly appCid: string;
+  readonly capabilities: ReadonlySet<string>;
+  openChannel(
+    name: string,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<EmbedChannel>;
+}
+
+export class EmbedAbiError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "EmbedAbiError";
+    this.code = code;
+  }
+}
 
 export type EmbedOpenResult =
   | {
@@ -115,12 +140,12 @@ export function createTowerShutdownHandler(
 }
 
 export function createEmbedChannelBridge(
-  contextProvider: () => IpabAppContext | undefined,
+  contextProvider: () => EmbedChannelContext | undefined,
 ): EmbedBridge {
   const activeEmbedIds = new Set<string>();
   const pending = new Map<number, PendingRpc>();
-  let channel: IpabChannel | null = null;
-  let channelOpening: Promise<IpabChannel> | null = null;
+  let channel: EmbedChannel | null = null;
+  let channelOpening: Promise<EmbedChannel> | null = null;
   let nextRpcId = 1;
 
   const isAvailable = (): boolean => {
@@ -140,7 +165,7 @@ export function createEmbedChannelBridge(
     }
   };
 
-  const ensureChannel = async (signal?: AbortSignal): Promise<IpabChannel> => {
+  const ensureChannel = async (signal?: AbortSignal): Promise<EmbedChannel> => {
     if (channel && !channel.closed) {
       return channel;
     }
@@ -149,7 +174,7 @@ export function createEmbedChannelBridge(
     }
     const ctx = contextProvider();
     if (!ctx || !ctx.capabilities.has(IPAB_EMBED_CAPABILITY)) {
-      throw new IpabAbiError(
+      throw new EmbedAbiError(
         "CHANNEL_FORBIDDEN",
         buildCapabilityNotGrantedMessage(ctx?.appCid ?? null),
       );
@@ -159,7 +184,7 @@ export function createEmbedChannelBridge(
       .openChannel(IPAB_EMBED_CHANNEL_NAME, signal ? { signal } : {})
       .then((opened) => {
         channel = opened;
-        opened.onMessage((raw: JsonRpcMessage) => {
+        opened.onMessage((raw: EmbedJsonRpcMessage) => {
           if (!isRecord(raw)) return;
           const id = raw["id"];
           if (typeof id !== "number") return;
@@ -282,7 +307,10 @@ export function createEmbedChannelBridge(
         handle,
       };
     } catch (error) {
-      if (error instanceof IpabAbiError && error.code === "CHANNEL_FORBIDDEN") {
+      if (
+        error instanceof EmbedAbiError &&
+        error.code === "CHANNEL_FORBIDDEN"
+      ) {
         return {
           available: false,
           reason: "capability_not_granted",

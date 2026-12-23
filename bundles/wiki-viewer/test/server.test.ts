@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { encodeSchema } from "@ipab/bundle/data";
+import { encodeSchema } from "@ipab/bundle";
+import { MCP_APPS_MIME_TYPE, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
-  createViewerSession,
-  type ViewerBundleReader,
-  type ViewerFilePatch,
-  type ViewerStorage,
-} from "@ipab/viewer-sdk";
-import { createViewerMcpServer, MCP_APPS_MIME_TYPE } from "@ipab/viewer-sdk";
+  createEditableViewerMcpServer,
+  createEditableViewerSession,
+  type EditableFilePatch,
+  type EditableViewerStorage,
+} from "../src/server/editable-runtime.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -92,11 +92,10 @@ async function createMockBundle(
   };
 }
 
-function createMockStorage(bundle: ViewerBundleReader): ViewerStorage {
+function createMockStorage(bundle: ViewerBundleReader): EditableViewerStorage {
   return {
     open: () => Promise.resolve(bundle),
     save: () => Promise.reject(new Error("Read-only viewer")),
-    submit: () => Promise.resolve(),
   };
 }
 
@@ -120,7 +119,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       nextCid,
       "\nUpdated bundle content.",
     );
-    const session = await createViewerSession({
+    const session = await createEditableViewerSession({
       viewer: wikiViewer,
       storage: {
         ...createMockStorage(bundle),
@@ -130,7 +129,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       readOnly: true,
     });
 
-    const server = createViewerMcpServer(wikiViewer, session, {
+    const server = createEditableViewerMcpServer(wikiViewer, session, {
       readAppAsset: (assetPath) => {
         if (assetPath === WIKI_VIEWER_ENTRY) {
           return Promise.resolve(
@@ -303,8 +302,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       expect(loaded.isError).not.toBe(true);
       expect(session.state().meta).toMatchObject({
         revision: 1,
-        confirmedCid: nextCid,
-        dirty: false,
+        bundleCid: nextCid,
         bundle: { cid: nextCid },
         viewState: { activePage: "overview.md" },
       });
@@ -339,9 +337,9 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       "unlisted.txt": "unlisted companion",
     });
     const bundles = new Map([[input.cid, input]]);
-    const patches: ViewerFilePatch[] = [];
+    const patches: EditableFilePatch[] = [];
     let failSave = true;
-    const storage: ViewerStorage = {
+    const storage: EditableViewerStorage = {
       open(cid) {
         const reader = bundles.get(cid);
         if (!reader) throw new Error(`Unknown Bundle: ${cid}`);
@@ -361,26 +359,27 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
         bundles.set(cid, {
           ...base,
           cid,
-          readFile: (path, options) =>
-            Object.hasOwn(files, path)
-              ? Promise.resolve(streamOf(files[path]!))
-              : base.readFile(path, options),
+          readFile: (path, options) => {
+            const patched = files[path];
+            return patched !== undefined && patched !== null
+              ? Promise.resolve(streamOf(patched))
+              : base.readFile(path, options);
+          },
         });
         return cid;
       },
-      submit: () => Promise.resolve(),
     };
-    const session = await createViewerSession({
+    const session = await createEditableViewerSession({
       viewer: wikiViewer,
       bundleCid: SAMPLE_CID,
       storage,
     });
-    const independent = await createViewerSession({
+    const independent = await createEditableViewerSession({
       viewer: wikiViewer,
       bundleCid: SAMPLE_CID,
       storage,
     });
-    const server = createViewerMcpServer(wikiViewer, session);
+    const server = createEditableViewerMcpServer(wikiViewer, session);
     const [clientTransport, serverTransport] =
       InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "wiki-editor-test", version: "0.0.0" });
@@ -388,7 +387,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       server.connect(serverTransport),
       client.connect(clientTransport),
     ]);
-    const updates: Array<{ revision: number; dirty: boolean }> = [];
+    const updates: Array<{ revision: number; bundleCid: string }> = [];
     const unsubscribe = session.subscribe((state) => {
       updates.push(state.meta);
     });
@@ -409,9 +408,9 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       expect(edited.isError).not.toBe(true);
       expect(session.state().meta).toMatchObject({
         revision: 1,
-        dirty: true,
-        confirmedCid: SAMPLE_CID,
+        bundleCid: SAMPLE_CID,
       });
+      expect(session.dirty).toBe(true);
       await client.callTool({
         name: "update_page",
         arguments: {
@@ -493,7 +492,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
           ).arrayBuffer(),
         ),
       ).toEqual(binary);
-      const reopened = await createViewerSession({
+      const reopened = await createEditableViewerSession({
         viewer: wikiViewer,
         bundleCid: session.confirmedCid,
         storage,
@@ -509,16 +508,9 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       });
       const savedAgain = await client.callTool({ name: "save", arguments: {} });
       expect(savedAgain.isError).not.toBe(true);
-      expect(Object.keys(patches[1]!).sort()).toEqual([
-        "findings.yaml",
-        "issues/ARCH-002.md",
-      ]);
-      expect(updates).toContainEqual(
-        expect.objectContaining({ revision: 1, dirty: true }),
-      );
-      expect(updates).toContainEqual(
-        expect.objectContaining({ revision: 2, dirty: false }),
-      );
+      expect(Object.keys(patches[1]!).sort()).toEqual(["findings.yaml"]);
+      expect(updates).toContainEqual(expect.objectContaining({ revision: 1 }));
+      expect(updates).toContainEqual(expect.objectContaining({ revision: 2 }));
       const invalid = await client.callTool({
         name: "update_page",
         arguments: { path: "../outside.md", content: "" },
@@ -529,7 +521,7 @@ describe("wiki-viewer MCP server", { tags: ["unit"] }, () => {
       unsubscribe();
       await client.close();
       await server.close();
-      await session.abort();
+      await session.close();
       await independent.close();
     }
   });

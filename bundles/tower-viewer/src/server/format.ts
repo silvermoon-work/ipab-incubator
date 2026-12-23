@@ -1,10 +1,8 @@
-import type { BundleType } from "@ipab/bundle/data";
+import type { BundleType } from "@ipab/bundle";
 import {
   createCardPreviewPatch,
   readViewerFile,
-  type ViewerCodec,
   type ViewerBundleReader,
-  type ViewerSavePatch,
 } from "@ipab/viewer-sdk";
 import typeDefinition from "../../schemas/tower-project.json" with { type: "json" };
 import {
@@ -27,6 +25,7 @@ import {
 } from "../shared/model.js";
 import { reduceTowerState } from "../shared/reducer.js";
 import { encodeYaml, parseYaml } from "../shared/yaml.js";
+import type { EditableCodec, EditableSavePatch } from "./editable-runtime.js";
 import {
   DEFAULT_INLINE_MAX_BYTES,
   DEFAULT_INLINE_MAX_FILES,
@@ -127,7 +126,7 @@ function buildPreviewDescription(
 
 export function createTowerCodec(
   options: TowerCodecOptions = {},
-): ViewerCodec<TowerModel, ViewerSavePatch> {
+): EditableCodec<TowerModel, EditableSavePatch> {
   const now = options.now ?? (() => new Date());
   const maxInlineFiles = options.maxInlineFiles ?? DEFAULT_INLINE_MAX_FILES;
   const maxInlineBytes = options.maxInlineBytes ?? DEFAULT_INLINE_MAX_BYTES;
@@ -193,7 +192,7 @@ export function createTowerCodec(
       });
     },
 
-    async save(model, { bundle, signal }): Promise<ViewerSavePatch> {
+    async save(model, { bundle, signal }): Promise<EditableSavePatch> {
       signal?.throwIfAborted();
       const validatedProject = towerProjectEntrySchema.parse(model.project);
       const validatedBlueprint = towerBlueprintSchema.parse(model.blueprint);
@@ -556,5 +555,5 @@ export function createTowerCodec(
   };
 }
 
-export const towerCodec: ViewerCodec<TowerModel, ViewerSavePatch> =
+export const towerCodec: EditableCodec<TowerModel, EditableSavePatch> =
   createTowerCodec();

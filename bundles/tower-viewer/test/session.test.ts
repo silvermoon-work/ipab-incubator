@@ -1,21 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  IpabAbiError,
-  type IpabAppContext,
-  type IpabChannel,
-  type JsonRpcMessage,
-  type VfsNode,
-} from "@ipab/app-sdk";
-import { encodeSchema } from "@ipab/bundle/data";
-import {
-  createViewerSession,
-  type ViewerBundleReader,
-  type ViewerFilePatch,
-  type ViewerStorage,
-} from "@ipab/viewer-sdk";
-import { createViewerMcpServer } from "@ipab/viewer-sdk";
+import { encodeSchema } from "@ipab/bundle";
+import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it, vi } from "vitest";
@@ -26,12 +13,23 @@ import {
   towerViewer,
 } from "../src/server/app.js";
 import {
+  createEditableViewerMcpServer as createViewerMcpServer,
+  createEditableViewerSession as createViewerSession,
+  type EditableFilePatch as ViewerFilePatch,
+  type EditableViewerStorage as ViewerStorage,
+} from "../src/server/editable-runtime.js";
+import {
   createEmbedChannelBridge,
   createTowerShutdownHandler,
+  EmbedAbiError as IpabAbiError,
+  type EmbedChannel as IpabChannel,
+  type EmbedChannelContext as IpabAppContext,
+  type EmbedJsonRpcMessage as JsonRpcMessage,
 } from "../src/server/embed-bridge.js";
 import { createTowerCodec } from "../src/server/format.js";
 import {
   createBundleInspector,
+  type VfsNode,
   type VfsSource,
 } from "../src/server/inspector.js";
 import {
@@ -174,16 +172,14 @@ function makeMockAppContext(options: {
   readonly capabilities: readonly string[];
   readonly openChannel?: IpabAppContext["openChannel"];
   readonly vfs?: VfsSource;
-}): IpabAppContext {
+}): IpabAppContext & VfsSource {
   return {
-    abiVersion: 1,
     appCid: options.appCid ?? "bafybei-tower-viewer-cid-001",
     capabilities: new Set(options.capabilities),
     get: (target, path, opts) =>
       options.vfs
         ? options.vfs.get(target, path, opts)
         : Promise.reject(new Error("No VFS")),
-    put: () => Promise.reject(new Error("Not implemented")),
     openChannel:
       options.openChannel ??
       (() =>
@@ -786,7 +782,6 @@ describe(
         .toV1()
         .toString();
 
-      let submitted: string | undefined;
       const storage: ViewerStorage = {
         open(bundleCid): Promise<ViewerBundleReader> {
           const files = snapshots.get(bundleCid);
@@ -812,14 +807,13 @@ describe(
         save({ baseCid, files }: { baseCid: string; files: ViewerFilePatch }) {
           const base = snapshots.get(baseCid)!;
           const next = new Map(base);
-          for (const [k, v] of Object.entries(files)) next.set(k, v);
+          for (const [k, v] of Object.entries(files)) {
+            if (v === null) next.delete(k);
+            else next.set(k, v);
+          }
           const nextCid = `bafy-tower-saved-${String(snapshots.size)}`;
           snapshots.set(nextCid, next);
           return Promise.resolve(nextCid);
-        },
-        submit(cid) {
-          submitted = cid;
-          return Promise.resolve();
         },
       };
 
@@ -832,7 +826,6 @@ describe(
         makeL3Reachable: () => {
           l3Reachable = true;
         },
-        getSubmitted: () => submitted,
       };
     }
 
@@ -886,7 +879,8 @@ describe(
           "save",
           "load_bundle",
           "set_citations",
-          "close",
+          "session_state",
+          "session_close",
         ]),
       );
       for (const name of Object.keys(env.editor.queries ?? {})) {
@@ -1020,7 +1014,7 @@ describe(
           menuTab: "nav",
         },
       });
-      expect(session.state().meta.dirty).toBe(false);
+      expect(session.dirty).toBe(false);
       expect(session.state().meta.revision).toBe(0);
 
       const bpFocusRes = (await session.query("get_focus_context", {}))
@@ -1317,7 +1311,7 @@ describe(
       await mcpClient.close();
       await mcp.close();
       await session.close();
-      expect(env.getSubmitted()).toBe(saved.bundleCid);
+      expect(session.bundleCid).toBe(saved.bundleCid);
     });
 
     it("keeps a read-only offline Viewer session browseable without exposing Agent writes or save", async () => {
@@ -1403,9 +1397,9 @@ describe(
           },
         });
         expect(result.isError).not.toBe(true);
+        expect(session.dirty).toBe(false);
         expect(session.state().meta).toMatchObject({
           revision: before.revision,
-          dirty: false,
           citations: {
             seq: 1,
             panelOpen: true,

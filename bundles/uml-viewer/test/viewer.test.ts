@@ -4,13 +4,14 @@ import {
   encodeSchema,
   parseBundlePreview,
   validateSnapshotBytes,
-} from "@ipab/bundle/data";
+} from "@ipab/bundle";
+import { type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
-  createViewerMcpServer,
-  createViewerSession,
-  type ViewerBundleReader,
-  type ViewerStorage,
-} from "@ipab/viewer-sdk";
+  createEditableViewerMcpServer,
+  createEditableViewerSession,
+  type EditableSavePatch,
+  type EditableViewerStorage,
+} from "../src/editable-runtime.js";
 import {
   createOrderCheckoutSampleDocument,
   type UmlDocument,
@@ -41,7 +42,6 @@ async function createViewerFixture(
   doc: UmlDocument,
   options: {
     readOnly?: boolean;
-    target?: { uri: string; writable: boolean };
   } = {},
 ) {
   const typeCid = (await encodeSchema(umlViewerCodec.type)).cid.toString();
@@ -67,10 +67,7 @@ async function createViewerFixture(
     [inputCid, undefined],
   ]);
 
-  let submittedCid: string | undefined;
-  let currentRemoteCid = inputCid;
-
-  const storage: ViewerStorage = {
+  const storage: EditableViewerStorage = {
     open(cid) {
       const files = states.get(cid);
       if (!files) {
@@ -105,55 +102,31 @@ async function createViewerFixture(
           schema: { const: `uml-viewer-rev-${String(states.size)}` },
         })
       ).cid.toString();
-      states.set(nextCid, { ...states.get(baseCid), ...files });
+      const merged: Record<string, Uint8Array> = { ...states.get(baseCid) };
+      for (const [k, v] of Object.entries(files)) {
+        if (v === null) {
+          delete merged[k];
+        } else {
+          merged[k] = v;
+        }
+      }
+      states.set(nextCid, merged);
       manifestPreviews.set(
         nextCid,
         previewPath ?? manifestPreviews.get(baseCid),
       );
       return nextCid;
     },
-    submit(cid) {
-      submittedCid = cid;
-      return Promise.resolve();
-    },
-    ...(options.target
-      ? {
-          getOpenTarget: () =>
-            Promise.resolve({
-              ...options.target!,
-              baseCid: currentRemoteCid,
-            }),
-          saveOpenTarget: ({ cid, expectCid }) => {
-            if (expectCid !== currentRemoteCid) {
-              return Promise.resolve({
-                status: "conflict" as const,
-                uri: options.target!.uri,
-                baseCid: expectCid,
-                localCid: cid,
-                remoteCid: currentRemoteCid,
-              });
-            }
-            const previousCid = currentRemoteCid;
-            currentRemoteCid = cid;
-            return Promise.resolve({
-              status: "saved" as const,
-              uri: options.target!.uri,
-              cid,
-              previousCid,
-            });
-          },
-        }
-      : {}),
   };
 
-  const session = await createViewerSession({
+  const session = await createEditableViewerSession({
     viewer: umlViewer,
     bundleCid: inputCid,
     storage,
     ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
   });
 
-  const server = createViewerMcpServer(umlViewer, session, {
+  const server = createEditableViewerMcpServer(umlViewer, session, {
     readAppAsset: (entry) => {
       if (entry === "resources/mcp/index.html") {
         return Promise.resolve(
@@ -182,10 +155,6 @@ async function createViewerFixture(
     states,
     server,
     client,
-    submitted: () => submittedCid,
-    advanceRemote(cid: string) {
-      currentRemoteCid = cid;
-    },
     async dispose() {
       await client.close();
       await server.close();
@@ -237,9 +206,9 @@ describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
     );
     expect(loaded).toEqual(sample);
 
-    const patch = await umlViewerCodec.save!(loaded, {
+    const patch = (await umlViewerCodec.save!(loaded, {
       bundle: makeReader(new Uint8Array()),
-    });
+    })) as EditableSavePatch;
     const savedBytes = patch.files["diagram.json"];
     expect(savedBytes).toBeDefined();
     expect(patch.previewPath).toBe(DEFAULT_UML_PREVIEW_PATH);
@@ -278,9 +247,9 @@ describe("UML Viewer schema & codec", { tags: ["unit"] }, () => {
         preview: "preview/card.yaml",
       },
     };
-    const inPlacePatch = await umlViewerCodec.save!(loaded, {
+    const inPlacePatch = (await umlViewerCodec.save!(loaded, {
       bundle: existingPreviewReader,
-    });
+    })) as EditableSavePatch;
     expect(inPlacePatch.previewPath).toBeUndefined();
     expect(inPlacePatch.files["preview/card.yaml"]).toBeDefined();
     expect(inPlacePatch.files["uml-preview/thumbnail.png"]).toBeDefined();
@@ -447,7 +416,6 @@ describe(
         expect(stateAfterCite.structuredContent).toMatchObject({
           meta: {
             revision: 0,
-            dirty: false,
             citations: {
               seq: 1,
               panelOpen: true,
@@ -499,11 +467,9 @@ describe(
       }
     });
 
-    it("executes concurrent operators serially, exercises all queries & operators, saves & reloads losslessly, and handles target conflicts", async () => {
+    it("executes concurrent operators serially, exercises all queries & operators, saves & reloads losslessly, and closes cleanly", async () => {
       const sample = createOrderCheckoutSampleDocument();
-      const fx = await createViewerFixture(sample, {
-        target: { uri: "ipab://local/samples/order-checkout", writable: true },
-      });
+      const fx = await createViewerFixture(sample);
       try {
         const listed = await fx.client.listTools();
         const toolNames = listed.tools.map((t) => t.name);
@@ -855,7 +821,6 @@ describe(
             status: z.literal("saved"),
             bundleCid: z.string(),
             revision: z.number(),
-            uri: z.string(),
           })
           .parse(savedRes.structuredContent);
         expect(fx.session.dirty).toBe(false);
@@ -866,25 +831,7 @@ describe(
         expect(reloaded).toEqual(fx.session.model);
         expect(persistedReader.files).toContain("notes.txt");
 
-        // Simulate remote concurrent target update -> save returns status: "conflict"
-        await callOp("update_document_meta", {
-          title: "Order Checkout Conflict Edit",
-        });
-        fx.advanceRemote("bafy-remote-concurrent-update");
-        const conflictRes = await fx.client.callTool({
-          name: "save",
-          arguments: {},
-        });
-        expect(conflictRes.isError).not.toBe(true);
-        expect(conflictRes.structuredContent).toMatchObject({
-          status: "conflict",
-          uri: "ipab://local/samples/order-checkout",
-          remoteCid: "bafy-remote-concurrent-update",
-        });
-        // confirmedCid must not advance on conflict
-        expect(fx.session.confirmedCid).toBe(saved.bundleCid);
-
-        // close submits last confirmedCid
+        // close returns last confirmedCid
         const closedRes = await fx.client.callTool({
           name: "close",
           arguments: {},
@@ -894,7 +841,6 @@ describe(
           status: "closed",
           bundleCid: saved.bundleCid,
         });
-        expect(fx.submitted()).toBe(saved.bundleCid);
       } finally {
         await fx.dispose();
       }

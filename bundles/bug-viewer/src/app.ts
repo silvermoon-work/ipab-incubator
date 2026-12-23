@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
-import {
-  defineViewer,
-  readViewerFile,
-  type ViewerCodec,
-  type ViewerFilePatch,
-} from "@ipab/viewer-sdk";
+import { readViewerFile } from "@ipab/viewer-sdk";
 import { z } from "zod";
 import type from "../schemas/bug.json" with { type: "json" };
+import {
+  type EditableCodec,
+  type EditableViewerDefinition,
+} from "./editable-runtime.js";
 import {
   CHUNK_SIZE,
   ENTRY_LIMIT,
@@ -45,7 +44,7 @@ export const attachSchema = z
   })
   .strict();
 
-export const bugCodec: ViewerCodec<BugModel, ViewerFilePatch> = {
+export const bugCodec: EditableCodec<BugModel> = {
   type,
   async load(bundle, { signal }) {
     const options = signal ? { signal } : {};
@@ -158,7 +157,7 @@ export function applyAttachMedia(
   return bugModel.parse({ bug: nextBug, media: nextMedia });
 }
 
-export const bugViewer = defineViewer({
+export const bugViewer: EditableViewerDefinition<BugModel> = {
   name: "ipab-bug-viewer",
   version: "1.0.0",
   model: bugModel,
@@ -177,7 +176,7 @@ export const bugViewer = defineViewer({
       description:
         "Read a bounded 24 KiB base64 chunk of a referenced media file.",
       input: readMediaSchema,
-      execute: (model, input) => ({
+      execute: (model, input: z.infer<typeof readMediaSchema>) => ({
         content: [],
         structuredContent: readMediaChunk(model, input),
       }),
@@ -188,13 +187,17 @@ export const bugViewer = defineViewer({
       description:
         "Replace Bug report fields using optimistic concurrency on previous Bug.",
       input: updateSchema,
-      apply: (prev, input) => ({ model: applyUpdateBug(prev, input) }),
+      apply: (prev, input: z.infer<typeof updateSchema>) => ({
+        model: applyUpdateBug(prev, input),
+      }),
     },
     attach_media: {
       description:
         "Attach a base64-encoded image or video (up to 32 MiB total) to a Bug section with SHA-256 deduplication.",
       input: attachSchema,
-      apply: (prev, input) => ({ model: applyAttachMedia(prev, input) }),
+      apply: (prev, input: z.infer<typeof attachSchema>) => ({
+        model: applyAttachMedia(prev, input),
+      }),
     },
   },
   views: [
@@ -205,4 +208,4 @@ export const bugViewer = defineViewer({
       entry: "resources/mcp/index.html",
     },
   ],
-});
+};

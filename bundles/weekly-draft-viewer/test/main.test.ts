@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runViewer } from "@ipab/viewer-sdk";
-import type * as ViewerSdk from "@ipab/viewer-sdk";
+import { runEditableViewer } from "../src/editable-runtime.js";
+import type * as EditableRuntime from "../src/editable-runtime.js";
 import { draftViewer } from "../src/app.js";
 
-vi.mock("@ipab/viewer-sdk", async (original) => ({
-  ...(await original<typeof ViewerSdk>()),
-  runViewer: vi.fn(),
+vi.mock("../src/editable-runtime.js", async (original) => ({
+  ...(await original<typeof EditableRuntime>()),
+  runEditableViewer: vi.fn(),
 }));
 afterEach(() => {
   process.exitCode = undefined;
@@ -15,14 +15,10 @@ afterEach(() => {
 });
 describe("Weekly startup errors", { tags: ["mock"] }, () => {
   it("runs the zero-port MCP viewer until closed", async () => {
-    vi.mocked(runViewer).mockResolvedValue({
-      status: "closed",
-      bundleCid: "bafy-test",
-      revision: 0,
-    });
+    vi.mocked(runEditableViewer).mockResolvedValue();
     await import("../src/main.js");
     await vi.waitFor(() => {
-      expect(runViewer).toHaveBeenCalledWith({ viewer: draftViewer });
+      expect(runEditableViewer).toHaveBeenCalledWith({ viewer: draftViewer });
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -30,7 +26,7 @@ describe("Weekly startup errors", { tags: ["mock"] }, () => {
     "reports failures on stderr (%j)",
     async (failure) => {
       vi.stubGlobal("ipab", { appCid: "app" });
-      vi.mocked(runViewer).mockRejectedValue(failure);
+      vi.mocked(runEditableViewer).mockRejectedValue(failure);
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       await import("../src/main.js");
       await vi.waitFor(() => {

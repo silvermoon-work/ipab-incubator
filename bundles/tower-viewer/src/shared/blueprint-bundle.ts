@@ -1,4 +1,4 @@
-import type { BundleType } from "@ipab/bundle/data";
+import type { BundleType } from "@ipab/bundle";
 import { encodeBundleCar, memoryTree } from "@ipab/bundle-builder";
 import { createCardPreviewPatch } from "@ipab/viewer-sdk";
 import {

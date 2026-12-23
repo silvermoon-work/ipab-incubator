@@ -1,11 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { getAppContext, hasAppContext, type VfsNode } from "@ipab/app-sdk";
-import type { BundleType } from "@ipab/bundle/data";
-import {
-  defineViewer,
-  type CallToolResult,
-  type ViewerDefinition,
-} from "@ipab/viewer-sdk";
+import type { BundleType } from "@ipab/bundle";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { materializeBlueprintBundle } from "../shared/blueprint-bundle.js";
 import {
@@ -35,6 +30,10 @@ import {
   resolveAuthoritativeCid,
   type ReducedTowerState,
 } from "../shared/reducer.js";
+import {
+  defineEditableViewer,
+  type EditableViewerDefinition,
+} from "./editable-runtime.js";
 import { createEmbedChannelBridge, type EmbedBridge } from "./embed-bridge.js";
 import { BLUEPRINT_BUNDLES_PREFIX, createTowerCodec } from "./format.js";
 import {
@@ -42,6 +41,7 @@ import {
   stripThumbnailDataUrl,
   type BundleInspector,
   type TowerInlineApps,
+  type VfsNode,
   type VfsSource,
 } from "./inspector.js";
 
@@ -299,9 +299,8 @@ export interface CreateTowerViewerOptions {
 
 export function createTowerViewer(
   options: CreateTowerViewerOptions = {},
-): ViewerDefinition<TowerModel> {
-  const defaultContextProvider = () =>
-    hasAppContext() ? getAppContext() : undefined;
+): EditableViewerDefinition<TowerModel> {
+  const defaultContextProvider = () => undefined;
 
   const inspector =
     options.inspector ?? createBundleInspector(defaultContextProvider);
@@ -603,7 +602,7 @@ export function createTowerViewer(
     };
   }
 
-  return defineViewer({
+  return defineEditableViewer({
     name: "ipab-tower-viewer",
     version: "3.0.0",
     model: towerModelSchema,
@@ -1296,4 +1295,5 @@ export function createTowerViewer(
   });
 }
 
-export const towerViewer: ViewerDefinition<TowerModel> = createTowerViewer();
+export const towerViewer: EditableViewerDefinition<TowerModel> =
+  createTowerViewer();

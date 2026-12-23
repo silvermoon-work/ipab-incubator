@@ -20,8 +20,10 @@
     "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
     "@ipab/bundle-builder": "catalog:",
+    "@ipab/kernel-client": "catalog:",
     "@ipab/mcp-apps-sdk": "catalog:",
     "@ipab/viewer-sdk": "catalog:",
+    "@modelcontextprotocol/sdk": "catalog:",
     "multiformats": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",
@@ -29,7 +31,6 @@
   },
   "devDependencies": {
     "@ipab/cli": "catalog:",
-    "@modelcontextprotocol/sdk": "catalog:",
     "@types/jsdom": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",

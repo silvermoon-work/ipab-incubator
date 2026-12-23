@@ -187,8 +187,8 @@ export function McpTemplateApp({ runtime }: McpTemplateAppProps) {
         role="status"
         aria-label="Session state"
       >
-        Read-only · revision: {meta.revision} · dirty: {String(meta.dirty)} ·
-        confirmedCid: <code>{meta.confirmedCid}</code>
+        Read-only · revision: {meta.revision} · bundleCid:{" "}
+        <code>{meta.bundleCid}</code>
       </div>
       {error && (
         <p className="tv-render-error" role="alert">

@@ -1,8 +1,5 @@
-import {
-  readViewerFile,
-  type ViewerCodec,
-  type ViewerBundleReader,
-} from "@ipab/viewer-sdk";
+import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
+import type { EditableCodec } from "./editable-runtime.js";
 import typeDefinition from "../schemas/contribution.json" with { type: "json" };
 import { draftSchema } from "./model.js";
 import type { Draft } from "./model.js";
@@ -39,7 +36,7 @@ export async function checkAttachments(
   }
 }
 
-export const draftCodec: ViewerCodec<Draft> = {
+export const draftCodec: EditableCodec<Draft> = {
   type: typeDefinition,
   async load(bundle, { signal }) {
     const bytes = await readViewerFile(

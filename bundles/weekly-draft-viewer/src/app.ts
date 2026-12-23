@@ -1,5 +1,5 @@
-import { defineViewer } from "@ipab/viewer-sdk";
 import { z } from "zod";
+import { defineEditableViewer } from "./editable-runtime.js";
 import { draftCodec } from "./format.js";
 import {
   contribution,
@@ -42,7 +42,7 @@ export function applyDraftUpdate(
   return structuredClone(input.draft);
 }
 
-export const draftViewer = defineViewer({
+export const draftViewer = defineEditableViewer({
   name: "ipab-weekly-draft-viewer",
   version: "1.0.0",
   model: draftSchema,

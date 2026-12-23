@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createViewerMcpServer } from "@ipab/viewer-sdk";
+import { createEditableViewerMcpServer } from "../src/editable-runtime.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -24,7 +24,7 @@ import { example, fixture, sessionFixture } from "./fixtures.js";
 
 describe("portable Bug contract", { tags: ["unit"] }, () => {
   it("uses one exact type and round-trips edits and attachments without losing unrelated files", async () => {
-    const { session, patches, snapshots, submitted } = await sessionFixture();
+    const { session, patches, snapshots } = await sessionFixture();
     expect(await supportedTypes(bugViewer)).toHaveLength(1);
     expect((await supportedTypes(bugViewer))[0]!.typeCid).toBe(
       session.bundle.typeCid,
@@ -60,7 +60,7 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
       bundleCid: saved.bundleCid,
     });
     await session.close();
-    expect(submitted).toEqual([saved.bundleCid]);
+    expect(session.status).toBe("closed");
   });
 
   it("preserves original media links, replaces changed bytes and rejects missing or empty files", async () => {
@@ -268,16 +268,16 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
     expect(() =>
       readMediaChunk(session.model, { path: "media/other.mp4", offset: 0 }),
     ).toThrow("not referenced");
-    await session.abort();
+    await session.close();
   });
 
-  it("exposes Viewer MCP queries, operators, multi-file view resource, save, and close", async () => {
-    const { session, submitted } = await sessionFixture();
+  it("exposes Viewer MCP queries, operators, multi-file view resource, save, and load_bundle", async () => {
+    const { session } = await sessionFixture();
     const html = await readFile(
       new URL("../index.html", import.meta.url),
       "utf8",
     );
-    const server = createViewerMcpServer(bugViewer, session, {
+    const server = createEditableViewerMcpServer(bugViewer, session, {
       readAppAsset: (path) => {
         expect(path).toBe("resources/mcp/index.html");
         return Promise.resolve(new TextEncoder().encode(html));
@@ -317,7 +317,6 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
           "save",
           "load_bundle",
           "set_citations",
-          "close",
         ]),
       );
       const view = await client.readResource({ uri: BUG_VIEW_URI });
@@ -373,7 +372,7 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
       expect(denied.isError).toBe(true);
       const saved = await client.callTool({ name: "save", arguments: {} });
       expect(saved.structuredContent).toMatchObject({ status: "saved" });
-      const previousCid = session.confirmedCid;
+      const previousCid = session.bundleCid;
       await session.apply("update_bug", {
         previous: session.model.bug,
         bug: { ...session.model.bug, title: "Unsaved Agent edit" },
@@ -385,9 +384,11 @@ describe("portable Bug contract", { tags: ["unit"] }, () => {
       expect(loaded.isError).not.toBe(true);
       expect(session.dirty).toBe(false);
       expect(session.model.bug.title).not.toBe("Unsaved Agent edit");
-      const closed = await client.callTool({ name: "close", arguments: {} });
-      expect(closed.structuredContent).toMatchObject({ status: "closed" });
-      expect(submitted).toHaveLength(1);
+      const stateRes = await client.callTool({
+        name: "session_state",
+        arguments: {},
+      });
+      expect(stateRes.isError).not.toBe(true);
     } finally {
       await client.close();
       await server.close();

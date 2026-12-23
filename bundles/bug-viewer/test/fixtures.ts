@@ -1,12 +1,13 @@
 import { readFile } from "node:fs/promises";
-import { encodeSchema } from "@ipab/bundle/data";
-import {
-  createViewerSession,
-  type ViewerBundleReader,
-  type ViewerStorage,
-} from "@ipab/viewer-sdk";
+import { encodeSchema } from "@ipab/bundle";
+import { type ViewerBundleReader } from "@ipab/viewer-sdk";
 import definition from "../schemas/bug.json" with { type: "json" };
 import { bugViewer } from "../src/app.js";
+import {
+  createEditableViewerSession,
+  type EditableFilePatch,
+  type EditableViewerStorage,
+} from "../src/editable-runtime.js";
 import { parseBug } from "../src/model.js";
 
 export async function example() {
@@ -58,15 +59,14 @@ export async function fixture(extra: Record<string, Uint8Array> = {}) {
 export async function sessionFixture() {
   const original = await fixture();
   const snapshots = new Map([[original.bundle.cid, original.files]]);
-  const patches: Record<string, Uint8Array>[] = [];
-  const submitted: string[] = [];
-  const storage: ViewerStorage = {
+  const patches: EditableFilePatch[] = [];
+  const storage: EditableViewerStorage = {
     async open(cid) {
       const files = snapshots.get(cid);
       if (!files) throw new Error("Missing test snapshot");
       return { ...(await fixture(files)).bundle, cid };
     },
-    async save({ baseCid, files }) {
+    async save({ baseBundle, files }) {
       patches.push({ ...files });
       const cid = (
         await encodeSchema({
@@ -74,18 +74,24 @@ export async function sessionFixture() {
           schema: { const: patches.length },
         })
       ).cid.toString();
-      snapshots.set(cid, { ...snapshots.get(baseCid), ...files });
+      const next: Record<string, Uint8Array> = {
+        ...snapshots.get(baseBundle.cid),
+      };
+      for (const [path, bytes] of Object.entries(files)) {
+        if (bytes === null) {
+          delete next[path];
+        } else {
+          next[path] = bytes;
+        }
+      }
+      snapshots.set(cid, next);
       return cid;
     },
-    submit(cid) {
-      submitted.push(cid);
-      return Promise.resolve();
-    },
   };
-  const session = await createViewerSession({
+  const session = await createEditableViewerSession({
     viewer: bugViewer,
     bundleCid: original.bundle.cid,
     storage,
   });
-  return { session, patches, submitted, snapshots, original };
+  return { session, patches, snapshots, original };
 }

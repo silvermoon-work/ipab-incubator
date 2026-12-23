@@ -165,8 +165,8 @@ export function mountBug(
   function render() {
     const { model, meta } = runtime.current;
     container.querySelector("#revision")!.textContent =
-      `Revision ${meta.revision} · dirty: ${meta.dirty}`;
-    container.querySelector("#bundle-cid")!.textContent = meta.confirmedCid;
+      `Revision ${meta.revision}`;
+    container.querySelector("#bundle-cid")!.textContent = meta.bundleCid;
     message(
       meta.status === "open"
         ? "Read-only view. Ask an Agent to edit or save this report."

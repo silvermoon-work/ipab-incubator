@@ -1,7 +1,7 @@
-import { runViewer } from "@ipab/viewer-sdk";
+import { runEditableViewer } from "./editable-runtime.js";
 import { draftViewer } from "./app.js";
 
-void runViewer({ viewer: draftViewer }).catch((error: unknown) => {
+void runEditableViewer({ viewer: draftViewer }).catch((error: unknown) => {
   console.error(
     error instanceof Error ? error.message : "Weekly Draft Viewer failed",
   );

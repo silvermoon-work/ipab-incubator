@@ -67,17 +67,14 @@ function createMockViewerRuntime(doc: UmlDocument) {
     model: doc,
     meta: {
       revision: 0,
-      confirmedCid: "bafy-viewer-cid",
-      dirty: false,
-      readOnly: false,
+      bundleCid: "bafy-viewer-cid",
+      readOnly: true,
       status: "open",
       bundle: {
         cid: "bafy-viewer-cid",
         typeCid: "bafy-uml-type-cid",
         title: doc.title,
       },
-      target: null,
-      pendingDraft: null,
       citations: null,
     },
   };
@@ -141,7 +138,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     // Read-only viewer mode without manual edit or save buttons
     expect(container.textContent).toContain("Order Checkout System");
     expect(container.textContent).toContain(
-      "revision: 0 · dirty: false · confirmedCid: bafy-viewer-cid",
+      "revision: 0 · bundleCid: bafy-viewer-cid",
     );
     expect(container.querySelector('[data-mode="viewer"]')).not.toBeNull();
     const buttons = [...container.querySelectorAll("button")];
@@ -150,7 +147,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
       container.querySelector('button[aria-label="Import Mermaid"]'),
     ).toBeNull();
 
-    // Agent-driven state update reflects revision/dirty/confirmedCid and set_citations directive
+    // Agent-driven state update reflects revision/bundleCid and set_citations directive
     const pendingLocator = "uml/view/view-order-state/state/pending";
     const msgLocator =
       "uml/view/view-checkout-seq/message/msg-authorize-payment";
@@ -160,8 +157,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
         meta: {
           ...runtime.current.meta,
           revision: 2,
-          dirty: true,
-          confirmedCid: "bafy-confirmed-v2",
+          bundleCid: "bafy-confirmed-v2",
           citations: {
             seq: 1,
             citations: [
@@ -178,7 +174,7 @@ describe("UML Viewer browser entry", { tags: ["mock"] }, () => {
     });
 
     expect(container.textContent).toContain(
-      "revision: 2 · dirty: true · confirmedCid: bafy-confirmed-v2",
+      "revision: 2 · bundleCid: bafy-confirmed-v2",
     );
     expect(
       container

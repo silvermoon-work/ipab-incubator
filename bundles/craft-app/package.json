@@ -17,8 +17,10 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
+    "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
     "@ipab/bundle-builder": "catalog:",
+    "@ipab/kernel-client": "catalog:",
     "@ipab/web-app-sdk": "catalog:",
     "multiformats": "catalog:",
     "react": "catalog:",

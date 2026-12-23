@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { join, dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -7,68 +6,33 @@ import { mcpFixture } from "../../../test/mcp-fixture.js";
 import { DRAFT_VIEW_URI } from "../src/app.js";
 import { draftSchema } from "../src/model.js";
 
+const cli = join(
+  dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+  "dist",
+  "main.js",
+);
+
 describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
-  it("hosts a multi-file offline MCP Apps view in Daemon, shares edits and saves a reusable exact-type Bundle", async () => {
-    const work = await mcpFixture(
-      join(
-        dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-        "dist",
-        "main.js",
-      ),
-    );
+  it("hosts a multi-file offline MCP Apps view in ipab-kernel, shares edits and saves a reusable exact-type Bundle", async () => {
+    const work = await mcpFixture(cli);
     try {
-      const imported = z
-        .object({ cid: z.string() })
-        .parse(
-          await work.command([
-            "bundle",
-            "import",
-            fileURLToPath(new URL("../dist/draft.car", import.meta.url)),
-          ]),
-        ).cid;
-      const started = await work.client.callTool({
-        name: "session_exec",
-        arguments: {
-          app: fileURLToPath(new URL("../dist/app.car", import.meta.url)),
-          argv: [imported],
-          openBrowser: false,
-        },
-      });
-      expect(started.isError, JSON.stringify(started)).not.toBe(true);
-      expect(
-        z.object({ webUrl: z.null() }).parse(started.structuredContent).webUrl,
-      ).toBeNull();
-      const { sessionId } = z
-        .object({ sessionId: z.string() })
-        .parse(started.structuredContent);
+      const appCar = fileURLToPath(new URL("../dist/app.car", import.meta.url));
+      const imported = await work.importCar(
+        fileURLToPath(new URL("../dist/draft.car", import.meta.url)),
+      );
+      const session = await work.startMcpSession(appCar, [imported]);
       const call = async (
         tool: string,
         args: Record<string, unknown> = {},
         ui = false,
       ) => {
-        const result = await work.client.callTool({
-          name: ui ? "session_ui_call" : "session_call",
-          arguments: { sessionId, tool, arguments: args },
+        const result = await session.callTool(tool, args, {
+          caller: ui ? "app" : "model",
         });
         expect(result.isError, JSON.stringify(result)).not.toBe(true);
         return result.structuredContent;
       };
-      const viewed = await work.client.callTool({
-        name: "session_view",
-        arguments: { sessionId, viewUri: DRAFT_VIEW_URI },
-      });
-      expect(viewed.isError, JSON.stringify(viewed)).not.toBe(true);
-      const { webUrl } = z
-        .object({ webUrl: z.string() })
-        .parse(await work.command(["session", "view", sessionId, "--no-open"]));
-      const browser = await fetch(webUrl);
-      expect(browser.status).toBe(200);
-      expect(await browser.text()).toContain("ipab");
-      const resource = await work.client.callTool({
-        name: "session_ui_read_resource",
-        arguments: { sessionId, uri: DRAFT_VIEW_URI },
-      });
-      expect(resource.isError, JSON.stringify(resource)).not.toBe(true);
+
       const view = z
         .object({
           contents: z.array(
@@ -81,18 +45,19 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
             }),
           ),
         })
-        .parse(resource.structuredContent).contents[0]!;
+        .parse(await session.readResource(DRAFT_VIEW_URI)).contents[0]!;
       expect(view.mimeType).toBe("text/html;profile=mcp-app");
       expect(view._meta?.ui.assetEntry).toBe("resources/mcp/index.html");
       expect(view.text).toContain("Weekly Draft Viewer");
       expect(view.text).toContain('<script src="draft.js" defer></script>');
+
       const read = z
         .object({ hash: z.string(), draft: draftSchema })
         .parse(await call("read_draft"));
       const changed = {
         ...read.draft,
         title: "Shared progress",
-        body: "Edited through the real zero-port MCP channel.",
+        body: "Edited through the real Kernel IPC MCP channel.",
         authors: ["Confirmed author"],
       };
       for (const [tool, args] of [
@@ -101,10 +66,7 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
         ["load_bundle", { bundleCid: imported, force: true }],
         ["set_citations", { citations: [{ locator: "draft.title" }] }],
       ] as const) {
-        const denied = await work.client.callTool({
-          name: "session_ui_call",
-          arguments: { sessionId, tool, arguments: args },
-        });
+        const denied = await session.callTool(tool, args, { caller: "app" });
         expect(denied.isError, JSON.stringify(denied)).toBe(true);
       }
       await call("update_draft", {
@@ -114,16 +76,14 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
       expect(
         z.object({ draft: draftSchema }).parse(await call("read_draft")).draft,
       ).toEqual(changed);
-      const stale = await work.client.callTool({
-        name: "session_call",
-        arguments: {
-          sessionId,
-          tool: "update_draft",
-          arguments: { expectedModelHash: read.hash, draft: read.draft },
-        },
-      });
+      const stale = await session.callTool(
+        "update_draft",
+        { expectedModelHash: read.hash, draft: read.draft },
+        { caller: "model" },
+      );
       expect(stale.isError).toBe(true);
       expect(JSON.stringify(stale)).toContain("conflict");
+
       const saved = z
         .object({
           status: z.literal("saved"),
@@ -132,28 +92,20 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
         })
         .parse(await call("save"));
       expect(saved.revision).toBe(1);
-      await work.command([
-        "--swarm",
-        "local",
-        "fs",
-        "set",
-        "snapshots/draft",
-        saved.bundleCid,
-      ]);
-      const exported = join(work.root, "exported");
-      await work.command(["fs", "get", saved.bundleCid, "--output", exported]);
+      await work.bindPath("/snapshots/draft", saved.bundleCid);
       expect(
-        JSON.parse(await readFile(join(exported, "draft.json"), "utf8")),
+        JSON.parse(
+          (await work.readBundleFile(saved.bundleCid, "draft.json")).toString(
+            "utf8",
+          ),
+        ),
       ).toEqual(changed);
-      const before = z
-        .object({ schemaCid: z.string() })
-        .parse(await work.command(["bundle", "inspect", imported]));
-      expect(
-        z
-          .object({ schemaCid: z.string() })
-          .parse(await work.command(["bundle", "inspect", saved.bundleCid]))
-          .schemaCid,
-      ).toBe(before.schemaCid);
+
+      const before = await work.inspectBundle(imported);
+      expect((await work.inspectBundle(saved.bundleCid)).schemaCid).toBe(
+        before.schemaCid,
+      );
+
       await call("validate_submission");
       await call("prepare_contribution");
       expect(
@@ -161,36 +113,27 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
           .object({ status: z.literal("closed"), bundleCid: z.string() })
           .parse(await call("close", {}, true)),
       ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
+      await session.stop();
+      await session.waitForExit();
 
-      const reopened = await work.client.callTool({
-        name: "session_exec",
-        arguments: {
-          app: fileURLToPath(new URL("../dist/app.car", import.meta.url)),
-          argv: [saved.bundleCid],
-          openBrowser: false,
-        },
-      });
-      expect(reopened.isError, JSON.stringify(reopened)).not.toBe(true);
-      const reopenedId = z
-        .object({ sessionId: z.string() })
-        .parse(reopened.structuredContent).sessionId;
-      const loaded = await work.client.callTool({
-        name: "session_ui_call",
-        arguments: { sessionId: reopenedId, tool: "read_draft", arguments: {} },
-      });
+      const reopened = await work.startMcpSession(appCar, [saved.bundleCid]);
+      const loaded = await reopened.callTool(
+        "read_draft",
+        {},
+        { caller: "app" },
+      );
       expect(
         z.object({ draft: draftSchema }).parse(loaded.structuredContent).draft,
       ).toEqual(changed);
-      const closed = await work.client.callTool({
-        name: "session_ui_call",
-        arguments: { sessionId: reopenedId, tool: "close", arguments: {} },
-      });
+      const closed = await reopened.callTool("close", {}, { caller: "app" });
       expect(closed.isError, JSON.stringify(closed)).not.toBe(true);
       expect(
         z
           .object({ status: z.literal("closed"), bundleCid: z.string() })
           .parse(closed.structuredContent),
       ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
+      await reopened.stop();
+      await reopened.waitForExit();
     } finally {
       await work.close();
     }

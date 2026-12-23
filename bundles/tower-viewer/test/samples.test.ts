@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openBundle } from "@ipab/bundle";
-import { encodeSchema, type BundleType } from "@ipab/bundle/data";
+import { encodeSchema, type BundleType } from "@ipab/bundle";
 import { CID } from "multiformats/cid";
 import { describe, expect, it } from "vitest";
 import {

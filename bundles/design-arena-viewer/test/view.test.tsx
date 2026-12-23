@@ -29,17 +29,13 @@ function createMockRuntime(
     model: initialModel as ArenaModel,
     meta: {
       revision: 1,
-      confirmedCid:
-        "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
-      dirty: false,
+      bundleCid: "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
       readOnly: true,
       status: "open",
       bundle: {
         cid: "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
         typeCid: "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
       },
-      target: null,
-      pendingDraft: null,
       viewState: null,
       viewStateSeq: 0,
     },

@@ -17,10 +17,14 @@
     "test-coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
   },
   "dependencies": {
-    "@ipab/bundle": "catalog:"
+    "@ipab/app-sdk": "catalog:",
+    "@ipab/bundle": "catalog:",
+    "@ipab/kernel-client": "catalog:"
   },
   "devDependencies": {
+    "@ipab/bundle-builder": "catalog:",
     "@ipab/cli": "catalog:",
+    "@ipab/kernel": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "esbuild": "catalog:",

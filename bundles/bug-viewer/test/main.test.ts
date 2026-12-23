@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const runner = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@ipab/viewer-sdk", async () => ({
-  ...(await vi.importActual("@ipab/viewer-sdk")),
-  runViewer: runner.run,
+vi.mock("../src/editable-runtime.js", async () => ({
+  ...(await vi.importActual("../src/editable-runtime.js")),
+  runEditableViewer: runner.run,
 }));
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -12,16 +12,10 @@ afterEach(() => {
 });
 describe("Bug Viewer entry lifecycle", { tags: ["mock"] }, () => {
   it("runs the Viewer and surfaces startup failure as a nonzero exit", async () => {
-    vi.stubGlobal("ipab", {});
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     for (const failure of [undefined, new Error("Startup failed"), "failed"]) {
       vi.resetModules();
-      if (failure === undefined)
-        runner.run.mockResolvedValue({
-          status: "closed",
-          bundleCid: "bafy-test",
-          revision: 0,
-        });
+      if (failure === undefined) runner.run.mockResolvedValue(undefined);
       else runner.run.mockRejectedValue(failure);
       await import("../src/main.js");
       await vi.waitFor(() => {

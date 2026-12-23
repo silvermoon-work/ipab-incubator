@@ -416,10 +416,8 @@ export function FloatingMenu({
             <dl className="compact-meta-grid">
               <dt>revision: </dt>
               <dd>{snapshot.meta.revision}</dd>
-              <dt>dirty: </dt>
-              <dd>{String(snapshot.meta.dirty)}</dd>
-              <dt>confirmedCid: </dt>
-              <dd className="code-sub">{snapshot.meta.confirmedCid}</dd>
+              <dt>bundleCid: </dt>
+              <dd className="code-sub">{snapshot.meta.bundleCid}</dd>
               <dt>Bundle</dt>
               <dd className="code-sub">{snapshot.meta.bundle.cid}</dd>
               <dt>App</dt>

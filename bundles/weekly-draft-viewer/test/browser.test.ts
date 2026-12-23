@@ -38,13 +38,10 @@ function setup(draft: Draft = initial, meta: Partial<ViewerSessionMeta> = {}) {
     model: draft,
     meta: {
       revision: 0,
-      confirmedCid: "bafy-initial",
-      dirty: false,
-      readOnly: false,
+      bundleCid: "bafy-initial",
+      readOnly: true,
       status: "open",
       bundle: { cid: "bafy-initial", typeCid: "bafy-type" },
-      target: null,
-      pendingDraft: null,
       ...meta,
     },
   };
@@ -152,9 +149,7 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
       "Cover",
     );
     expect(ui.byId("link").textContent).toBe("https://example.com/source");
-    expect(ui.byId("session-meta").textContent).toBe(
-      "Revision 0 · dirty: false",
-    );
+    expect(ui.byId("session-meta").textContent).toBe("Revision 0");
     expect(ui.byId("bundle-cid").textContent).toBe("bafy-initial");
     for (const node of ui.dom.window.document.querySelectorAll<HTMLElement>(
       "[data-ipab-target]",
@@ -196,7 +191,7 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
           { id: "clip", path: "assets/clip.mp4", mediaType: "video/mp4" },
         ],
       },
-      { revision: 1, dirty: true },
+      { revision: 1 },
     );
     expect(sync).toHaveBeenCalledOnce();
     expect(ui.byId("title").textContent).toBe("Initial");
@@ -204,12 +199,9 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
     expect(ui.target("draft.attachments.clip").dataset.ipabLabel).toBe(
       "assets/clip.mp4",
     );
-    expect(ui.byId("session-meta").textContent).toBe(
-      "Revision 1 · dirty: true",
-    );
-    ui.update(initial, { confirmedCid: "bafy-saved", dirty: false });
+    expect(ui.byId("session-meta").textContent).toBe("Revision 1");
+    ui.update(initial, { bundleCid: "bafy-saved" });
     expect(ui.byId("bundle-cid").textContent).toBe("bafy-saved");
-    expect(ui.byId("session-meta").textContent).toContain("dirty: false");
     ui.update(initial, { status: "closed" });
     expect(ui.byId("status").textContent).toContain("Session closed");
   });
@@ -241,7 +233,7 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
     expect(context).toContain("Why it matters.");
     ui.update(
       { ...initial, title: "Agent changed title", body: "Only one paragraph." },
-      { revision: 1, dirty: true },
+      { revision: 1 },
     );
     expect(ui.selection.getSnapshot().items).toMatchObject([
       { ref: 1, locator: "draft.title", excerpt: "Agent changed title" },
@@ -249,8 +241,7 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
     ui.update(initial, {
       revision: 2,
       bundle: { cid: "bafy-other", typeCid: "bafy-type" },
-      confirmedCid: "bafy-other",
-      dirty: false,
+      bundleCid: "bafy-other",
     });
     expect(ui.selection.getSnapshot().items).toEqual([]);
   });
@@ -280,7 +271,6 @@ describe("Weekly read-only viewer", { tags: ["mock"] }, () => {
       { ...initial, authors: ["New author"] },
       {
         revision: 1,
-        dirty: true,
         citations: {
           seq: 2,
           citations: [

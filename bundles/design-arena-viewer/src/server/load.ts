@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { parseData, safePath } from "@ipab/bundle/data";
+import { parseData, safePath } from "@ipab/bundle";
 import { readViewerFile, type ViewerBundleReader } from "@ipab/viewer-sdk";
 import {
   normalizeDocPath,

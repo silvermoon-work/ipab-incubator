@@ -132,11 +132,8 @@ function fakeViewerRuntime(
     meta: {
       status: "open",
       revision: 0,
-      dirty: false,
-      confirmedCid: initialModel.cid ?? "bafytemplate",
+      bundleCid: initialModel.cid ?? "bafytemplate",
       readOnly: true,
-      target: null,
-      pendingDraft: null,
       bundle: {
         cid: initialModel.cid ?? "bafytemplate",
         typeCid: initialModel.schemaCid,
@@ -411,7 +408,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     });
     expect(
       container.querySelector('[aria-label="Session state"]')?.textContent,
-    ).toContain("dirty: false");
+    ).toContain("bundleCid: bafytemplate");
     expect(harness.query).not.toHaveBeenCalled();
     await act(async () => {
       disposeView?.();
@@ -526,7 +523,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     await act(async () => {
       harness.emitState(fixture, {
         revision: 1,
-        confirmedCid: "bafyupdated",
+        bundleCid: "bafyupdated",
         bundle: { ...harness.runtime.current.meta.bundle, cid: "bafyupdated" },
         citations: null,
       });
@@ -537,8 +534,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       '[aria-label="Session state"]',
     )?.textContent;
     expect(status).toContain("revision: 1");
-    expect(status).toContain("dirty: false");
-    expect(status).toContain("confirmedCid: bafyupdated");
+    expect(status).toContain("bundleCid: bafyupdated");
     expect(harness.query).not.toHaveBeenCalled();
   });
 
@@ -644,7 +640,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
     expect(shadow.querySelectorAll(".item")).toHaveLength(0);
     expect(shadow.querySelector<HTMLElement>(".panel")?.hidden).toBe(true);
     expect(harness.query).not.toHaveBeenCalled();
-    expect(harness.runtime.current.meta.dirty).toBe(false);
+    expect(harness.runtime.current.meta.readOnly).toBe(true);
   });
 
   it("synchronizes bidirectional non-dirty viewState between UI edits and Agent set_view_state", async () => {
@@ -734,7 +730,7 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
       '[aria-label="Session state"]',
     )?.textContent;
     expect(status).toContain("revision: 0");
-    expect(status).toContain("dirty: false");
+    expect(status).toContain("bundleCid: bafytemplate");
   });
 
   it("reveals collapsed targets via onFocusTarget on Citations panel Locate and prunes invalid targets via isTargetValid", async () => {
@@ -864,11 +860,8 @@ describe("TemplateViewer browser UI", { tags: ["unit"] }, () => {
                   meta: {
                     status: "open",
                     revision: 0,
-                    dirty: false,
-                    confirmedCid: "bafytemplate",
+                    bundleCid: "bafytemplate",
                     readOnly: true,
-                    target: null,
-                    pendingDraft: null,
                     bundle: {
                       cid: "bafytemplate",
                       typeCid: canonicalTemplateSchemaCid,

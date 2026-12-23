@@ -1,4 +1,5 @@
-import { defineViewer, type CallToolResult } from "@ipab/viewer-sdk";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { defineEditableViewer } from "./editable-runtime.js";
 import {
   alignStateNodes,
   autoLayoutStateView,
@@ -202,7 +203,7 @@ function structuredResult(data: unknown): CallToolResult {
   };
 }
 
-export const umlViewer = defineViewer({
+export const umlViewer = defineEditableViewer({
   name: "ipab-uml-viewer",
   version: "1.0.0",
   model: { parse: parseUmlDocument },

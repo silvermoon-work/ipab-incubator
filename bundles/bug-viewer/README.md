@@ -72,7 +72,7 @@ After explicit publication and registration (below), with the target Swarm
 selected:
 
 ```sh
-ipab template render bug "Draft disappears" ./my-bug
+ipab template render bug "Draft disappears" -o ./my-bug
 ipab bundle build ./my-bug
 ipab open CONTENT_CID
 ```

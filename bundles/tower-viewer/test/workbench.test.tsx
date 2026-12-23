@@ -63,13 +63,11 @@ function makeRuntime() {
     }),
     meta: {
       revision: 1,
-      confirmedCid: "tower-v1",
-      dirty: false,
-      readOnly: false,
+      bundleCid: "tower-v1",
+      readOnly: true,
       status: "open",
       bundle: { cid: "tower-v1", typeCid: "schema-tower" },
-      target: null,
-      pendingDraft: null,
+      citations: null,
     },
   };
   const listeners = new Set<(next: ViewerSessionState<TowerModel>) => void>();
@@ -322,8 +320,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     click(capsule);
     click(button("会话"));
     expect(container.textContent).toContain("revision: 1");
-    expect(container.textContent).toContain("dirty: false");
-    expect(container.textContent).toContain("confirmedCid: tower-v1");
+    expect(container.textContent).toContain("bundleCid: tower-v1");
     expect(container.textContent).not.toMatch(
       /重试保存|可编辑|手动绑定|确认并保存/,
     );
@@ -343,15 +340,13 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
         meta: {
           ...mock.runtime.current.meta,
           revision: 2,
-          dirty: true,
-          confirmedCid: "tower-saved",
+          bundleCid: "tower-saved",
         },
       });
     });
     await flush();
     expect(container.textContent).toContain("revision: 2");
-    expect(container.textContent).toContain("dirty: true");
-    expect(container.textContent).toContain("confirmedCid: tower-saved");
+    expect(container.textContent).toContain("bundleCid: tower-saved");
     expect(
       mock.query.mock.calls.every(([name]) =>
         ["read_tower", "read_layer_preview", "set_focus"].includes(name),
@@ -623,7 +618,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     snapshot = snapshotFromViewState(
       {
         model,
-        meta: { ...mock.runtime.current.meta, revision: 3, dirty: true },
+        meta: { ...mock.runtime.current.meta, revision: 3 },
       },
       { focus: initial.focus },
     );

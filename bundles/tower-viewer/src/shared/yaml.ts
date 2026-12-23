@@ -1,4 +1,4 @@
-import { parseData } from "@ipab/bundle/data";
+import { parseData } from "@ipab/bundle";
 
 const SAFE_KEY_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const SAFE_PLAIN_RE = /^[A-Za-z0-9_./+][A-Za-z0-9_./+\- ]*$/;

@@ -34,6 +34,11 @@
     "typecheck": "tsc --noEmit --project tsconfig.json && turbo run typecheck"
   },
   "devDependencies": {
+    "@ipab/app-protocol": "catalog:",
+    "@ipab/bundle": "catalog:",
+    "@ipab/bundle-builder": "catalog:",
+    "@ipab/kernel": "catalog:",
+    "@ipab/kernel-client": "catalog:",
     "@modelcontextprotocol/sdk": "catalog:",
     "@eslint/js": "catalog:",
     "@types/node": "catalog:",

@@ -1,12 +1,14 @@
 import { createHash } from "node:crypto";
-import { parseData, safePath } from "@ipab/bundle/data";
+import { parseData, safePath } from "@ipab/bundle";
 import {
   pathsConflict,
   readViewerFile,
   type ViewerBundleReader,
-  type ViewerFilePatch,
-  type ViewerSaveContext,
 } from "@ipab/viewer-sdk";
+import type {
+  EditableFilePatch,
+  EditableSaveContext,
+} from "./editable-runtime.js";
 import {
   parseWikiManifest,
   type WikiFullModel,
@@ -127,8 +129,8 @@ export function updateWikiPage(
 
 export async function saveWikiBundle(
   model: WikiModel,
-  { bundle, signal }: ViewerSaveContext,
-): Promise<ViewerFilePatch> {
+  { bundle, signal }: EditableSaveContext,
+): Promise<EditableFilePatch> {
   signal?.throwIfAborted();
   const { full } = requireSnapshot(model);
   const files: Record<string, Uint8Array> = {};

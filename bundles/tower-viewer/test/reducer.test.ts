@@ -1,11 +1,11 @@
-import type { VfsNode } from "@ipab/app-sdk";
-import { encodeSchema } from "@ipab/bundle/data";
+import { encodeSchema } from "@ipab/bundle";
 import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { CID } from "multiformats/cid";
 import { describe, expect, it, vi } from "vitest";
 import { createTowerCodec } from "../src/server/format.js";
 import {
   createBundleInspector,
+  type VfsNode,
   type VfsSource,
 } from "../src/server/inspector.js";
 import {
@@ -746,7 +746,10 @@ describe(
       expect(patch2.files["deliverables/l2-other/meta.yaml"]).toBeUndefined();
 
       const bundleMap2 = new Map(initialBundleMap);
-      for (const [k, v] of Object.entries(patch2.files)) bundleMap2.set(k, v);
+      for (const [k, v] of Object.entries(patch2.files)) {
+        if (v === null) bundleMap2.delete(k);
+        else bundleMap2.set(k, v);
+      }
       const reader2 = makeReader(
         "bafy-tower-2",
         bundleMap2,
@@ -796,7 +799,10 @@ describe(
 
       // Step 3: Pack full resulting Tower into a real IPFS CAR and verify exact byte-level DirEntry CID parity!
       const bundleMap3 = new Map(bundleMap2);
-      for (const [k, v] of Object.entries(patch3.files)) bundleMap3.set(k, v);
+      for (const [k, v] of Object.entries(patch3.files)) {
+        if (v === null) bundleMap3.delete(k);
+        else bundleMap3.set(k, v);
+      }
       const packedTowerCar = await buildCarBundle(
         Object.fromEntries(bundleMap3),
       );

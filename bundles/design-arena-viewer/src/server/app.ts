@@ -1,4 +1,4 @@
-import type { BundleType } from "@ipab/bundle/data";
+import type { BundleType } from "@ipab/bundle";
 import {
   defineViewer,
   type CallToolResult,

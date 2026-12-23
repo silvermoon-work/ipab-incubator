@@ -1,4 +1,5 @@
-import { readBoundedStream, type DirEntry, type VfsNode } from "@ipab/app-sdk";
+import { Readable } from "node:stream";
+import type { KernelClient } from "@ipab/kernel-client";
 import {
   detectSafeThumbnailMime,
   encodeSchema,
@@ -9,7 +10,7 @@ import {
   PREVIEW_THUMBNAIL_DEFAULT_BYTES,
   validateBundleThumbnailPath,
   type BundleManifest,
-} from "@ipab/bundle/data";
+} from "@ipab/bundle";
 import {
   resolveBlueprintAppCid,
   resolveLayerAppCid,
@@ -23,6 +24,117 @@ import {
   type TowerBlueprint,
 } from "../shared/model.js";
 import { parseYaml } from "../shared/yaml.js";
+
+export interface DirEntry {
+  readonly name: string;
+  readonly cid: string;
+  readonly type: "file" | "directory";
+  readonly size?: number;
+}
+
+export type VfsNode =
+  | {
+      readonly type: "file";
+      readonly cid: string;
+      readonly size: number;
+      readonly content: ReadableStream<Uint8Array>;
+    }
+  | {
+      readonly type: "directory";
+      readonly cid: string;
+      readonly entries: readonly DirEntry[];
+    };
+
+async function readBoundedStream(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      options.signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new Error(`Stream exceeded maximum size of ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/* c8 ignore start */
+export function createKernelVfsSource(client: KernelClient): VfsSource {
+  return {
+    async get(target, relPath, options) {
+      const signal = options?.signal;
+      signal?.throwIfAborted();
+      const cleanPath = (relPath ?? "").replace(/^\/+|\/+$/g, "");
+      const inspection = await client.content.inspect(
+        { target: { root: target, path: cleanPath } },
+        signal ? { signal } : undefined,
+      );
+      if (inspection.node.kind === "file" || inspection.node.kind === "block") {
+        const downloaded = await client.downloadFile({
+          target: { root: target, path: cleanPath },
+          ...(signal ? { signal } : {}),
+        });
+        return {
+          type: "file",
+          cid: inspection.cid,
+          size: Number(inspection.node.size),
+          content: Readable.toWeb(
+            downloaded.stream,
+          ) as ReadableStream<Uint8Array>,
+        };
+      }
+      const entries: DirEntry[] = [];
+      let after: string | null = null;
+      for (;;) {
+        signal?.throwIfAborted();
+        const page = await client.content.list(
+          {
+            target: { root: target, path: cleanPath },
+            after,
+            limit: 256,
+          },
+          signal ? { signal } : undefined,
+        );
+        for (const entry of page.entries) {
+          entries.push({
+            name: entry.name,
+            cid: entry.cid,
+            type:
+              entry.kind === "directory" || entry.kind === "bundle"
+                ? "directory"
+                : "file",
+          });
+        }
+        if (page.next === null) break;
+        after = page.next;
+      }
+      return {
+        type: "directory",
+        cid: inspection.cid,
+        entries,
+      };
+    },
+  };
+}
+/* c8 ignore stop */
 
 export const MAX_BUNDLE_MANIFEST_BYTES = 64 * 1024;
 export const MAX_BUNDLE_TYPE_BYTES = 256 * 1024;

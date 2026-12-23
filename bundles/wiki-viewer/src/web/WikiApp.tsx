@@ -1037,11 +1037,10 @@ export function WikiApp({ runtime }: WikiAppProps) {
           <span
             className="wiki-session-status"
             role="status"
-            title={`confirmedCid: ${sessionState.meta.confirmedCid}`}
+            title={`bundleCid: ${sessionState.meta.bundleCid}`}
           >
-            revision {sessionState.meta.revision} · dirty{" "}
-            {String(sessionState.meta.dirty)} · confirmedCid{" "}
-            {sessionState.meta.confirmedCid}
+            revision {sessionState.meta.revision} · bundleCid{" "}
+            {sessionState.meta.bundleCid}
           </span>
           {tocHeadings.length > 0 && (
             <button

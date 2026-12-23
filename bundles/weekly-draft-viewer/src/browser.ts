@@ -44,12 +44,8 @@ export function mountWeeklyViewer(
       "Article title",
       "title",
     );
-    showText(
-      "session-meta",
-      `Revision ${meta.revision} · dirty: ${meta.dirty}`,
-      "Session state",
-    );
-    showText("bundle-cid", meta.confirmedCid, "Confirmed Bundle");
+    showText("session-meta", `Revision ${meta.revision}`, "Session state");
+    showText("bundle-cid", meta.bundleCid, "Confirmed Bundle");
     showText("link", draft.externalLink ?? "No source link.", "Source link");
     showText(
       "status",

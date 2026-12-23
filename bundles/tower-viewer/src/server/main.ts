@@ -1,21 +1,14 @@
-import { getAppContext, hasAppContext } from "@ipab/app-sdk";
-import { runViewer } from "@ipab/viewer-sdk";
 import { createTowerViewer } from "./app.js";
-import {
-  createEmbedChannelBridge,
-  createTowerShutdownHandler,
-} from "./embed-bridge.js";
-import { createBundleInspector } from "./inspector.js";
+import { runEditableViewer } from "./editable-runtime.js";
+import { createEmbedChannelBridge } from "./embed-bridge.js";
+import { createBundleInspector, createKernelVfsSource } from "./inspector.js";
 
 /* c8 ignore start */
-const contextProvider = () => (hasAppContext() ? getAppContext() : undefined);
-const inspector = createBundleInspector(contextProvider);
-const embedBridge = createEmbedChannelBridge(contextProvider);
-const viewer = createTowerViewer({ inspector, embedBridge });
+const embedBridge = createEmbedChannelBridge(() => undefined);
 
-void runViewer({
-  viewer,
-  onShutdownRequest: createTowerShutdownHandler(embedBridge),
+void runEditableViewer((client) => {
+  const inspector = createBundleInspector(createKernelVfsSource(client));
+  return createTowerViewer({ inspector, embedBridge });
 })
   .finally(() => embedBridge.shutdownAll(500))
   .catch((error: unknown) => {

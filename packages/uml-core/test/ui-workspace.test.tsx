@@ -48,13 +48,10 @@ function createRuntime(doc = createOrderCheckoutSampleDocument()) {
     model: doc,
     meta: {
       revision: 1,
-      confirmedCid: "bafyconfirmed",
-      dirty: false,
-      readOnly: false,
+      bundleCid: "bafyconfirmed",
+      readOnly: true,
       status: "open",
       bundle: { cid: "bafybundle", typeCid: "bafytype" },
-      target: null,
-      pendingDraft: null,
     },
   };
   let host: McpAppHostContext = { theme: "light", locale: "en" };
@@ -330,8 +327,7 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
     expect(container.textContent).not.toContain("Save");
     const status = required("[data-session-status]");
     expect(status.textContent).toContain("revision: 1");
-    expect(status.textContent).toContain("dirty: false");
-    expect(status.textContent).toContain("confirmedCid: bafyconfirmed");
+    expect(status.textContent).toContain("bundleCid: bafyconfirmed");
     await update(() => {
       mock.emit({
         ...mock.runtime.current,
@@ -339,13 +335,11 @@ describe("Read-only UML viewer", { tags: ["mock"] }, () => {
         meta: {
           ...mock.runtime.current.meta,
           revision: 7,
-          dirty: true,
-          confirmedCid: "bafycheckpoint",
+          bundleCid: "bafycheckpoint",
         },
       });
     });
     expect(status.textContent).toContain("revision: 7");
-    expect(status.textContent).toContain("dirty: true");
     expect(status.textContent).toContain("bafycheckpoint");
     expect(container.textContent).toContain("Agent changed this");
     await showSequence();

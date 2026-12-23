@@ -1,13 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { encodeSchema } from "@ipab/bundle/data";
+import { encodeSchema } from "@ipab/bundle";
 import {
-  createViewerSession,
-  createViewerMcpServer,
-  type ViewerStorage,
-  type ViewerTargetHostSaveResult,
-} from "@ipab/viewer-sdk";
+  createEditableViewerMcpServer,
+  createEditableViewerSession,
+  type EditableViewerStorage,
+} from "../src/editable-runtime.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -40,16 +39,7 @@ const filled: Draft = {
 const bytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value));
 
-async function fixture(
-  value: Draft = blank,
-  options: {
-    target?: { uri: string; writable: boolean };
-    onSaveTarget?: (params: {
-      cid: string;
-      expectCid: string;
-    }) => Promise<ViewerTargetHostSaveResult>;
-  } = {},
-) {
+async function fixture(value: Draft = blank) {
   const typeCid = (await encodeSchema(draftCodec.type)).cid.toString();
   const original = (
     await encodeSchema({
@@ -63,9 +53,7 @@ async function fixture(
       { "draft.json": bytes(value), "companion.txt": new Uint8Array([17, 18]) },
     ],
   ]);
-  let submitted: string | undefined;
-  let currentRemoteCid = original;
-  const storage: ViewerStorage = {
+  const storage: EditableViewerStorage = {
     open(cid) {
       const files = states.get(cid);
       if (!files) throw new Error("Missing snapshot");
@@ -101,46 +89,16 @@ async function fixture(
           schema: { const: states.size },
         })
       ).cid.toString();
-      states.set(cid, { ...states.get(baseCid), ...files });
+      const merged: Record<string, Uint8Array> = { ...states.get(baseCid) };
+      for (const [path, data] of Object.entries(files)) {
+        if (data === null) delete merged[path];
+        else merged[path] = data;
+      }
+      states.set(cid, merged);
       return cid;
     },
-    submit(cid) {
-      submitted = cid;
-      return Promise.resolve();
-    },
-    ...(options.target
-      ? {
-          getOpenTarget: () =>
-            Promise.resolve({
-              ...options.target!,
-              baseCid: currentRemoteCid,
-            }),
-          saveOpenTarget: ({ cid, expectCid }) => {
-            if (options.onSaveTarget) {
-              return options.onSaveTarget({ cid, expectCid });
-            }
-            if (expectCid !== currentRemoteCid) {
-              return Promise.resolve({
-                status: "conflict",
-                uri: options.target!.uri,
-                baseCid: expectCid,
-                localCid: cid,
-                remoteCid: currentRemoteCid,
-              });
-            }
-            const previousCid = currentRemoteCid;
-            currentRemoteCid = cid;
-            return Promise.resolve({
-              status: "saved",
-              uri: options.target!.uri,
-              cid,
-              previousCid,
-            });
-          },
-        }
-      : {}),
   };
-  const session = await createViewerSession({
+  const session = await createEditableViewerSession({
     viewer: draftViewer,
     bundleCid: original,
     storage,
@@ -150,15 +108,11 @@ async function fixture(
     storage,
     states,
     original,
-    submitted: () => submitted,
-    advanceRemote(cid: string) {
-      currentRemoteCid = cid;
-    },
   };
 }
 
 describe("Weekly contribution draft", { tags: ["unit"] }, () => {
-  it("reports unchanged save on unmodified draft, blocks incomplete handoff, and submits inputCid on close", async () => {
+  it("reports unchanged save on unmodified draft, blocks incomplete handoff, and closes cleanly", async () => {
     const work = await fixture();
     expect(await supportedTypes(draftViewer)).toHaveLength(1);
     expect(await work.session.save()).toMatchObject({
@@ -170,7 +124,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       work.session.query("prepare_contribution", {}),
     ).rejects.toThrow("title");
     await work.session.close();
-    expect(work.submitted()).toBe(work.original);
+    expect(work.session.confirmedCid).toBe(work.original);
   });
 
   it("preserves authors omission, explicit clearing and order in exported fields", () => {
@@ -220,10 +174,8 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
     ).toThrow();
   });
 
-  it("rejects stale queued writes, preserves CAS conflict handling on save, and roundtrips companion files", async () => {
-    const work = await fixture(blank, {
-      target: { uri: "ipab://local/drafts/weekly", writable: true },
-    });
+  it("rejects stale queued writes, saves new snapshots, and roundtrips companion files", async () => {
+    const work = await fixture(blank);
     const before = readDraftOutputSchema.parse(
       (await work.session.query("read_draft", {})).structuredContent,
     );
@@ -238,19 +190,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       }),
     ).rejects.toThrow("conflict");
 
-    // Simulate remote CAS conflict first
-    work.advanceRemote("bafyremoteconflict");
-    const conflict = await work.session.save();
-    expect(conflict).toMatchObject({
-      status: "conflict",
-      uri: "ipab://local/drafts/weekly",
-      remoteCid: "bafyremoteconflict",
-    });
-
-    // Save with matching expectCid succeeds
-    const snapshot = await work.session.save({
-      expectCid: "bafyremoteconflict",
-    });
+    const snapshot = await work.session.save();
     expect(snapshot.status).toBe("saved");
     if (snapshot.status !== "saved") throw new Error("Expected saved");
     expect(snapshot.bundleCid).not.toBe(work.original);
@@ -258,7 +198,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       new Uint8Array([17, 18]),
     );
 
-    const reopened = await createViewerSession({
+    const reopened = await createEditableViewerSession({
       viewer: draftViewer,
       storage: work.storage,
       bundleCid: snapshot.bundleCid,
@@ -269,9 +209,9 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
     ).toMatchObject({
       fields: { title: filled.title },
     });
-    await reopened.abort();
+    await reopened.close();
     await work.session.close();
-    expect(work.submitted()).toBe(snapshot.bundleCid);
+    expect(work.session.confirmedCid).toBe(snapshot.bundleCid);
   });
 
   it("prevents changing attachment references without mutating the previous model", () => {
@@ -311,7 +251,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         ),
     };
     await expect(checkAttachments(forged, draft)).rejects.toThrow("signature");
-    await work.session.abort();
+    await work.session.close();
   });
 
   it.each([
@@ -389,7 +329,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       new URL("../index.html", import.meta.url),
       "utf8",
     );
-    const server = createViewerMcpServer(draftViewer, work.session, {
+    const server = createEditableViewerMcpServer(draftViewer, work.session, {
       readAppAsset: (path) => {
         expect(path).toBe("resources/mcp/index.html");
         return Promise.resolve(new TextEncoder().encode(html));
@@ -489,7 +429,6 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         model: beforeCitations.model,
         meta: {
           revision: beforeCitations.meta.revision,
-          dirty: true,
           citations: {
             seq: 1,
             panelOpen: true,
@@ -534,9 +473,10 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
         ).isError,
       ).not.toBe(true);
       expect(work.session.model).toEqual(filled);
+      expect(work.session.dirty).toBe(false);
+      expect(work.session.confirmedCid).toBe(work.original);
       expect(work.session.state().meta).toMatchObject({
-        dirty: false,
-        confirmedCid: work.original,
+        bundleCid: work.original,
         bundle: { cid: work.original },
       });
       expect(
@@ -551,7 +491,7 @@ describe("Weekly contribution draft", { tags: ["unit"] }, () => {
       expect(
         (await client.callTool({ name: "close", arguments: {} })).isError,
       ).not.toBe(true);
-      expect(work.submitted()).toBeDefined();
+      expect(work.session.confirmedCid).toBe(savedCid);
     } finally {
       await client.close();
       await server.close();

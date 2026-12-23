@@ -149,17 +149,9 @@ describe("read-only Bug Viewer", { tags: ["mock"] }, () => {
     expect(ui.document.querySelector("#revision")!.textContent).toContain(
       "Revision 1",
     );
-    expect(ui.document.querySelector("#revision")!.textContent).toContain(
-      "dirty: true",
-    );
     const saved = await ui.session.save();
-    if (saved.status === "conflict")
-      throw new Error("Unexpected save conflict");
     expect(ui.document.querySelector("#bundle-cid")!.textContent).toBe(
       saved.bundleCid,
-    );
-    expect(ui.document.querySelector("#revision")!.textContent).toContain(
-      "dirty: false",
     );
     await ui.session.loadBundle(ui.original.bundle.cid);
     expect(ui.target("bug.title").textContent).toBe(ui.original.bug.title);
@@ -283,8 +275,6 @@ describe("read-only Bug Viewer", { tags: ["mock"] }, () => {
       bug: { ...ui.session.model.bug, title: "New snapshot" },
     });
     const saved = await ui.session.save();
-    if (saved.status === "conflict")
-      throw new Error("Unexpected save conflict");
     await ui.session.loadBundle(saved.bundleCid);
     ui.session.setCitations({ citations: [{ locator: "bug.title" }] });
     expect(ui.shadow.querySelectorAll(".item")).toHaveLength(1);

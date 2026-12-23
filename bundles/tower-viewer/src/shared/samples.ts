@@ -1,4 +1,4 @@
-import { encodeSchema, type BundleType } from "@ipab/bundle/data";
+import { encodeSchema, type BundleType } from "@ipab/bundle";
 import { encodeBundleCar, memoryTree } from "@ipab/bundle-builder";
 import { CID } from "multiformats/cid";
 import {

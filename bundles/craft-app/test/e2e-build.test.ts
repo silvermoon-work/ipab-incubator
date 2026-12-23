@@ -45,12 +45,12 @@ describe(
               process.execPath,
               [
                 cliEntry,
-                "--json",
                 "--state-dir",
                 join(work, "state"),
                 "bundle",
                 "inspect",
                 carPath,
+                "--json",
               ],
               { encoding: "utf8", shell: false },
             );

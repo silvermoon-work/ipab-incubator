@@ -1,10 +1,7 @@
-import type { BundleType } from "@ipab/bundle/data";
+import type { BundleType } from "@ipab/bundle";
 import {
-  defineViewer,
   type CallToolResult,
   type SchemaParser,
-  type ViewerCodec,
-  type ViewerOperator,
   type ViewerQuery,
 } from "@ipab/viewer-sdk";
 import { z } from "zod";
@@ -15,6 +12,11 @@ import {
   type WikiPageRecord,
 } from "../shared/model.js";
 import { normalizeWikiPath, searchWiki } from "../shared/wiki-index.js";
+import {
+  defineEditableViewer,
+  type EditableCodec,
+  type EditableOperator,
+} from "./editable-runtime.js";
 import {
   getFullWikiModel,
   loadWikiBundle,
@@ -39,7 +41,7 @@ export const wikiModelParser: SchemaParser<WikiModel> = {
   },
 };
 
-export const wikiCodec: ViewerCodec<WikiModel> = {
+export const wikiCodec: EditableCodec<WikiModel> = {
   type: wikiBundleType,
   load: (bundle, ctx) => loadWikiBundle(bundle, ctx),
   save: saveWikiBundle,
@@ -272,7 +274,7 @@ export const wikiViewStateSchema = z
 
 export type WikiViewState = z.infer<typeof wikiViewStateSchema>;
 
-export const updatePageOperator: ViewerOperator<
+export const updatePageOperator: EditableOperator<
   WikiModel,
   { readonly path: string; readonly content: string }
 > = {
@@ -295,7 +297,7 @@ export const updatePageOperator: ViewerOperator<
   },
 };
 
-export const wikiViewer = defineViewer<WikiModel>({
+export const wikiViewer = defineEditableViewer<WikiModel>({
   name: "ipab-wiki-viewer",
   version: "0.1.0",
   model: wikiModelParser,

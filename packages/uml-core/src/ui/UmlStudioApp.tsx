@@ -268,9 +268,8 @@ export function UmlStudioApp({ runtime }: UmlStudioAppProps): ReactElement {
             </div>
             <span className="uml-badge">{t("mode.viewer")}</span>
             <span className="uml-badge uml-badge--mono" data-session-status>
-              revision: {viewState.meta.revision} · dirty:{" "}
-              {String(viewState.meta.dirty)} · confirmedCid:{" "}
-              {viewState.meta.confirmedCid}
+              revision: {viewState.meta.revision} · bundleCid:{" "}
+              {viewState.meta.bundleCid}
             </span>
           </div>
           <nav className="uml-tabs" role="tablist" aria-label={t("nav.views")}>
