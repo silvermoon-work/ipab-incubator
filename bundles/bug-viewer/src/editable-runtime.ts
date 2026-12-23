@@ -110,7 +110,13 @@ export interface EditableViewerSession<Model> {
 }
 
 const MAX_SAVE_FILE_BYTES = 64 * 1024 * 1024;
+const VIEW_ASSET_DIR = "resources/mcp";
 const emptyInputSchema = z.object({}).strict();
+const uiAssetChunkInputSchema = z
+  .object({
+    part: z.number().int().min(0),
+  })
+  .strict();
 const loadBundleInputSchema = z
   .object({
     bundleCid: z.string().min(1),
@@ -662,6 +668,59 @@ export function createEditableViewerMcpServer<Model>(
       }
     },
   });
+
+  if (options.readAppAsset) {
+    const readAppAsset = options.readAppAsset;
+    const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+    const readAssetText = async (assetPath: string): Promise<string> => {
+      const value = await readAppAsset(assetPath);
+      return typeof value === "string" ? value : utf8Decoder.decode(value);
+    };
+    tools.push({
+      name: "ui_asset_chunk",
+      description:
+        "Read one base64-encoded chunk of the Viewer MCP App HTML bundle.",
+      inputSchema: uiAssetChunkInputSchema,
+      visibility: ["app"],
+      annotations: { readOnlyHint: true },
+      handler: async (input) => {
+        try {
+          const parsed = uiAssetChunkInputSchema.parse(input);
+          const manifest = JSON.parse(
+            await readAssetText(`${VIEW_ASSET_DIR}/ui-manifest.json`),
+          ) as {
+            readonly chunked: boolean;
+            readonly count: number;
+            readonly totalBytes: number;
+          };
+          if (
+            !manifest.chunked ||
+            parsed.part < 0 ||
+            parsed.part >= manifest.count
+          ) {
+            throw new RangeError(
+              `UI asset chunk ${String(parsed.part)} out of range (count=${String(manifest.count)})`,
+            );
+          }
+          const dataBase64 = await readAssetText(
+            `${VIEW_ASSET_DIR}/ui-chunk-${String(parsed.part)}.b64`,
+          );
+          const payload = {
+            part: parsed.part,
+            count: manifest.count,
+            totalBytes: manifest.totalBytes,
+            dataBase64,
+          };
+          return {
+            content: [],
+            structuredContent: payload,
+          };
+        } catch (error) {
+          return formatErrorResult(error);
+        }
+      },
+    });
+  }
 
   return createMcpAppServer(
     {

@@ -11,8 +11,202 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 
+export const DEFAULT_CHUNK_RAW_BYTES = 24 * 1024;
+export const DEFAULT_INLINE_HTML_LIMIT_BYTES = 56 * 1024;
+
 function yamlScalar(value) {
   return JSON.stringify(String(value));
+}
+
+function renderChunkBootstrapHtml({ title, toolName, count, totalBytes }) {
+  const safeTitle = String(title)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+  const safeTool = JSON.stringify(toolName);
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${safeTitle}</title>
+    <style>
+      html, body { margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; background: #fff; color: #111827; }
+      #ipab-boot { padding: 16px; font-size: 13px; color: #4b5563; }
+      #ipab-boot.error { color: #b91c1c; }
+    </style>
+  </head>
+  <body>
+    <div id="ipab-boot">Loading ${safeTitle}…</div>
+    <script>
+      (function () {
+        var TOOL = ${safeTool};
+        var COUNT = ${String(count)};
+        var TOTAL = ${String(totalBytes)};
+        var status = document.getElementById("ipab-boot");
+        var pending = new Map();
+        var seq = 0;
+
+        function setError(message) {
+          if (status) {
+            status.className = "error";
+            status.textContent = "Failed to load UI: " + message;
+          }
+        }
+
+        function onMessage(event) {
+          if (event.source !== window.parent) return;
+          var data = event.data;
+          if (!data || data.jsonrpc !== "2.0") return;
+          var id = data.id;
+          if (typeof id !== "string" || !pending.has(id)) return;
+          var entry = pending.get(id);
+          pending.delete(id);
+          if (data.error) {
+            entry.reject(new Error(data.error.message || "JSON-RPC error"));
+          } else {
+            entry.resolve(data.result);
+          }
+        }
+
+        function send(method, params) {
+          var id = "ipab-boot-" + String(++seq);
+          return new Promise(function (resolve, reject) {
+            pending.set(id, { resolve: resolve, reject: reject });
+            window.parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params }, "*");
+          });
+        }
+
+        function decodeBase64(b64) {
+          var bin = atob(b64);
+          var out = new Uint8Array(bin.length);
+          for (var i = 0; i < bin.length; i += 1) {
+            out[i] = bin.charCodeAt(i);
+          }
+          return out;
+        }
+
+        window.addEventListener("message", onMessage);
+
+        (async function boot() {
+          try {
+            await send("ui/initialize", {
+              protocolVersion: "2026-01-26",
+              appInfo: { name: "ipab-ui-bootstrap", version: "1.0.0" },
+              appCapabilities: {}
+            });
+            window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized" }, "*");
+
+            var chunks = [];
+            var received = 0;
+            for (var part = 0; part < COUNT; part += 1) {
+              var res = await send("tools/call", { name: TOOL, arguments: { part: part } });
+              var payload = res && res.structuredContent ? res.structuredContent : null;
+              if (!payload || typeof payload.dataBase64 !== "string") {
+                throw new Error("Invalid UI chunk payload for part " + String(part));
+              }
+              var bytes = decodeBase64(payload.dataBase64);
+              chunks.push(bytes);
+              received += bytes.byteLength;
+            }
+            if (received !== TOTAL) {
+              throw new Error("UI byte length mismatch");
+            }
+            var combined = new Uint8Array(TOTAL);
+            var offset = 0;
+            for (var j = 0; j < chunks.length; j += 1) {
+              combined.set(chunks[j], offset);
+              offset += chunks[j].byteLength;
+            }
+            window.removeEventListener("message", onMessage);
+            var html = new TextDecoder("utf-8").decode(combined);
+            document.open();
+            document.write(html);
+            document.close();
+          } catch (err) {
+            window.removeEventListener("message", onMessage);
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        })();
+      })();
+    </script>
+  </body>
+</html>
+`;
+}
+
+export async function writeMcpHtmlAsset({
+  html,
+  htmlPath,
+  assetDir,
+  title,
+  toolName = "ui_asset_chunk",
+  chunkRawBytes = DEFAULT_CHUNK_RAW_BYTES,
+  inlineLimitBytes = DEFAULT_INLINE_HTML_LIMIT_BYTES,
+}) {
+  await mkdir(path.dirname(htmlPath), { recursive: true });
+  await mkdir(assetDir, { recursive: true });
+  const rawBytes = Buffer.from(html, "utf8");
+
+  if (rawBytes.byteLength <= inlineLimitBytes) {
+    await writeFile(htmlPath, rawBytes);
+    await writeFile(
+      path.join(assetDir, "ui-manifest.json"),
+      JSON.stringify(
+        {
+          chunked: false,
+          count: 0,
+          totalBytes: rawBytes.byteLength,
+          chunkRawBytes,
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    return { chunked: false, count: 0, totalBytes: rawBytes.byteLength };
+  }
+
+  const count = Math.ceil(rawBytes.byteLength / chunkRawBytes);
+  for (let part = 0; part < count; part += 1) {
+    const start = part * chunkRawBytes;
+    const slice = rawBytes.subarray(
+      start,
+      Math.min(start + chunkRawBytes, rawBytes.byteLength),
+    );
+    await writeFile(
+      path.join(assetDir, `ui-chunk-${String(part)}.b64`),
+      slice.toString("base64"),
+      "utf8",
+    );
+  }
+  await writeFile(
+    path.join(assetDir, "ui-manifest.json"),
+    JSON.stringify(
+      {
+        chunked: true,
+        count,
+        totalBytes: rawBytes.byteLength,
+        chunkRawBytes,
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  const bootstrapHtml = renderChunkBootstrapHtml({
+    title,
+    toolName,
+    count,
+    totalBytes: rawBytes.byteLength,
+  });
+  await writeFile(htmlPath, bootstrapHtml, "utf8");
+  return {
+    chunked: true,
+    count,
+    totalBytes: rawBytes.byteLength,
+    bootstrapBytes: Buffer.byteLength(bootstrapHtml, "utf8"),
+  };
 }
 
 export async function buildEsmEntry({

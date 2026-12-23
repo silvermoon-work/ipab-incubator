@@ -7,6 +7,7 @@ import { build } from "esbuild";
 import {
   buildEsmEntry,
   packAppBundleCar,
+  writeMcpHtmlAsset,
 } from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -43,15 +44,48 @@ export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
     outfile: join(outputDir, "app.mjs"),
     cwd: root,
   });
-  await build({
+  const browserBundle = await build({
     entryPoints: [join(root, "src", "browser.ts")],
-    outfile: join(mcpDir, "bug.js"),
+    outdir: mcpDir,
+    entryNames: "bug",
     platform: "browser",
     format: "iife",
     target: "es2022",
     bundle: true,
+    minify: true,
+    write: false,
   });
-  await cp(join(root, "index.html"), join(mcpDir, "index.html"));
+  const jsFile = browserBundle.outputFiles.find((file) =>
+    file.path.endsWith(".js"),
+  );
+  const cssFile = browserBundle.outputFiles.find((file) =>
+    file.path.endsWith(".css"),
+  );
+  if (!jsFile || !cssFile) {
+    throw new Error("Expected esbuild to emit both bug.js and bug.css.");
+  }
+  const styleCss = cssFile.text.replace(/<\/style/gi, "<\\/style");
+  const scriptCode = jsFile.text.replace(/<\/script/gi, "<\\/script");
+  const templateHtml = await readFile(join(root, "index.html"), "utf8");
+  const cssLinkTag = '<link rel="stylesheet" href="bug.css" />';
+  const jsScriptTag = '<script src="bug.js" defer></script>';
+  if (
+    !templateHtml.includes(cssLinkTag) ||
+    !templateHtml.includes(jsScriptTag)
+  ) {
+    throw new Error(
+      "index.html is missing expected bug.css link or bug.js script placeholder.",
+    );
+  }
+  const selfContainedHtml = templateHtml
+    .replace(cssLinkTag, () => `<style>${styleCss}</style>`)
+    .replace(jsScriptTag, () => `<script>${scriptCode}</script>`);
+  await writeMcpHtmlAsset({
+    html: selfContainedHtml,
+    htmlPath: join(mcpDir, "index.html"),
+    assetDir: mcpDir,
+    title: "Bug Viewer",
+  });
 }
 
 export async function buildApp() {

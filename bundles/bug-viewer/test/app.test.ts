@@ -79,8 +79,55 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
         const entry = resource.contents[0]!;
         expect(entry.mimeType).toBe("text/html;profile=mcp-app");
         expect(entry._meta?.ui.assetEntry).toBe("resources/mcp/index.html");
-        expect(entry.text).toContain('href="bug.css"');
-        expect(entry.text).toContain('src="bug.js"');
+        expect(Buffer.byteLength(entry.text, "utf8")).toBeLessThan(60_000);
+        expect(entry.text).not.toContain('href="bug.css"');
+        expect(entry.text).not.toContain('src="bug.js"');
+        expect(entry.text).toContain("ui_asset_chunk");
+
+        const forbiddenChunk = await session.callTool(
+          "ui_asset_chunk",
+          { part: 0 },
+          { caller: "model" },
+        );
+        expect(forbiddenChunk.isError).toBe(true);
+
+        const chunkSchema = z.object({
+          part: z.number().int().nonnegative(),
+          count: z.number().int().positive(),
+          totalBytes: z.number().int().positive(),
+          dataBase64: z.string().min(1),
+        });
+        const firstChunk = chunkSchema.parse(
+          (
+            await session.callTool(
+              "ui_asset_chunk",
+              { part: 0 },
+              { caller: "app" },
+            )
+          ).structuredContent,
+        );
+        const chunkBuffers = [Buffer.from(firstChunk.dataBase64, "base64")];
+        for (let part = 1; part < firstChunk.count; part += 1) {
+          const next = chunkSchema.parse(
+            (
+              await session.callTool(
+                "ui_asset_chunk",
+                { part },
+                { caller: "app" },
+              )
+            ).structuredContent,
+          );
+          chunkBuffers.push(Buffer.from(next.dataBase64, "base64"));
+        }
+        const assembledHtml = Buffer.concat(chunkBuffers).toString("utf8");
+        expect(Buffer.byteLength(assembledHtml, "utf8")).toBe(
+          firstChunk.totalBytes,
+        );
+        expect(assembledHtml).toContain('<div id="app">');
+        expect(assembledHtml).toContain("<style>");
+        expect(assembledHtml).toContain("<script>");
+        expect(assembledHtml).not.toContain('href="bug.css"');
+        expect(assembledHtml).not.toContain('src="bug.js"');
 
         const uiCall = async (
           tool: string,
