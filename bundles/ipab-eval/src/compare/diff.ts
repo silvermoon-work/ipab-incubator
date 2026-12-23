@@ -1,5 +1,6 @@
 import type { LoadedBundle } from "../bundle.js";
 import { EvalError, EXIT_USAGE } from "../errors.js";
+import { redactText } from "../redact.js";
 import type {
   AxisDiff,
   CandidateComparison,
@@ -172,9 +173,51 @@ function compareDimension(
     delta,
     regressed,
     improved,
-    baselineReason: baseDim?.reason ?? "Missing from baseline score.",
-    candidateReason: candDim?.reason ?? "Missing from candidate score.",
+    baselineReason: redactText(
+      baseDim?.reason ?? "Missing from baseline score.",
+    ).text,
+    candidateReason: redactText(
+      candDim?.reason ?? "Missing from candidate score.",
+    ).text,
   };
+}
+
+function assertCompatibleDimensionDeclarations(
+  baseline: ScoreManifest,
+  candidate: ScoreManifest,
+  candidateIndex: number,
+): void {
+  const baseMap = new Map(baseline.dimensions.map((d) => [d.id, d]));
+  const candMap = new Map(candidate.dimensions.map((d) => [d.id, d]));
+  if (baseMap.size !== candMap.size) {
+    throw new EvalError(
+      "DIMENSION_DECLARATION_MISMATCH",
+      `Candidate #${String(candidateIndex)} dimension set does not match baseline (${String(candMap.size)} vs ${String(baseMap.size)}).`,
+      EXIT_USAGE,
+    );
+  }
+  for (const [id, baseDim] of baseMap.entries()) {
+    const candDim = candMap.get(id);
+    if (!candDim) {
+      throw new EvalError(
+        "DIMENSION_DECLARATION_MISMATCH",
+        `Candidate #${String(candidateIndex)} is missing baseline dimension "${id}".`,
+        EXIT_USAGE,
+      );
+    }
+    if (
+      candDim.type !== baseDim.type ||
+      candDim.gate !== baseDim.gate ||
+      candDim.direction !== baseDim.direction ||
+      candDim.unit !== baseDim.unit
+    ) {
+      throw new EvalError(
+        "DIMENSION_DECLARATION_MISMATCH",
+        `Candidate #${String(candidateIndex)} dimension "${id}" declaration differs from baseline (type/gate/direction/unit must match).`,
+        EXIT_USAGE,
+      );
+    }
+  }
 }
 
 export function computeCompareManifest(
@@ -205,6 +248,7 @@ export function computeCompareManifest(
         },
       );
     }
+    assertCompatibleDimensionDeclarations(baseline.data, candidate.data, i + 1);
   }
 
   const baselineGateMap = new Map(
@@ -252,7 +296,9 @@ export function computeCompareManifest(
           baseline: basePass,
           candidate: candPass,
           transition: toTransition(basePass, candPass),
-          candidateReason: candGate?.reason ?? "Missing from candidate score.",
+          candidateReason: redactText(
+            candGate?.reason ?? "Missing from candidate score.",
+          ).text,
         };
       });
 

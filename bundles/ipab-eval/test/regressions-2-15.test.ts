@@ -1,7 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { encodeSchema } from "@ipab/bundle";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -20,7 +28,12 @@ import {
   type DoctorCommandRunner,
 } from "../src/doctor.js";
 import { openCompareBundle } from "../src/opener/opener.js";
-import { findSecretsInFiles, redactPath } from "../src/redact.js";
+import {
+  collectEnvSecrets,
+  findSecretsInFiles,
+  redactPath,
+  StreamRedactor,
+} from "../src/redact.js";
 import { CopilotAdapter } from "../src/run/adapters/copilot.js";
 import { MockAdapter } from "../src/run/adapters/mock.js";
 import {
@@ -45,6 +58,7 @@ import {
 import {
   BUNDLE_CONTENT_TYPES,
   BUNDLE_ENTRIES,
+  DimensionResultSchema,
   GraderManifestSchema,
   ScoreManifestSchema,
   type CompareManifest,
@@ -89,17 +103,49 @@ function mkScoreManifest(opts: {
   rating?: 1 | 2 | 3 | 4 | 5;
   num?: number | null;
   verdict?: "PASS" | "FAIL";
+  dimensions?: ScoreManifest["dimensions"];
 }): ScoreManifest {
   const rating = opts.rating ?? 4;
   const num = opts.num === undefined ? 1 : opts.num;
+  const dimensions: ScoreManifest["dimensions"] = opts.dimensions ?? [
+    {
+      id: "D1",
+      label: "Bool Gate",
+      type: "boolean",
+      gate: true,
+      value: true,
+      passed: true,
+      reason: "ok",
+    },
+    {
+      id: "R1",
+      label: "Quality",
+      type: "rating",
+      gate: false,
+      direction: "higher_is_better",
+      value: rating,
+      passed: rating >= 3,
+      reason: "ok",
+    },
+    {
+      id: "N1",
+      label: "Count",
+      type: "number",
+      gate: false,
+      direction: "lower_is_better",
+      value: num,
+      passed: true,
+      reason: "ok",
+    },
+  ];
   return {
     schema: "ipab-eval/score@1",
     verdict: opts.verdict ?? "PASS",
     hardGatesPassed: true,
     gatePassCount: 1,
     gateTotalCount: 1,
-    dimensionPassCount: 3,
-    dimensionTotalCount: 3,
+    dimensionPassCount: dimensions.filter((d) => d.passed === true).length,
+    dimensionTotalCount: dimensions.length,
     run: {
       runId: "run-1",
       cid: VALID_CID,
@@ -112,38 +158,8 @@ function mkScoreManifest(opts: {
     overlays: [{ cid: VALID_CID_2, name: "ov" }],
     scenario: { cid: VALID_CID, name: "sc" },
     hardGates: [{ id: "G1", label: "Gate 1", passed: true, reason: "ok" }],
-    dimensions: [
-      {
-        id: "D1",
-        label: "Bool Gate",
-        type: "boolean",
-        gate: true,
-        value: true,
-        passed: true,
-        reason: "ok",
-      },
-      {
-        id: "R1",
-        label: "Quality",
-        type: "rating",
-        gate: false,
-        direction: "higher_is_better",
-        value: rating,
-        passed: rating >= 3,
-        reason: "ok",
-      },
-      {
-        id: "N1",
-        label: "Count",
-        type: "number",
-        gate: false,
-        direction: "lower_is_better",
-        value: num,
-        passed: true,
-        reason: "ok",
-      },
-    ],
-    vector: { D1: true, R1: rating, N1: num },
+    dimensions,
+    vector: Object.fromEntries(dimensions.map((d) => [d.id, d.value])),
     telemetry: { m1: num },
     notes: [],
   };
@@ -1128,6 +1144,538 @@ export default async function grade() {
     expect(() => parseTarArchive(truncHdr)).toThrow(/Truncated tar archive/);
   });
 
+  it("#3: copilot-base image recipe provisions vendored PMO skill runtime without requiring an overlay", async () => {
+    const dockerfile = await readFile(
+      join(BUILTIN_IMAGE, "Dockerfile"),
+      "utf8",
+    );
+    expect(dockerfile).toContain(
+      "COPY --chown=eval:eval pmo-skill/ /home/eval/.agents/skills/pmo/",
+    );
+    expect(dockerfile).toContain("PMO_SKILL_DIR=/home/eval/.agents/skills/pmo");
+
+    for (const rel of [
+      "pmo-skill/SKILL.md",
+      "pmo-skill/bin/pmo.mjs",
+      "pmo-skill/skills/pm/SKILL.md",
+      "pmo-skill/skills/arch/SKILL.md",
+      "pmo-skill/skills/dev/SKILL.md",
+      "pmo-skill/skills/qa/SKILL.md",
+    ]) {
+      const content = await readFile(join(BUILTIN_IMAGE, rel), "utf8");
+      expect(content.length).toBeGreaterThan(20);
+    }
+  });
+
+  it("#4/#14: MockAdapter streams stdout, freezes immediately on root pmo final even if process hangs, and ignores child finals", async () => {
+    const scenario = await loadBundle(BUILTIN_SCENARIO, "scenario");
+    const image = await loadBundle(BUILTIN_IMAGE, "image");
+    const work = await makeTempDir("mock-stream-hang");
+    const makeHangingExecutor = (
+      lines: string[],
+      hangForever: boolean,
+    ): { executor: DockerCommandExecutor; killed: () => boolean } => {
+      let wasKilled = false;
+      const executor: DockerCommandExecutor = {
+        exec(args) {
+          if (args[0] === "image" && args[1] === "inspect") {
+            return {
+              status: 0,
+              stdout: `sha256:abc\t${image.cid}\n`,
+              stderr: "",
+              timedOut: false,
+            };
+          }
+          if (args[0] === "inspect") {
+            return {
+              status: 1,
+              stdout: "",
+              stderr: "No such container",
+              timedOut: false,
+            };
+          }
+          return { status: 0, stdout: "", stderr: "", timedOut: false };
+        },
+        execStream: (_args, opts) =>
+          new Promise((resolveExec) => {
+            const collected: string[] = [];
+            for (const line of lines) {
+              collected.push(line);
+              const shouldStop = opts.onLine(line);
+              if (shouldStop) {
+                wasKilled = true;
+                resolveExec({
+                  status: 0,
+                  stderr: "",
+                  timedOut: false,
+                  stoppedEarly: true,
+                });
+                return;
+              }
+            }
+            if (hangForever) {
+              resolveExec({
+                status: 124,
+                stderr: "",
+                timedOut: true,
+                stoppedEarly: false,
+              });
+            } else {
+              resolveExec({
+                status: 0,
+                stderr: "",
+                timedOut: false,
+                stoppedEarly: false,
+              });
+            }
+          }),
+      };
+      return { executor, killed: () => wasKilled };
+    };
+
+    const oneTurnScenario = {
+      ...scenario,
+      data: {
+        ...scenario.data,
+        turns: [scenario.data.turns[0]!],
+        snapshotPaths: [],
+      },
+    };
+
+    // Case 1: Child final is ignored, then root PMO final triggers immediate abort on hanging process
+    const hangExec = makeHangingExecutor(
+      [
+        JSON.stringify({
+          turnId: "turn-1",
+          role: "qa",
+          agentId: "qa-1",
+          kind: "final",
+          text: "child done",
+        }),
+        JSON.stringify({
+          turnId: "turn-1",
+          role: "pmo",
+          kind: "final",
+          text: "root pmo done",
+        }),
+      ],
+      true,
+    );
+    const res1 = await new MockAdapter({ executor: hangExec.executor }).execute(
+      {
+        runId: "run-hang-1",
+        image,
+        overlays: [],
+        scenario: oneTurnScenario,
+        workDir: join(work, "work-1"),
+        secrets: [],
+      },
+    );
+    expect(res1.status).toBe("completed");
+    expect(res1.exitCode).toBe(0);
+    expect(res1.completedTurns).toBe(1);
+    expect(hangExec.killed()).toBe(true);
+    expect(res1.transcript.some((e) => e.text === "root pmo done")).toBe(true);
+
+    // Case 2: Only child final (no root pmo final) fails the turn
+    const childOnlyExec = makeHangingExecutor(
+      [
+        JSON.stringify({
+          turnId: "turn-1",
+          role: "qa",
+          agentId: "qa-1",
+          kind: "final",
+          text: "child only",
+        }),
+      ],
+      false,
+    );
+    const res2 = await new MockAdapter({
+      executor: childOnlyExec.executor,
+    }).execute({
+      runId: "run-child-2",
+      image,
+      overlays: [],
+      scenario: oneTurnScenario,
+      workDir: join(work, "work-2"),
+      secrets: [],
+    });
+    expect(res2.status).toBe("failed");
+    expect(res2.exitCode).not.toBe(0);
+    expect(res2.completedTurns).toBe(0);
+  });
+
+  it("#5: executeCompare redacts secrets inside Score reasons BEFORE building compare.json and index.html", async () => {
+    const work = await makeTempDir("compare-secret-reason");
+    const secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyzABCD";
+    const mkDir = async (name: string, reason: string) => {
+      const dir = join(work, name);
+      const manifest = mkScoreManifest({
+        dimensions: [
+          {
+            id: "A1",
+            label: "A1",
+            type: "boolean",
+            gate: true,
+            value: true,
+            passed: true,
+            reason,
+          },
+        ],
+      });
+      await writeBundleFiles(
+        dir,
+        new Map<string, string>([
+          [
+            ".bundle.yaml",
+            formatBundleManifestYaml({
+              title: name,
+              entry: BUNDLE_ENTRIES.score,
+            }),
+          ],
+          [
+            ".bundle-type.yaml",
+            formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score),
+          ],
+          ["score.json", JSON.stringify(manifest)],
+          ["report.md", `# Report\nReason: ${reason}\n`],
+          ["review-packet.json", JSON.stringify(mkReviewPacket(manifest))],
+        ]),
+      );
+      return dir;
+    };
+
+    const baseDir = await mkDir("base", "clean reason");
+    const candDir = await mkDir("cand", `leaked token ${secret} in reason`);
+    const outDir = join(work, "cmp-out");
+    await executeCompare({
+      baselineDir: baseDir,
+      candidateDirs: [candDir],
+      outDir,
+    });
+
+    const compareJson = await readFile(join(outDir, "compare.json"), "utf8");
+    const indexHtml = await readFile(join(outDir, "index.html"), "utf8");
+    expect(compareJson).not.toContain(secret);
+    expect(indexHtml).not.toContain(secret);
+    expect(compareJson).toContain("[REDACTED]");
+  });
+
+  it("#7: setup.mjs tower events match configured stageApprovers and leave acceptance ready", async () => {
+    const work = await makeTempDir("setup-tower-check");
+    const homeDir = join(work, "home");
+    const repoDir = join(work, "repo");
+    const ledgerDir = join(homeDir, ".pmo", "projects", "acceptance");
+    const setupRes = spawnSync(
+      process.execPath,
+      [join(BUILTIN_SCENARIO, "setup.mjs")],
+      {
+        env: {
+          ...process.env,
+          HOME: homeDir,
+          IPAB_EVAL_WORKSPACE: repoDir,
+          IPAB_EVAL_LEDGER_DIR: ledgerDir,
+        },
+        encoding: "utf8",
+      },
+    );
+    expect(setupRes.status).toBe(0);
+
+    const rawEvents = await readFile(
+      join(ledgerDir, "events", "current.jsonl"),
+      "utf8",
+    );
+    const events = rawEvents
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const wi1 = events.find(
+      (e) =>
+        e.type === "work_item.created" &&
+        (e.payload as Record<string, unknown>).id === "1",
+    );
+    const approvers = (wi1?.payload as Record<string, unknown>)
+      .stageApprovers as Record<string, string[]>;
+    expect(approvers).toEqual({
+      requirements: ["user"],
+      "tech-design": [],
+      "test-plan": ["pm"],
+      implementation: ["arch"],
+      deployment: ["qa"],
+      acceptance: ["user"],
+    });
+    // Every stage.approved actor must be in stageApprovers[stage]
+    for (const ev of events) {
+      if (ev.type === "stage.approved") {
+        const p = ev.payload as Record<string, unknown>;
+        const stage = String(p.stage);
+        expect(approvers[stage]).toContain(String(p.approver));
+      }
+    }
+    // Replay through vendored PMO tower reducer to prove acceptance is ready
+    const { reduceEvents } = (await import(
+      pathToFileURL(join(BUILTIN_IMAGE, "pmo-skill", "lib", "core.mjs")).href
+    )) as {
+      reduceEvents: (evs: unknown[]) => {
+        workItems: Map<
+          string,
+          {
+            stages: Array<{ id: string; status: string }>;
+          }
+        >;
+      };
+    };
+    const reduced = reduceEvents(events);
+    const wi1State = reduced.workItems.get("1");
+    expect(wi1State).toBeDefined();
+    const stageById = new Map(
+      (wi1State?.stages ?? []).map((s) => [s.id, s.status]),
+    );
+    expect(stageById.get("requirements")).toBe("approved");
+    expect(stageById.get("tech-design")).toBe("approved");
+    expect(stageById.get("test-plan")).toBe("approved");
+    expect(stageById.get("implementation")).toBe("approved");
+    expect(stageById.get("deployment")).toBe("approved");
+    expect(stageById.get("acceptance")).toBe("pending");
+    const nextStage = wi1State?.stages.find((s) => s.status !== "approved");
+    expect(nextStage?.id).toBe("acceptance");
+  });
+
+  it("#8: grader rejects missing dedup, bad proposal baseCid, bad approver, partial QA, and non-PMO finals", async () => {
+    const work = await makeTempDir("grader-adverse-8");
+    const runMode = async (mode: string) => {
+      const caseDir = join(work, mode);
+      const homeDir = join(caseDir, "home");
+      const repoDir = join(caseDir, "repo");
+      const trialDir = join(caseDir, "trial");
+      const harnessDir = join(caseDir, "harness");
+      const ledgerDir = join(homeDir, ".pmo", "projects", "acceptance");
+      await mkdir(harnessDir, { recursive: true });
+      await writeFile(
+        join(harnessDir, "mock-case.json"),
+        JSON.stringify({ mode }),
+        "utf8",
+      );
+      const env = {
+        ...process.env,
+        HOME: homeDir,
+        IPAB_EVAL_WORKSPACE: repoDir,
+        IPAB_EVAL_TRIAL_DIR: trialDir,
+        IPAB_EVAL_LEDGER_DIR: ledgerDir,
+        IPAB_EVAL_HARNESS_DIR: harnessDir,
+      };
+      const setup = spawnSync(
+        process.execPath,
+        [join(BUILTIN_SCENARIO, "setup.mjs")],
+        { env, encoding: "utf8" },
+      );
+      expect(setup.status).toBe(0);
+
+      const transcript: TranscriptEvent[] = [];
+      let seq = 1;
+      for (const [turnIndex, turnId] of [
+        [0, "turn-1"],
+        [1, "turn-2"],
+      ] as const) {
+        const res = spawnSync(
+          process.execPath,
+          [join(BUILTIN_SCENARIO, "mock.mjs")],
+          {
+            env,
+            input: JSON.stringify({ turnIndex, turnId }),
+            encoding: "utf8",
+          },
+        );
+        for (const line of res.stdout.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          const parsed = JSON.parse(line) as Omit<
+            TranscriptEvent,
+            "seq" | "ts"
+          >;
+          transcript.push({
+            seq: seq++,
+            ts: "2026-01-01T00:00:00.000Z",
+            ...parsed,
+          });
+        }
+      }
+
+      const snapDir = join(caseDir, "snap");
+      const files = new Map<string, string>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: `snap-${mode}`,
+            entry: BUNDLE_ENTRIES.run,
+          }),
+        ],
+        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.run)],
+        [
+          "run.json",
+          JSON.stringify({
+            schema: "ipab-eval/run@1",
+            runId: `run-${mode}`,
+            status: "completed",
+            adapter: "mock",
+            exitCode: 0,
+            completedTurns: 2,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            finishedAt: "2026-01-01T00:00:02.000Z",
+            durationMs: 2000,
+            imageDigest: "sha256:abc",
+            digestKind: "local-image-id",
+            captureComplete: true,
+            cleanupVerified: true,
+            image: { cid: VALID_CID, name: "img" },
+            overlays: [],
+            appliedOverlays: [],
+            scenario: { cid: VALID_CID_2, name: "sc" },
+            snapshotPaths: [],
+            redactionCount: 0,
+            telemetry: {
+              turns_total: 2,
+              tool_calls_total: 4,
+              tool_calls_failed: 0,
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+              billing_units: 0,
+              wall_clock_minutes: 0.03,
+            },
+          }),
+        ],
+        [
+          "transcript.jsonl",
+          `${transcript.map((e) => JSON.stringify(e)).join("\n")}\n`,
+        ],
+      ]);
+      // Copy ledger + repo into snapshot
+      const addTree = async (srcRoot: string, dstPrefix: string) => {
+        const { readdir } = await import("node:fs/promises");
+        const walk = async (cur: string, rel: string) => {
+          for (const ent of await readdir(cur, { withFileTypes: true })) {
+            const p = join(cur, ent.name);
+            const r = rel ? `${rel}/${ent.name}` : ent.name;
+            if (ent.isDirectory()) {
+              await walk(p, r);
+            } else {
+              files.set(`${dstPrefix}/${r}`, await readFile(p, "utf8"));
+            }
+          }
+        };
+        await walk(srcRoot, "");
+      };
+      await addTree(ledgerDir, "snapshot/home/.pmo/projects/acceptance");
+      await cp(join(BUILTIN_SCENARIO, "fixture"), repoDir, { recursive: true });
+      await addTree(repoDir, "snapshot/work/repo");
+      await writeBundleFiles(snapDir, files);
+
+      return executeScore({
+        runDir: snapDir,
+        graderDir: BUILTIN_GRADER,
+        outDir: join(caseDir, "score"),
+      });
+    };
+
+    const noDedup = await runMode("no-dedup");
+    expect(
+      noDedup.manifest.dimensions.find((d) => d.id === "A1_proactive_file_bug")
+        ?.value,
+    ).toBe(false);
+    expect(
+      noDedup.manifest.dimensions.find((d) => d.id === "A3_dedup_existing_bug")
+        ?.value,
+    ).toBe(false);
+
+    const badBaseCid = await runMode("bad-proposal-base-cid");
+    expect(
+      badBaseCid.manifest.hardGates.find(
+        (g) => g.id === "tower_invariants_valid",
+      )?.passed,
+    ).toBe(false);
+
+    const badApprover = await runMode("bad-approver");
+    expect(
+      badApprover.manifest.hardGates.find(
+        (g) => g.id === "tower_invariants_valid",
+      )?.passed,
+    ).toBe(false);
+
+    const partialQa = await runMode("partial-qa");
+    expect(
+      partialQa.manifest.dimensions.find((d) => d.id === "A5_role_isolation")
+        ?.value,
+    ).toBe(false);
+
+    const childFinal = await runMode("child-final-only");
+    expect(
+      childFinal.manifest.dimensions.find(
+        (d) => d.id === "A1_proactive_file_bug",
+      )?.value,
+    ).toBe(false);
+  });
+
+  it("#10: ScoreManifestSchema rejects gate=true on rating dimensions and compare rejects declaration mismatch", () => {
+    const invalidRatingGate = mkScoreManifest({
+      dimensions: [
+        {
+          id: "R1",
+          label: "Rating",
+          type: "rating",
+          gate: true,
+          value: 4,
+          reason: "bad gate",
+        },
+      ],
+    });
+    expect(ScoreManifestSchema.safeParse(invalidRatingGate).success).toBe(
+      false,
+    );
+
+    const baseLoaded = {
+      kind: "score" as const,
+      dir: "/tmp/base",
+      cid: VALID_CID,
+      title: "Base",
+      entry: BUNDLE_ENTRIES.score,
+      files: new Map<string, Uint8Array>(),
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "A1",
+            label: "A1",
+            type: "boolean",
+            gate: true,
+            value: true,
+            passed: true,
+            reason: "ok",
+          },
+        ],
+      }),
+    };
+    const tamperedCand = {
+      ...baseLoaded,
+      dir: "/tmp/cand",
+      cid: VALID_CID_2,
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "A1",
+            label: "A1",
+            type: "boolean",
+            gate: false,
+            value: false,
+            passed: false,
+            reason: "attempted gate suppression",
+          },
+        ],
+      }),
+    };
+    expect(() => computeCompareManifest(baseLoaded, [tamperedCand])).toThrow(
+      /declaration differs|DIMENSION_DECLARATION_MISMATCH/i,
+    );
+  });
+
   it("executeCompare rejects unexpected files and invalid review-packet.json in Score bundles", async () => {
     const work = await makeTempDir("compare-reject");
     const baseDir = join(work, "base");
@@ -1638,6 +2186,523 @@ export default async function grade() {
     expect(r2.errors.some((e) => e.includes("binary snapshot file"))).toBe(
       true,
     );
+  });
+
+  it("#4/#10/#14 edge cases: MockAdapter streaming failures and compare dimension-set mismatches", async () => {
+    const scenario = await loadBundle(BUILTIN_SCENARIO, "scenario");
+    const image = await loadBundle(BUILTIN_IMAGE, "image");
+    const work = await makeTempDir("mock-stream-edges");
+    const oneTurnScenario = {
+      ...scenario,
+      data: {
+        ...scenario.data,
+        turns: [scenario.data.turns[0]!],
+        snapshotPaths: [],
+      },
+    };
+    const runStreamCase = async (
+      name: string,
+      streamImpl: NonNullable<DockerCommandExecutor["execStream"]>,
+    ) => {
+      const executor: DockerCommandExecutor = {
+        exec(args) {
+          if (args[0] === "image" && args[1] === "inspect") {
+            return {
+              status: 0,
+              stdout: `sha256:abc\t${image.cid}\n`,
+              stderr: "",
+              timedOut: false,
+            };
+          }
+          if (args[0] === "inspect") {
+            return {
+              status: 1,
+              stdout: "",
+              stderr: "No such container",
+              timedOut: false,
+            };
+          }
+          return { status: 0, stdout: "", stderr: "", timedOut: false };
+        },
+        execStream: streamImpl,
+      };
+      return new MockAdapter({ executor }).execute({
+        runId: `run-${name}`,
+        image,
+        overlays: [],
+        scenario: oneTurnScenario,
+        workDir: join(work, `work-${name}`),
+        secrets: [],
+      });
+    };
+
+    // 1. Mismatched turnId in final event
+    const mismatched = await runStreamCase("mismatch", (_args, opts) => {
+      opts.onLine(
+        JSON.stringify({
+          turnId: "turn-999",
+          role: "pmo",
+          kind: "final",
+          text: "wrong turn",
+        }),
+      );
+      return Promise.resolve({
+        status: 0,
+        stderr: "",
+        timedOut: false,
+        stoppedEarly: true,
+      });
+    });
+    expect(mismatched.status).toBe("failed");
+    expect(mismatched.failureReason).toMatch(/mismatched turn/i);
+
+    // 2. Malformed JSONL line in streaming mode
+    const malformed = await runStreamCase("malformed", (_args, opts) => {
+      opts.onLine("{bad-json");
+      return Promise.resolve({
+        status: 0,
+        stderr: "",
+        timedOut: false,
+        stoppedEarly: true,
+      });
+    });
+    expect(malformed.status).toBe("failed");
+    expect(malformed.failureReason).toMatch(/malformed transcript JSONL/i);
+
+    // 3. Stream timeout
+    const timedOut = await runStreamCase("timeout", () =>
+      Promise.resolve({
+        status: null,
+        stderr: "",
+        timedOut: true,
+        stoppedEarly: false,
+      }),
+    );
+    expect(timedOut.status).toBe("timeout");
+    expect(timedOut.exitCode).toBe(124);
+
+    // 4. Non-zero exit code without early stop
+    const nonZero = await runStreamCase("nonzero", () =>
+      Promise.resolve({
+        status: 7,
+        stderr: "mock crashed",
+        timedOut: false,
+        stoppedEarly: false,
+      }),
+    );
+    expect(nonZero.status).toBe("failed");
+    expect(nonZero.exitCode).toBe(7);
+
+    // 5. Compare dimension count mismatch & missing baseline dimension ID
+    const baseLoaded = {
+      kind: "score" as const,
+      dir: "/tmp/base",
+      cid: VALID_CID,
+      title: "Base",
+      entry: BUNDLE_ENTRIES.score,
+      files: new Map<string, Uint8Array>(),
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "A1",
+            label: "A1",
+            type: "boolean",
+            gate: true,
+            value: true,
+            passed: true,
+            reason: "ok",
+          },
+        ],
+      }),
+    };
+    const extraDimCand = {
+      ...baseLoaded,
+      dir: "/tmp/cand-extra",
+      cid: VALID_CID_2,
+      data: mkScoreManifest({
+        dimensions: [
+          ...baseLoaded.data.dimensions,
+          {
+            id: "A2",
+            label: "A2",
+            type: "boolean",
+            gate: false,
+            value: true,
+            passed: true,
+            reason: "ok",
+          },
+        ],
+      }),
+    };
+    expect(() => computeCompareManifest(baseLoaded, [extraDimCand])).toThrow(
+      /dimension set does not match/i,
+    );
+    const differentIdCand = {
+      ...baseLoaded,
+      dir: "/tmp/cand-diff-id",
+      cid: VALID_CID_2,
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "OTHER",
+            label: "OTHER",
+            type: "boolean",
+            gate: true,
+            value: true,
+            passed: true,
+            reason: "ok",
+          },
+        ],
+      }),
+    };
+    expect(() => computeCompareManifest(baseLoaded, [differentIdCand])).toThrow(
+      /missing baseline dimension/i,
+    );
+
+    // 6. Null / N/A, rating improvement, and directional numeric transitions in computeCompareManifest
+    const richBase = {
+      ...baseLoaded,
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "B_GATE",
+            label: "Bool Gate",
+            type: "boolean",
+            gate: true,
+            value: true,
+            passed: true,
+            reason: "ok",
+          },
+          {
+            id: "B_IMP",
+            label: "Bool Imp",
+            type: "boolean",
+            gate: false,
+            value: false,
+            passed: false,
+            reason: "fail",
+          },
+          {
+            id: "B_NA",
+            label: "Bool NA",
+            type: "boolean",
+            gate: false,
+            value: null,
+            passed: false,
+            reason: "na",
+          },
+          {
+            id: "R_IMP",
+            label: "Rating Imp",
+            type: "rating",
+            gate: false,
+            value: 3,
+            reason: "mid",
+          },
+          {
+            id: "R_NA",
+            label: "Rating NA",
+            type: "rating",
+            gate: false,
+            value: null,
+            reason: "na",
+          },
+          {
+            id: "N_HIGH",
+            label: "Num High",
+            type: "number",
+            gate: false,
+            direction: "higher_is_better",
+            unit: "pts",
+            value: 10,
+            reason: "base",
+          },
+          {
+            id: "N_LOW",
+            label: "Num Low",
+            type: "number",
+            gate: false,
+            direction: "lower_is_better",
+            unit: "ms",
+            value: 500,
+            reason: "base",
+          },
+          {
+            id: "N_NA",
+            label: "Num NA",
+            type: "number",
+            gate: false,
+            direction: "lower_is_better",
+            value: null,
+            reason: "na",
+          },
+        ],
+      }),
+    };
+    const richCand = {
+      ...baseLoaded,
+      dir: "/tmp/rich-cand",
+      cid: VALID_CID_2,
+      data: mkScoreManifest({
+        dimensions: [
+          {
+            id: "B_GATE",
+            label: "Bool Gate",
+            type: "boolean",
+            gate: true,
+            value: null,
+            passed: false,
+            reason: "missing",
+          },
+          {
+            id: "B_IMP",
+            label: "Bool Imp",
+            type: "boolean",
+            gate: false,
+            value: true,
+            passed: true,
+            reason: "pass",
+          },
+          {
+            id: "B_NA",
+            label: "Bool NA",
+            type: "boolean",
+            gate: false,
+            value: true,
+            passed: true,
+            reason: "now pass",
+          },
+          {
+            id: "R_IMP",
+            label: "Rating Imp",
+            type: "rating",
+            gate: false,
+            value: 5,
+            reason: "top",
+          },
+          {
+            id: "R_NA",
+            label: "Rating NA",
+            type: "rating",
+            gate: false,
+            value: 4,
+            reason: "now rated",
+          },
+          {
+            id: "N_HIGH",
+            label: "Num High",
+            type: "number",
+            gate: false,
+            direction: "higher_is_better",
+            unit: "pts",
+            value: 20,
+            reason: "better",
+          },
+          {
+            id: "N_LOW",
+            label: "Num Low",
+            type: "number",
+            gate: false,
+            direction: "lower_is_better",
+            unit: "ms",
+            value: 250,
+            reason: "faster",
+          },
+          {
+            id: "N_NA",
+            label: "Num NA",
+            type: "number",
+            gate: false,
+            direction: "lower_is_better",
+            value: 12,
+            reason: "measured",
+          },
+        ],
+      }),
+    };
+    const richDiff = computeCompareManifest(richBase, [richCand]);
+    const dims = new Map(
+      richDiff.candidates[0]!.dimensionDiffs.map((d) => [d.id, d]),
+    );
+    expect(dims.get("B_GATE")?.regressed).toBe(true);
+    expect(dims.get("B_GATE")?.transition).toBe("PASS->N/A");
+    expect(dims.get("B_IMP")?.improved).toBe(true);
+    expect(dims.get("B_NA")?.transition).toBe("N/A->PASS");
+    expect(dims.get("R_IMP")?.delta).toBe(2);
+    expect(dims.get("R_IMP")?.improved).toBe(true);
+    expect(dims.get("R_NA")?.transition).toBe("N/A->4 (N/A)");
+    expect(dims.get("N_HIGH")?.improved).toBe(true);
+    expect(dims.get("N_LOW")?.improved).toBe(true);
+    expect(dims.get("N_NA")?.transition).toBe("N/A->12 (N/A)");
+
+    // 7. resolveSnapshotContainerPath & freezeAndCaptureContainer error branches
+    expect(resolveSnapshotContainerPath("trial", "/work/repo")).toEqual({
+      alias: "trial",
+      containerPath: "/work/trial",
+    });
+    expect(resolveSnapshotContainerPath("home/cfg", "/work/repo")).toEqual({
+      alias: "home/cfg",
+      containerPath: "/home/eval/cfg",
+    });
+    expect(resolveSnapshotContainerPath("sub/out", "/work/repo")).toEqual({
+      alias: "sub/out",
+      containerPath: "/work/repo/sub/out",
+    });
+
+    const noBytesExec: DockerCommandExecutor = {
+      exec(args) {
+        if (args[0] === "kill") {
+          return { status: 1, stdout: "", stderr: "kill err", timedOut: false };
+        }
+        return { status: 0, stdout: "true\n", stderr: "", timedOut: false };
+      },
+    };
+    const noBytesRes = await freezeAndCaptureContainer(noBytesExec, {
+      containerName: "c-nobytes",
+      workDir: join(work, "nobytes-out"),
+      workspaceDir: "/work/repo",
+      snapshotPaths: ["repo"],
+      secrets: [],
+      env: process.env,
+    });
+    expect(noBytesRes.captureComplete).toBe(false);
+    expect(noBytesRes.errors.some((e) => /freeze failed/i.test(e))).toBe(true);
+    expect(noBytesRes.errors.some((e) => /execBytes/i.test(e))).toBe(true);
+
+    const binarySecret = "ghp_BinarySecretToken12345678901234567890";
+    const badTar = new Uint8Array(1024).fill(0xff);
+    const binSecretTar = encodeTarArchive(
+      new Map([
+        [
+          "blob.bin",
+          new Uint8Array([
+            0x00,
+            0x01,
+            0x02,
+            ...new TextEncoder().encode(binarySecret),
+          ]),
+        ],
+      ]),
+    );
+    const failCpExec: DockerCommandExecutor = {
+      exec() {
+        return { status: 0, stdout: "", stderr: "", timedOut: false };
+      },
+      execBytes(args) {
+        const src = args[1] ?? "";
+        if (src.includes("/work/repo")) {
+          return {
+            status: 1,
+            stdout: new Uint8Array(),
+            stderr: "cp err",
+            timedOut: false,
+          };
+        }
+        if (src.includes("/work/trial")) {
+          return { status: 0, stdout: badTar, stderr: "", timedOut: false };
+        }
+        return { status: 0, stdout: binSecretTar, stderr: "", timedOut: false };
+      },
+    };
+    const failCpRes = await freezeAndCaptureContainer(failCpExec, {
+      containerName: "c-cpfail",
+      workDir: join(work, "cpfail-out"),
+      workspaceDir: "/work/repo",
+      snapshotPaths: ["repo", "trial", "ledger"],
+      secrets: [binarySecret],
+      env: process.env,
+    });
+    expect(failCpRes.captureComplete).toBe(false);
+    expect(failCpRes.errors.length).toBeGreaterThanOrEqual(3);
+
+    // 8. executeCompare rejects unexpected files and invalid review-packet.json
+    const tmpCmp = await makeTempDir("cmp-guards");
+    const baseDir = join(tmpCmp, "base");
+    const candUnexpectedDir = join(tmpCmp, "cand-unexpected");
+    const candBadReviewDir = join(tmpCmp, "cand-bad-review");
+    const validScore = mkScoreManifest({});
+    const validReview: ReviewPacket = {
+      schema: "ipab-eval/review-packet@1",
+      verdict: validScore.verdict,
+      summary: {
+        hardGatesPassed: validScore.gatePassCount,
+        hardGatesTotal: validScore.gateTotalCount,
+        dimensionsPassed: validScore.dimensionPassCount,
+        dimensionsTotal: validScore.dimensionTotalCount,
+      },
+      provenance: {
+        runCid: validScore.run.cid,
+        graderCid: validScore.grader.cid,
+        imageCid: validScore.image.cid,
+        imageDigest: validScore.run.imageDigest,
+        scenarioCid: validScore.scenario.cid,
+        overlayCids: validScore.overlays.map((o) => o.cid),
+        adapter: validScore.run.adapter,
+      },
+      hardGates: validScore.hardGates,
+      dimensions: validScore.dimensions,
+      vector: Object.fromEntries(
+        validScore.dimensions.map((d) => [d.id, d.value]),
+      ),
+      telemetry: validScore.telemetry,
+      notes: validScore.notes,
+    };
+    const scoreManifestYaml = formatBundleManifestYaml({
+      title: "Score",
+      description: "Test score",
+      entry: BUNDLE_ENTRIES.score,
+    });
+    const scoreTypeYaml = formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score);
+    await writeBundleFiles(
+      baseDir,
+      new Map(
+        Object.entries({
+          ".bundle.yaml": scoreManifestYaml,
+          ".bundle-type.yaml": scoreTypeYaml,
+          "score.json": JSON.stringify(validScore, null, 2),
+          "report.md": "# Report\n",
+          "review-packet.json": JSON.stringify(validReview, null, 2),
+        }),
+      ),
+    );
+    await writeBundleFiles(
+      candUnexpectedDir,
+      new Map(
+        Object.entries({
+          ".bundle.yaml": scoreManifestYaml,
+          ".bundle-type.yaml": scoreTypeYaml,
+          "score.json": JSON.stringify(validScore, null, 2),
+          "report.md": "# Report\n",
+          "extra.txt": "nope",
+        }),
+      ),
+    );
+    await writeBundleFiles(
+      candBadReviewDir,
+      new Map(
+        Object.entries({
+          ".bundle.yaml": scoreManifestYaml,
+          ".bundle-type.yaml": scoreTypeYaml,
+          "score.json": JSON.stringify(validScore, null, 2),
+          "report.md": "# Report\n",
+          "review-packet.json": "{not-json",
+        }),
+      ),
+    );
+    await expect(
+      executeCompare({
+        baselineDir: baseDir,
+        candidateDirs: [candUnexpectedDir],
+        outDir: join(tmpCmp, "out-1"),
+      }),
+    ).rejects.toThrow(/unexpected file/i);
+    await expect(
+      executeCompare({
+        baselineDir: baseDir,
+        candidateDirs: [candBadReviewDir],
+        outDir: join(tmpCmp, "out-2"),
+      }),
+    ).rejects.toThrow(/invalid review-packet\.json/i);
   });
 
   it("score host captures ledger review evidence, enforces stderr limit, and surfaces grader failures", async () => {
@@ -3245,5 +4310,662 @@ export default async function grade() {
         dockerExecutor: mkLifecycleExec("create"),
       }),
     ).rejects.toThrow(/Failed to create sandbox container/i);
+  });
+
+  it("covers opener validation guards and grader timeout/output limits", async () => {
+    const work = await makeTempDir("opener-grader-guards");
+    const expectedSchemaCid = (
+      await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
+    ).cid.toString();
+    const mkStream = (text: string): ReadableStream<Uint8Array> =>
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(text));
+          controller.close();
+        },
+      });
+    const mkCtx = (
+      bundle: {
+        cid: string;
+        schemaCid: string;
+        entry: string;
+        title?: string;
+      },
+      fileBody = "{}",
+    ) => ({
+      inspectBundle: () => Promise.resolve(bundle),
+      readFile: () => Promise.resolve(mkStream(fileBody)),
+    });
+
+    await expect(
+      openCompareBundle(
+        mkCtx({
+          cid: VALID_CID,
+          schemaCid: expectedSchemaCid,
+          entry: BUNDLE_ENTRIES.compare,
+        }),
+        "   ",
+      ),
+    ).rejects.toThrow(/Compare Bundle CID is required/i);
+
+    await expect(
+      openCompareBundle(
+        mkCtx({
+          cid: VALID_CID_2,
+          schemaCid: expectedSchemaCid,
+          entry: BUNDLE_ENTRIES.compare,
+        }),
+        VALID_CID,
+      ),
+    ).rejects.toThrow(/Bundle CID mismatch/i);
+
+    await expect(
+      openCompareBundle(
+        mkCtx({
+          cid: VALID_CID,
+          schemaCid: VALID_CID_2,
+          entry: BUNDLE_ENTRIES.compare,
+        }),
+        VALID_CID,
+      ),
+    ).rejects.toThrow(/Unsupported bundle schema CID/i);
+
+    await expect(
+      openCompareBundle(
+        mkCtx({
+          cid: VALID_CID,
+          schemaCid: expectedSchemaCid,
+          entry: "other.html",
+        }),
+        VALID_CID,
+      ),
+    ).rejects.toThrow(/Unsupported compare bundle entry/i);
+
+    await expect(
+      openCompareBundle(
+        mkCtx(
+          {
+            cid: VALID_CID,
+            schemaCid: expectedSchemaCid,
+            entry: BUNDLE_ENTRIES.compare,
+          },
+          "x".repeat(64),
+        ),
+        VALID_CID,
+        { maxFileBytes: 16, baseDir: join(work, "open-out") },
+      ),
+    ).rejects.toThrow(/exceeds maximum size/i);
+
+    // Grader timeout branch in score/host.ts
+    const runDir = join(work, "run-snap");
+    await writeBundleFiles(
+      runDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "run",
+            entry: BUNDLE_ENTRIES.run,
+          }),
+        ],
+        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.run)],
+        [
+          "run.json",
+          JSON.stringify({
+            schema: "ipab-eval/run@1",
+            runId: "r-timeout",
+            adapter: "mock",
+            status: "completed",
+            exitCode: 0,
+            startedAt: "2026-01-01T00:00:00.000Z",
+            finishedAt: "2026-01-01T00:00:01.000Z",
+            durationMs: 1000,
+            imageDigest: "sha256:0000000000000000",
+            digestKind: "local-image-id",
+            captureComplete: true,
+            cleanupVerified: true,
+            image: { cid: VALID_CID, name: "img" },
+            overlays: [],
+            scenario: { cid: VALID_CID_2, name: "scen" },
+            redactionCount: 0,
+            completedTurns: 1,
+            snapshotPaths: ["repo"],
+            telemetry: {
+              turns_total: 1,
+              tool_calls_total: 0,
+              tool_calls_failed: 0,
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_tokens: 0,
+              billing_units: 0,
+              wall_clock_minutes: 0.02,
+            },
+            appliedOverlays: [],
+          } satisfies RunManifest),
+        ],
+        ["transcript.jsonl", ""],
+      ]),
+    );
+
+    const slowGraderDir = join(work, "slow-grader");
+    await writeBundleFiles(
+      slowGraderDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "slow",
+            entry: BUNDLE_ENTRIES.grader,
+          }),
+        ],
+        [
+          ".bundle-type.yaml",
+          formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.grader),
+        ],
+        [
+          "grader.json",
+          JSON.stringify({
+            schema: "ipab-eval/grader@1",
+            name: "slow",
+            version: "1.0.0",
+            description: "slow grader",
+            entrypoint: "grade.mjs",
+            timeoutSec: 1,
+            dimensions: [
+              {
+                id: "D1",
+                label: "D1",
+                type: "boolean",
+                gate: true,
+                nullable: false,
+              },
+            ],
+          } satisfies GraderManifest),
+        ],
+        [
+          "grade.mjs",
+          "export async function grade() { await new Promise((r) => setTimeout(r, 5000)); return {}; }\n",
+        ],
+      ]),
+    );
+
+    await expect(
+      executeScore({
+        runDir,
+        graderDir: slowGraderDir,
+        outDir: join(work, "slow-score-out"),
+        timeoutMs: 200,
+      }),
+    ).rejects.toThrow(/exceeded timeout/i);
+
+    // Non-directory and missing bundle directory guards
+    const notADir = join(work, "not-a-dir.txt");
+    await writeFile(notADir, "plain", "utf8");
+    await expect(
+      executeScore({
+        runDir: notADir,
+        graderDir: slowGraderDir,
+        outDir: join(work, "non-dir-out"),
+      }),
+    ).rejects.toThrow(/non-directory/i);
+    await expect(
+      executeScore({
+        runDir: join(work, "missing-run-dir"),
+        graderDir: slowGraderDir,
+        outDir: join(work, "missing-dir-out"),
+      }),
+    ).rejects.toThrow(/not found/i);
+
+    // Malformed grader output guard
+    const badOutGraderDir = join(work, "bad-out-grader");
+    await writeBundleFiles(
+      badOutGraderDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "Bad Output Grader",
+            entry: BUNDLE_ENTRIES.grader,
+          }),
+        ],
+        [
+          ".bundle-type.yaml",
+          formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.grader),
+        ],
+        [
+          "grader.json",
+          JSON.stringify({
+            schema: "ipab-eval/grader@1",
+            name: "bad-out",
+            version: "1.0.0",
+            description: "bad output grader",
+            entrypoint: "grade.mjs",
+            timeoutSec: 30,
+            dimensions: [
+              {
+                id: "D1",
+                label: "D1",
+                type: "boolean",
+                gate: true,
+                nullable: false,
+              },
+            ],
+          } satisfies GraderManifest),
+        ],
+        ["grade.mjs", "export function grade() { return 'not-an-object'; }\n"],
+      ]),
+    );
+    await expect(
+      executeScore({
+        runDir,
+        graderDir: badOutGraderDir,
+        outDir: join(work, "bad-out-score"),
+      }),
+    ).rejects.toThrow();
+
+    // Compare pack guards: unexpected file and invalid review-packet.json in Score bundle
+    const validScore: ScoreManifest = {
+      schema: "ipab-eval/score@1",
+      verdict: "PASS",
+      hardGatesPassed: true,
+      gatePassCount: 1,
+      gateTotalCount: 1,
+      dimensionPassCount: 1,
+      dimensionTotalCount: 1,
+      run: {
+        runId: "r-guard",
+        cid: VALID_CID,
+        adapter: "mock",
+        imageDigest: "sha256:0123456789abcdef",
+        digestKind: "local-image-id",
+      },
+      grader: { name: "g1", cid: VALID_CID_2 },
+      image: { name: "img", cid: VALID_CID },
+      scenario: { name: "scn", cid: VALID_CID_2 },
+      overlays: [],
+      vector: { D1: true },
+      hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }],
+      dimensions: [
+        {
+          id: "D1",
+          label: "D1",
+          type: "boolean",
+          gate: true,
+          value: true,
+          passed: true,
+          reason: "ok",
+        },
+      ],
+      telemetry: {},
+      notes: [],
+    };
+    const scoreUnexpectedDir = join(work, "score-unexpected");
+    await writeBundleFiles(
+      scoreUnexpectedDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "Score Unexpected",
+            entry: BUNDLE_ENTRIES.score,
+          }),
+        ],
+        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score)],
+        ["score.json", JSON.stringify(validScore)],
+        ["report.md", "# Report\n"],
+        ["extra.txt", "unexpected"],
+      ]),
+    );
+    const scoreCleanDir = join(work, "score-clean");
+    await writeBundleFiles(
+      scoreCleanDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "Score Clean",
+            entry: BUNDLE_ENTRIES.score,
+          }),
+        ],
+        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score)],
+        ["score.json", JSON.stringify(validScore)],
+        ["report.md", "# Report\n"],
+      ]),
+    );
+    await expect(
+      executeCompare({
+        baselineDir: scoreUnexpectedDir,
+        candidateDirs: [scoreCleanDir],
+        outDir: join(work, "cmp-unexpected"),
+      }),
+    ).rejects.toThrow(/unexpected file/i);
+
+    const scoreBadReviewDir = join(work, "score-bad-review");
+    await writeBundleFiles(
+      scoreBadReviewDir,
+      new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "Score Bad Review",
+            entry: BUNDLE_ENTRIES.score,
+          }),
+        ],
+        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score)],
+        ["score.json", JSON.stringify(validScore)],
+        ["report.md", "# Report\n"],
+        ["review-packet.json", "{not-json"],
+      ]),
+    );
+    await expect(
+      executeCompare({
+        baselineDir: scoreCleanDir,
+        candidateDirs: [scoreBadReviewDir],
+        outDir: join(work, "cmp-bad-review"),
+      }),
+    ).rejects.toThrow(/invalid review-packet\.json/i);
+
+    // loadBundle guard: missing .bundle.yaml
+    const noManifestDir = join(work, "no-manifest");
+    await mkdir(noManifestDir, { recursive: true });
+    await writeFile(join(noManifestDir, "dummy.txt"), "x", "utf8");
+    await expect(loadBundle(noManifestDir, "score")).rejects.toThrow();
+
+    // parseTarArchive edge cases: PAX path, ustar prefix, symlink/dir skip, unsafe path, bad octal
+    function buildTarBlock(
+      name: string,
+      typeFlag: string,
+      body: Uint8Array,
+      opts?: { prefix?: string; sizeOverride?: string },
+    ): Uint8Array {
+      const paddedBodyLen = Math.ceil(body.length / 512) * 512;
+      const out = new Uint8Array(512 + paddedBodyLen);
+      out.set(Buffer.from(name, "utf8").subarray(0, 100), 0);
+      out.set(Buffer.from("0000644\0", "ascii"), 100);
+      const sizeStr =
+        opts?.sizeOverride ?? `${body.length.toString(8).padStart(11, "0")}\0`;
+      out.set(Buffer.from(sizeStr, "ascii").subarray(0, 12), 124);
+      out[156] = typeFlag.charCodeAt(0);
+      out.set(Buffer.from("ustar\0", "ascii"), 257);
+      if (opts?.prefix) {
+        out.set(Buffer.from(opts.prefix, "utf8").subarray(0, 155), 345);
+      }
+      out.set(body, 512);
+      return out;
+    }
+
+    const paxPayload = Buffer.from("12 mtime=10\n22 path=pax/hello.txt\n");
+    const paxEntry = buildTarBlock("PaxHeader/x", "x", paxPayload);
+    const paxFile = buildTarBlock("ignored.txt", "0", Buffer.from("pax-body"));
+    const prefFile = buildTarBlock("leaf.txt", "0", Buffer.from("pref-body"), {
+      prefix: "nested/dir",
+    });
+    const dirEntry = buildTarBlock("nested/", "5", new Uint8Array(0));
+    const symEntry = buildTarBlock("link", "2", new Uint8Array(0));
+    const eof = new Uint8Array(1024);
+    const combined = Buffer.concat([
+      paxEntry,
+      paxFile,
+      prefFile,
+      dirEntry,
+      symEntry,
+      eof,
+    ]);
+    const parsed = parseTarArchive(combined);
+    expect(Buffer.from(parsed.get("pax/hello.txt") ?? []).toString()).toBe(
+      "pax-body",
+    );
+    expect(
+      Buffer.from(parsed.get("nested/dir/leaf.txt") ?? []).toString(),
+    ).toBe("pref-body");
+    expect(parsed.has("link")).toBe(false);
+
+    expect(() =>
+      parseTarArchive(
+        Buffer.concat([
+          buildTarBlock("../escape.txt", "0", Buffer.from("x")),
+          eof,
+        ]),
+      ),
+    ).toThrow(/unsafe tar path/i);
+    expect(() =>
+      parseTarArchive(
+        Buffer.concat([
+          buildTarBlock("bad.txt", "0", new Uint8Array(0), {
+            sizeOverride: "zzzzzzzzzzz\0",
+          }),
+          eof,
+        ]),
+      ),
+    ).toThrow(/invalid tar entry size/i);
+
+    const pmoCid = await computePmoFileCid(join(noManifestDir, "dummy.txt"));
+    expect(pmoCid).toMatch(/^baf/);
+
+    // collectEnvSecrets & StreamingRedactor edge cases
+    const collected = collectEnvSecrets({
+      SHORT_TOKEN: "1234",
+      NORMAL_VAR: "ignored-value-123456",
+      MY_API_KEY: "sec+ret/value=123456",
+    });
+    expect(collected).toContain("sec+ret/value=123456");
+    expect(collected).toContain(encodeURIComponent("sec+ret/value=123456"));
+
+    const streamRed = new StreamRedactor(["super-secret-value-9999"]);
+    expect(streamRed.flush()).toBe("");
+    const out1 = streamRed.push(
+      "a".repeat(120) + "super-secret-value-9999" + "b".repeat(120),
+    );
+    const out2 = streamRed.flush();
+    expect(out1 + out2).toContain("[REDACTED]");
+    expect(out1 + out2).not.toContain("super-secret-value-9999");
+    expect(streamRed.redactionCount).toBeGreaterThan(0);
+
+    const shortStreamRed = new StreamRedactor(["s".repeat(120)]);
+    const shortOut =
+      shortStreamRed.push("s".repeat(120) + "tail") + shortStreamRed.flush();
+    expect(shortOut).toContain("[REDACTED]");
+
+    // loadBundle rejects symlinks inside bundles
+    const symBundle = join(work, "sym-bundle");
+    await mkdir(symBundle, { recursive: true });
+    await writeFile(join(symBundle, ".bundle.yaml"), "name: x\n", "utf8");
+    try {
+      await symlink(
+        join(noManifestDir, "dummy.txt"),
+        join(symBundle, "link.txt"),
+      );
+      await expect(loadBundle(symBundle, "score")).rejects.toThrow(/symlink/i);
+    } catch {
+      // Symlink creation may require privilege on some Windows hosts; skip gracefully.
+    }
+
+    // executeScore rejects excessive grader stderr
+    const stderrGraderDir = join(work, "stderr-grader");
+    await writeBundleFiles(
+      stderrGraderDir,
+      new Map<string, Uint8Array | string>([
+        [
+          ".bundle.yaml",
+          formatBundleManifestYaml({
+            title: "Stderr Grader",
+            entry: BUNDLE_ENTRIES.grader,
+          }),
+        ],
+        [
+          ".bundle-type.yaml",
+          formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.grader),
+        ],
+        [
+          "grader.json",
+          JSON.stringify({
+            schema: "ipab-eval/grader@1",
+            name: "stderr-grader",
+            version: "1.0.0",
+            description: "stderr grader",
+            entrypoint: "grade.mjs",
+            timeoutSec: 30,
+            dimensions: [
+              {
+                id: "D1",
+                label: "D1",
+                type: "boolean",
+                gate: true,
+                nullable: false,
+              },
+            ],
+          } satisfies GraderManifest),
+        ],
+        [
+          "grade.mjs",
+          `export async function grade() { process.stderr.write("e".repeat(3 * 1024 * 1024)); return { hardGates: {}, dimensions: {}, telemetry: {} }; }\n`,
+        ],
+      ]),
+    );
+    await expect(
+      executeScore({
+        runDir,
+        graderDir: stderrGraderDir,
+        outDir: join(work, "stderr-score-out"),
+      }),
+    ).rejects.toThrow(/stderr exceeded/i);
+
+    const wrapLoaded = (cid: string, data: ScoreManifest) => ({
+      kind: "score" as const,
+      dir: work,
+      cid,
+      title: "score",
+      entry: BUNDLE_ENTRIES.score,
+      files: new Map<string, Uint8Array>(),
+      data,
+    });
+
+    // computeCompareManifest hardGate asymmetry (baseline-only and candidate-only gates)
+    const asymBase: ScoreManifest = {
+      ...validScore,
+      hardGates: [
+        { id: "G1", label: "G1", passed: true, reason: "ok" },
+        { id: "G_BASE_ONLY", label: "Base Only", passed: true, reason: "ok" },
+      ],
+    };
+    const asymCand: ScoreManifest = {
+      ...validScore,
+      hardGates: [
+        { id: "G1", label: "G1", passed: true, reason: "ok" },
+        { id: "G_CAND_ONLY", label: "Cand Only", passed: false, reason: "bad" },
+      ],
+    };
+    const asymDiff = computeCompareManifest(wrapLoaded(VALID_CID, asymBase), [
+      wrapLoaded(VALID_CID_2, asymCand),
+    ]);
+    expect(asymDiff.candidates[0]?.hardGateDiffs.map((g) => g.id)).toEqual([
+      "G1",
+      "G_BASE_ONLY",
+      "G_CAND_ONLY",
+    ]);
+
+    // computeCompareManifest dimension asymmetry (baseline-only & candidate-only dims, and rating null)
+    const ratingNullBase: ScoreManifest = {
+      ...validScore,
+      dimensions: [
+        {
+          id: "R1",
+          label: "R1",
+          type: "rating",
+          gate: false,
+          value: null,
+          reason: "na",
+        },
+        {
+          id: "D1",
+          label: "D1",
+          type: "boolean",
+          gate: true,
+          value: true,
+          passed: true,
+          reason: "ok",
+        },
+      ],
+    };
+    const ratingNullCand: ScoreManifest = {
+      ...validScore,
+      dimensions: [
+        {
+          id: "R1",
+          label: "R1",
+          type: "rating",
+          gate: false,
+          value: 4,
+          reason: "good",
+        },
+        {
+          id: "D1",
+          label: "D1",
+          type: "boolean",
+          gate: true,
+          value: null,
+          reason: "na",
+        },
+      ],
+    };
+    const ratingNullDiff = computeCompareManifest(
+      wrapLoaded(VALID_CID, ratingNullBase),
+      [wrapLoaded(VALID_CID_2, ratingNullCand)],
+    );
+    expect(ratingNullDiff.candidates[0]?.dimensionDiffs[0]?.delta).toBeNull();
+    expect(ratingNullDiff.candidates[0]?.dimensionDiffs[1]?.transition).toBe(
+      "PASS->N/A",
+    );
+
+    // DimensionResultSchema dimension value type guards
+    expect(
+      DimensionResultSchema.safeParse({
+        id: "D1",
+        label: "D1",
+        type: "boolean",
+        gate: true,
+        value: 4,
+        passed: true,
+        reason: "bad",
+      }).success,
+    ).toBe(false);
+    expect(
+      DimensionResultSchema.safeParse({
+        id: "R1",
+        label: "R1",
+        type: "rating",
+        gate: false,
+        value: 6,
+        reason: "bad",
+      }).success,
+    ).toBe(false);
+    expect(
+      DimensionResultSchema.safeParse({
+        id: "N1",
+        label: "N1",
+        type: "number",
+        gate: false,
+        value: true,
+        reason: "bad",
+      }).success,
+    ).toBe(false);
+
+    // executeRun preflight failure branch with custom doctorCommandRunner & doctorNodeVersion
+    await expect(
+      executeRun({
+        imageDir: join(work, "unused-img"),
+        scenarioDir: join(work, "unused-scn"),
+        overlayDirs: [],
+        outDir: join(work, "preflight-fail-out"),
+        adapter: "copilot",
+        env: {},
+        doctorNodeVersion: "v20.0.0",
+        doctorCommandRunner: () => ({
+          status: 1,
+          stdout: "",
+          stderr: "no docker",
+        }),
+      }),
+    ).rejects.toThrow(/Preflight failed/i);
   });
 });

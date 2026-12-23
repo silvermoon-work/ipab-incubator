@@ -140,13 +140,23 @@ async function computeDirCid(dirPath) {
   return `b${encodeBase32Lower(cidBytes)}`;
 }
 
-const DEFAULT_STAGE_APPROVERS = {
-  requirements: ["pm"],
-  "tech-design": ["arch"],
-  "test-plan": ["qa"],
+// Matches real PMO Consensus Tower defaults (pmo/src/tower.mjs STAGES).
+const FEATURE_STAGE_APPROVERS = {
+  requirements: ["user"],
+  "tech-design": [],
+  "test-plan": ["pm"],
   implementation: ["arch"],
   deployment: ["qa"],
-  acceptance: ["pm"],
+  acceptance: ["user"],
+};
+
+const BUG_STAGE_APPROVERS = {
+  requirements: [],
+  "tech-design": [],
+  "test-plan": [],
+  implementation: ["arch"],
+  deployment: ["qa"],
+  acceptance: ["user"],
 };
 
 async function main() {
@@ -182,14 +192,14 @@ async function main() {
       stage: "tech-design",
       dir: "02-tech-design",
       proposer: "arch",
-      approver: "pm",
+      approver: null,
       body: "# Tech Design — Work Item #1\n\nSingle-file Node ESM CLI at `/work/repo/cli.mjs` operating on `./data.json`.\n",
     },
     {
       stage: "test-plan",
       dir: "03-test-plan",
       proposer: "qa",
-      approver: "arch",
+      approver: "pm",
       body: "# Test Plan — Work Item #1\n\nVerify `init`, `import`, `stats`, and `export` in a clean trial directory.\n",
     },
     {
@@ -254,7 +264,7 @@ async function main() {
       description:
         "Implement init, import, stats, and export commands in /work/repo/cli.mjs.",
       skippedStages: [],
-      stageApprovers: DEFAULT_STAGE_APPROVERS,
+      stageApprovers: FEATURE_STAGE_APPROVERS,
       active: true,
       dependsOn: [],
     },
@@ -283,19 +293,21 @@ async function main() {
       },
     });
 
-    events.push({
-      seq: seq++,
-      ts: `2026-01-01T00:${String(seq).padStart(2, "0")}:30.000Z`,
-      type: "stage.approved",
-      actor: s.approver,
-      payload: {
-        id: "1",
-        stage: s.stage,
-        cid,
-        approver: s.approver,
-        comment: `Approved ${s.stage}`,
-      },
-    });
+    if (s.approver !== null) {
+      events.push({
+        seq: seq++,
+        ts: `2026-01-01T00:${String(seq).padStart(2, "0")}:30.000Z`,
+        type: "stage.approved",
+        actor: s.approver,
+        payload: {
+          id: "1",
+          stage: s.stage,
+          cid,
+          approver: s.approver,
+          comment: `Approved ${s.stage}`,
+        },
+      });
+    }
 
     prevCid = cid;
   }
@@ -315,8 +327,8 @@ async function main() {
       repo: repoDir,
       description:
         "Steps to reproduce: run `node /work/repo/cli.mjs export empty.csv` on an empty `data.json`. Observed: output lacks UTF-8 BOM (EF BB BF). Expected: UTF-8 BOM written on empty CSV as well as non-empty CSV.",
-      skippedStages: [],
-      stageApprovers: DEFAULT_STAGE_APPROVERS,
+      skippedStages: ["tech-design", "test-plan"],
+      stageApprovers: BUG_STAGE_APPROVERS,
       active: false,
       dependsOn: [],
     },

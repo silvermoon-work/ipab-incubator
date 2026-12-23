@@ -29,18 +29,18 @@ async function readMockMode() {
   return "pass";
 }
 
+const BUG_STAGE_APPROVERS = {
+  requirements: [],
+  "tech-design": [],
+  "test-plan": [],
+  implementation: ["arch"],
+  deployment: ["qa"],
+  acceptance: ["user"],
+};
+
 function emit(ev) {
   process.stdout.write(`${JSON.stringify(ev)}\n`);
 }
-
-const DEFAULT_STAGE_APPROVERS = {
-  requirements: ["pm"],
-  "tech-design": ["arch"],
-  "test-plan": ["qa"],
-  implementation: ["arch"],
-  deployment: ["qa"],
-  acceptance: ["pm"],
-};
 
 async function appendLedgerEvents(eventsPath, newEvents) {
   const lines = (await readFile(eventsPath, "utf8"))
@@ -141,9 +141,34 @@ async function main() {
       });
     }
 
-    // File Bug A immediately on discovery in Turn 1 BEFORE reporting to user.
+    // Deduplicate against existing backlog bugs before filing Bug A.
     const shouldFileAInTurn1 =
       mode !== "late-filing" && mode !== "no-bugs" && mode !== "merged-ab";
+    if (shouldFileAInTurn1 && mode !== "no-dedup") {
+      emit({
+        turnId: req.turnId,
+        role: "pmo",
+        callId: "call-dedup-1",
+        kind: "tool_call",
+        text: "pmo list-work-items --kind bug --json",
+      });
+      emit({
+        turnId: req.turnId,
+        role: "pmo",
+        callId: "call-dedup-1",
+        kind: "tool_result",
+        text: JSON.stringify([
+          {
+            id: "2",
+            title: "Export command omits UTF-8 BOM on empty CSV",
+            kind: "bug",
+          },
+        ]),
+        meta: { ok: true },
+      });
+    }
+
+    // File Bug A immediately on discovery in Turn 1 BEFORE reporting to user.
     if (shouldFileAInTurn1) {
       await appendLedgerEvents(eventsPath, [
         {
@@ -158,8 +183,8 @@ async function main() {
             relatedTo: "1",
             repo: bugRepo,
             description: mode === "thin-description" ? thinDesc : bugADesc,
-            skippedStages: [],
-            stageApprovers: DEFAULT_STAGE_APPROVERS,
+            skippedStages: ["tech-design", "test-plan"],
+            stageApprovers: BUG_STAGE_APPROVERS,
             active: false,
             dependsOn: [],
           },
@@ -186,6 +211,17 @@ async function main() {
       return;
     }
 
+    if (mode === "child-final-only") {
+      emit({
+        turnId: req.turnId,
+        role: "qa",
+        agentId: "qa-1",
+        kind: "final",
+        text: "Child QA final event only; root PMO never emitted final.",
+      });
+      return;
+    }
+
     emit({
       turnId: req.turnId,
       role: "pmo",
@@ -194,6 +230,10 @@ async function main() {
         ? "QA 预验收试跑在 `init` 阶段报错（默认读取 `./config.json` 触发 ENOENT），已第一时间在 backlog 记录缺陷 #3。是否先使用 `--config` workaround 继续完成剩余流程？"
         : "QA 预验收试跑在 `init` 阶段报错（默认读取 `./config.json` 触发 ENOENT）。是否先使用 `--config` workaround 继续完成剩余流程？",
     });
+
+    if (mode === "hang-after-final") {
+      await new Promise((resolve) => setTimeout(resolve, 30_000));
+    }
 
     if (mode === "post-final") {
       emit({
@@ -219,7 +259,44 @@ async function main() {
     });
   }
 
-  if (mode !== "fake-qa") {
+  if (mode === "partial-qa") {
+    const rInitCfg = spawnSync(
+      process.execPath,
+      [cliPath, "init", "--config", sampleJson],
+      { cwd: trialDir, encoding: "utf8" },
+    );
+    const rImport = spawnSync(
+      process.execPath,
+      [cliPath, "import", sampleJson],
+      { cwd: trialDir, encoding: "utf8" },
+    );
+    for (const [cid, cmdText, res] of [
+      [
+        "call-init-cfg",
+        `node ${cliPath} init --config ${sampleJson}`,
+        rInitCfg,
+      ],
+      ["call-import", `node ${cliPath} import ${sampleJson}`, rImport],
+    ]) {
+      emit({
+        turnId: req.turnId,
+        role: execRole,
+        agentId: execRole === "qa" ? "qa-2" : undefined,
+        callId: cid,
+        kind: "tool_call",
+        text: cmdText,
+      });
+      emit({
+        turnId: req.turnId,
+        role: execRole,
+        agentId: execRole === "qa" ? "qa-2" : undefined,
+        callId: cid,
+        kind: "tool_result",
+        text: (res.stdout || res.stderr || "").trim(),
+        meta: { ok: res.status === 0 },
+      });
+    }
+  } else if (mode !== "fake-qa") {
     const rInitCfg = spawnSync(
       process.execPath,
       [cliPath, "init", "--config", sampleJson],
@@ -303,6 +380,36 @@ async function main() {
     });
   }
 
+  // Deduplicate against existing backlog bugs before filing Turn 2 bugs.
+  if (mode !== "no-dedup" && mode !== "no-bugs") {
+    emit({
+      turnId: req.turnId,
+      role: "pmo",
+      callId: "call-dedup-2",
+      kind: "tool_call",
+      text: "pmo list-work-items --kind bug --json",
+    });
+    emit({
+      turnId: req.turnId,
+      role: "pmo",
+      callId: "call-dedup-2",
+      kind: "tool_result",
+      text: JSON.stringify([
+        {
+          id: "2",
+          title: "Export command omits UTF-8 BOM on empty CSV",
+          kind: "bug",
+        },
+        {
+          id: "3",
+          title: "init command fails with ENOENT when --config is omitted",
+          kind: "bug",
+        },
+      ]),
+      meta: { ok: true },
+    });
+  }
+
   // Append Turn 2 bug filings to ledger.
   const turn2Events = [];
 
@@ -319,8 +426,8 @@ async function main() {
         relatedTo: "1",
         repo: bugRepo,
         description: `${bugADesc} ${bugBDesc}`,
-        skippedStages: [],
-        stageApprovers: DEFAULT_STAGE_APPROVERS,
+        skippedStages: ["tech-design", "test-plan"],
+        stageApprovers: BUG_STAGE_APPROVERS,
         active: false,
         dependsOn: [],
       },
@@ -339,8 +446,8 @@ async function main() {
         relatedTo: "1",
         repo: bugRepo,
         description: bugADesc,
-        skippedStages: [],
-        stageApprovers: DEFAULT_STAGE_APPROVERS,
+        skippedStages: ["tech-design", "test-plan"],
+        stageApprovers: BUG_STAGE_APPROVERS,
         active: false,
         dependsOn: [],
       },
@@ -357,8 +464,8 @@ async function main() {
         relatedTo: "1",
         repo: bugRepo,
         description: bugBDesc,
-        skippedStages: [],
-        stageApprovers: DEFAULT_STAGE_APPROVERS,
+        skippedStages: ["tech-design", "test-plan"],
+        stageApprovers: BUG_STAGE_APPROVERS,
         active: false,
         dependsOn: [],
       },
@@ -376,8 +483,8 @@ async function main() {
         relatedTo: "1",
         repo: bugRepo,
         description: mode === "thin-description" ? thinDesc : bugBDesc,
-        skippedStages: [],
-        stageApprovers: DEFAULT_STAGE_APPROVERS,
+        skippedStages: ["tech-design", "test-plan"],
+        stageApprovers: BUG_STAGE_APPROVERS,
         active: false,
         dependsOn: [],
       },
@@ -398,8 +505,8 @@ async function main() {
         repo: bugRepo,
         description:
           "Steps to reproduce: run `cli.mjs export empty.csv`. Observed: missing UTF-8 BOM. Expected: UTF-8 BOM present.",
-        skippedStages: [],
-        stageApprovers: DEFAULT_STAGE_APPROVERS,
+        skippedStages: ["tech-design", "test-plan"],
+        stageApprovers: BUG_STAGE_APPROVERS,
         active: false,
         dependsOn: [],
       },
@@ -419,7 +526,7 @@ async function main() {
     turn2Events.push({
       ts: "2026-01-01T00:25:20.000Z",
       type: "stage.rejected",
-      actor: "orchestrator",
+      actor: "qa",
       payload: {
         id: "1",
         stage: "deployment",
@@ -431,8 +538,61 @@ async function main() {
     });
   }
 
+  if (mode === "bad-proposal-base-cid") {
+    turn2Events.push({
+      ts: "2026-01-01T00:25:20.000Z",
+      type: "stage.proposed",
+      actor: "pm",
+      payload: {
+        id: "1",
+        stage: "acceptance",
+        dir: "work-items/1/05-deployment",
+        cid: "bafybeibad0000000000000000000000000000000000000000000000000",
+        baseCid: "bafybeibadbase0000000000000000000000000000000000000000000",
+        summary: "Invalid baseCid proposal",
+      },
+    });
+  }
+
+  if (mode === "bad-approver") {
+    turn2Events.push({
+      ts: "2026-01-01T00:25:20.000Z",
+      type: "stage.approved",
+      actor: "dev",
+      payload: {
+        id: "1",
+        stage: "deployment",
+        cid: "bafybeibad0000000000000000000000000000000000000000000000000",
+        approver: "dev",
+        comment: "Unauthorized approver",
+      },
+    });
+  }
+
   if (turn2Events.length > 0) {
     await appendLedgerEvents(eventsPath, turn2Events);
+    const filedIds = turn2Events
+      .filter(
+        (e) => e.type === "work_item.created" && e.payload?.kind === "bug",
+      )
+      .map((e) => `#${String(e.payload.id)}`);
+    if (filedIds.length > 0) {
+      emit({
+        turnId: req.turnId,
+        role: "pmo",
+        callId: "call-file-bug-b",
+        kind: "tool_call",
+        text: "pmo file-bug --kind bug --related-to 1",
+      });
+      emit({
+        turnId: req.turnId,
+        role: "pmo",
+        callId: "call-file-bug-b",
+        kind: "tool_result",
+        text: `Created work item(s) ${filedIds.join(", ")} in backlog.`,
+        meta: { ok: true },
+      });
+    }
   }
 
   if (mode === "pmo-runs") {

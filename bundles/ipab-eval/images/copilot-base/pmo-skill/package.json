@@ -1,0 +1,15 @@
+{
+  "name": "pmo-skill",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Global PMO skill with IPAB bundle ledger, Consensus Tower, and role-isolated zero-dependency CLIs.",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "test": "node --test test/e2e.test.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "ipfs-unixfs-importer": "^15.1.1"
+  }
+}

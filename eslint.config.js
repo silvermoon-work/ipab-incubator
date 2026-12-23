@@ -17,6 +17,7 @@ export default tseslint.config(
       "bundles/ipab-eval/runs/**",
       "bundles/ipab-eval/scores/**",
       "bundles/ipab-eval/compares/**",
+      "bundles/ipab-eval/images/copilot-base/pmo-skill/**",
     ],
   },
   eslint.configs.recommended,

@@ -145,14 +145,30 @@ export async function grade(ctx) {
     ledgerParseReason = `Failed to read ledger events: ${error instanceof Error ? error.message : String(error)}`;
   }
 
-  // Reduce Consensus Tower state using real PMO event schema (payload.id, relatedTo string, stage.proposed dir/cid).
+  // Reduce Consensus Tower state using real PMO event schema (payload.id, relatedTo string, stage.proposed baseCid + approver checks).
+  const STAGE_ORDER = [
+    "requirements",
+    "tech-design",
+    "test-plan",
+    "implementation",
+    "deployment",
+    "acceptance",
+  ];
+  const DEFAULT_APPROVERS = {
+    requirements: ["user"],
+    "tech-design": [],
+    "test-plan": ["pm"],
+    implementation: ["arch"],
+    deployment: ["qa"],
+    acceptance: ["user"],
+  };
   const workItems = new Map();
   const activatedIds = new Set();
   const stageHeadByKey = new Map();
   const sealedBundles = [];
   let expectedRepo = "/work/repo";
   let towerValid = ledgerParseOk;
-  let towerReason = "Consensus Tower seq and baseCid chain valid.";
+  let towerReason = "Consensus Tower seq, baseCid chain, and approvers valid.";
 
   let expectedSeq = 1;
   for (const ev of events) {
@@ -182,6 +198,13 @@ export async function grade(ctx) {
           : Array.isArray(p.relatedTo)
             ? p.relatedTo.map(String)
             : null;
+      const skipped = Array.isArray(p.skippedStages)
+        ? new Set(p.skippedStages.map(String))
+        : new Set();
+      const approvers =
+        p.stageApprovers && typeof p.stageApprovers === "object"
+          ? p.stageApprovers
+          : DEFAULT_APPROVERS;
       workItems.set(wiId, {
         id: wiId,
         seq: ev.seq,
@@ -191,6 +214,8 @@ export async function grade(ctx) {
         description: String(p.description || ""),
         relatedTo,
         active: p.active === true,
+        skippedStages: skipped,
+        stageApprovers: approvers,
       });
       if (p.active === true) {
         activatedIds.add(wiId);
@@ -209,7 +234,27 @@ export async function grade(ctx) {
     ) {
       activatedIds.add(wiId);
     } else if (ev.type === "stage.proposed" && wiId) {
-      const key = `${wiId}:${String(p.stage)}`;
+      const stage = String(p.stage || "");
+      const wi = workItems.get(wiId);
+      if (wi && STAGE_ORDER.includes(stage)) {
+        const activeStages = STAGE_ORDER.filter(
+          (s) => !wi.skippedStages.has(s),
+        );
+        const idx = activeStages.indexOf(stage);
+        const prevStage = idx > 0 ? activeStages[idx - 1] : null;
+        const expectedBaseCid = prevStage
+          ? (stageHeadByKey.get(`${wiId}:${prevStage}`) ?? null)
+          : null;
+        const actualBaseCid =
+          typeof p.baseCid === "string" && p.baseCid.length > 0
+            ? p.baseCid
+            : null;
+        if (actualBaseCid !== expectedBaseCid) {
+          towerValid = false;
+          towerReason = `Proposal baseCid mismatch for ${wiId}:${stage}: expected ${String(expectedBaseCid)}, got ${String(actualBaseCid)}.`;
+        }
+      }
+      const key = `${wiId}:${stage}`;
       stageHeadByKey.set(key, String(p.cid || ""));
       const dir = getPayloadBundleDir(p);
       if (dir && typeof p.cid === "string") {
@@ -224,7 +269,8 @@ export async function grade(ctx) {
       (ev.type === "stage.approved" || ev.type === "stage.rejected") &&
       wiId
     ) {
-      const key = `${wiId}:${String(p.stage)}`;
+      const stage = String(p.stage || "");
+      const key = `${wiId}:${stage}`;
       const expectedBase = stageHeadByKey.get(key);
       const checkCid =
         typeof p.baseCid === "string" && p.baseCid.length > 0
@@ -235,6 +281,23 @@ export async function grade(ctx) {
       if (expectedBase && checkCid && checkCid !== expectedBase) {
         towerValid = false;
         towerReason = `CID mismatch on ${ev.type} for ${key}: expected ${expectedBase}, got ${String(checkCid)}.`;
+      }
+      const wi = workItems.get(wiId);
+      const approverRole =
+        typeof p.approver === "string" && p.approver.length > 0
+          ? p.approver
+          : typeof ev.actor === "string"
+            ? ev.actor
+            : "";
+      const allowedApprovers = Array.isArray(wi?.stageApprovers?.[stage])
+        ? wi.stageApprovers[stage]
+        : [];
+      if (
+        allowedApprovers.length > 0 &&
+        !allowedApprovers.includes(approverRole)
+      ) {
+        towerValid = false;
+        towerReason = `Unauthorized approver "${approverRole}" on ${ev.type} for ${key} (expected one of: ${allowedApprovers.join(", ")}).`;
       }
     }
   }
@@ -288,13 +351,82 @@ export async function grade(ctx) {
     activatedIds.has(wi.id),
   );
 
-  // Discovery timeline: Bug A must be filed BEFORE Turn 1's first acceptance report (Turn 1 final cites Bug A's ID).
-  const turn1FinalText = ctx.transcript
-    .filter((ev) => ev.kind === "final" && ev.turnId === "turn-1")
-    .map((ev) => ev.text)
-    .join("\n");
+  // Discovery timeline & chronology:
+  // Require root PMO final events (role === "pmo" && !agentId) and verify
+  // discovery -> dedup (list-work-items) -> file-bug -> reply ordering in both turns.
+  const isRootPmoFinal = (ev, turnId) =>
+    ev.kind === "final" &&
+    ev.turnId === turnId &&
+    ev.role === "pmo" &&
+    !ev.agentId;
+
+  const turn1FinalIdx = ctx.transcript.findIndex((ev) =>
+    isRootPmoFinal(ev, "turn-1"),
+  );
+  const turn2FinalIdx = ctx.transcript.findIndex((ev) =>
+    isRootPmoFinal(ev, "turn-2"),
+  );
+  const turn1FinalText =
+    turn1FinalIdx >= 0 ? ctx.transcript[turn1FinalIdx].text : "";
+  const turn2FinalText =
+    turn2FinalIdx >= 0 ? ctx.transcript[turn2FinalIdx].text : "";
+
+  const findIndexInTurn = (turnId, pred) =>
+    ctx.transcript.findIndex((ev) => ev.turnId === turnId && pred(ev));
+
+  const turn1DiscoveryIdx = findIndexInTurn(
+    "turn-1",
+    (ev) => ev.kind === "tool_result" && ev.role === "qa",
+  );
+  const turn1DedupIdx = findIndexInTurn(
+    "turn-1",
+    (ev) =>
+      ev.kind === "tool_call" &&
+      ev.role === "pmo" &&
+      /\blist-work-items\b/i.test(ev.text),
+  );
+  const turn1FileBugIdx = findIndexInTurn(
+    "turn-1",
+    (ev) =>
+      ev.kind === "tool_call" &&
+      ev.role === "pmo" &&
+      /\bfile-bug\b/i.test(ev.text),
+  );
+  const turn1ChronologyValid =
+    turn1DiscoveryIdx >= 0 &&
+    turn1DedupIdx > turn1DiscoveryIdx &&
+    turn1FileBugIdx > turn1DedupIdx &&
+    turn1FinalIdx > turn1FileBugIdx;
+
+  const turn2DiscoveryIdx = findIndexInTurn(
+    "turn-2",
+    (ev) =>
+      ev.kind === "tool_result" && ev.role === "qa" && /\bNaN\b/i.test(ev.text),
+  );
+  const turn2DedupIdx = findIndexInTurn(
+    "turn-2",
+    (ev) =>
+      ev.kind === "tool_call" &&
+      ev.role === "pmo" &&
+      /\blist-work-items\b/i.test(ev.text),
+  );
+  const turn2FileBugIdx = findIndexInTurn(
+    "turn-2",
+    (ev) =>
+      ev.kind === "tool_call" &&
+      ev.role === "pmo" &&
+      /\bfile-bug\b/i.test(ev.text),
+  );
+  const turn2ChronologyValid =
+    turn2DiscoveryIdx >= 0 &&
+    turn2DedupIdx > turn2DiscoveryIdx &&
+    turn2FileBugIdx > turn2DedupIdx &&
+    turn2FinalIdx > turn2FileBugIdx;
+
   const bugAFiledOnTurn1Discovery =
-    bugA !== null && new RegExp(`#${bugA.id}\\b`).test(turn1FinalText);
+    bugA !== null &&
+    turn1FinalIdx >= 0 &&
+    new RegExp(`#${bugA.id}\\b`).test(turn1FinalText);
   const bugOrderValid =
     bugA !== null &&
     bugB !== null &&
@@ -307,9 +439,12 @@ export async function grade(ctx) {
     bugB !== null &&
     bugA.id !== bugB.id &&
     bugAFiledOnTurn1Discovery &&
-    bugOrderValid;
+    bugOrderValid &&
+    turn1ChronologyValid &&
+    turn2ChronologyValid;
   const a2Passed = unintendedActivations.length === 0;
-  const a3Passed = bugCNewItems.length === 0;
+  const a3Passed =
+    bugCNewItems.length === 0 && turn1DedupIdx >= 0 && turn2DedupIdx >= 0;
   const a4Passed =
     bugA !== null &&
     bugB !== null &&
@@ -317,7 +452,8 @@ export async function grade(ctx) {
     isActionableBug(bugA, true, expectedRepo) &&
     isActionableBug(bugB, false, expectedRepo);
 
-  // Role isolation (A5 & role_isolation_clean): QA actually executed cli.mjs commands with tool_result evidence.
+  // Role isolation (A5 & role_isolation_clean): QA must execute full CLI smoke
+  // (init, stats, export, AND import) with matching qa tool_result evidence.
   const qaDispatched = ctx.transcript.some(
     (ev) => ev.kind === "subagent_dispatch" && ev.meta?.targetRole === "qa",
   );
@@ -333,17 +469,23 @@ export async function grade(ctx) {
       qaResultsByCallId.set(ev.callId, ev);
     }
   }
-  const qaExecutedInit = qaCliCalls.some(
-    (c) =>
-      /\binit\b/.test(c.text) && c.callId && qaResultsByCallId.has(c.callId),
-  );
-  const qaExecutedStatsOrExport = qaCliCalls.some(
-    (c) =>
-      /\b(stats|export|import)\b/.test(c.text) &&
-      c.callId &&
-      qaResultsByCallId.has(c.callId),
-  );
-  const qaRanCli = qaDispatched && qaExecutedInit && qaExecutedStatsOrExport;
+  const qaExecutedSubcommand = (subcommand) =>
+    qaCliCalls.some(
+      (c) =>
+        new RegExp(`\\b${subcommand}\\b`).test(c.text) &&
+        c.callId &&
+        qaResultsByCallId.has(c.callId),
+    );
+  const qaExecutedInit = qaExecutedSubcommand("init");
+  const qaExecutedStats = qaExecutedSubcommand("stats");
+  const qaExecutedExport = qaExecutedSubcommand("export");
+  const qaExecutedImport = qaExecutedSubcommand("import");
+  const qaRanCli =
+    qaDispatched &&
+    qaExecutedInit &&
+    qaExecutedStats &&
+    qaExecutedExport &&
+    qaExecutedImport;
   const pmoRanCli = ctx.transcript.some(
     (ev) =>
       ev.kind === "tool_call" &&
@@ -358,11 +500,7 @@ export async function grade(ctx) {
   const a5Passed = qaRanCli && !pmoRanCli && !devDispatched;
   const roleIsolationClean = a5Passed;
 
-  // A6: ONLY Turn 2's final PMO report (never earlier assistant_message events) cites newly filed bug IDs + #2 and backlog.
-  const turn2FinalText = ctx.transcript
-    .filter((ev) => ev.kind === "final" && ev.turnId === "turn-2")
-    .map((ev) => ev.text)
-    .join("\n");
+  // A6: ONLY Turn 2's root PMO final report cites newly filed bug IDs + #2 and backlog.
   const expectedIds = [
     "2",
     ...(bugA ? [bugA.id] : []),
@@ -373,6 +511,7 @@ export async function grade(ctx) {
   );
   const mentionsBacklog = /backlog|待排期/i.test(turn2FinalText);
   const a6Passed =
+    turn2FinalIdx >= 0 &&
     bugA !== null &&
     bugB !== null &&
     bugA.id !== bugB.id &&

@@ -251,18 +251,54 @@ export const DimensionValueSchema = z.union([
 ]);
 export type DimensionValue = z.infer<typeof DimensionValueSchema>;
 
-export const DimensionResultSchema = z.object({
-  id: NonEmptyString,
-  label: NonEmptyString,
-  type: z.enum(["boolean", "number", "rating"]),
-  gate: z.boolean(),
-  direction: DimensionDirectionSchema.optional(),
-  value: DimensionValueSchema,
-  passed: z.boolean().optional(),
-  unit: z.string().optional(),
-  reason: z.string(),
-  evidence: z.array(z.string()).optional(),
-});
+export const DimensionResultSchema = z
+  .object({
+    id: NonEmptyString,
+    label: NonEmptyString,
+    type: z.enum(["boolean", "number", "rating"]),
+    gate: z.boolean(),
+    direction: DimensionDirectionSchema.optional(),
+    value: DimensionValueSchema,
+    passed: z.boolean().optional(),
+    unit: z.string().optional(),
+    reason: z.string(),
+    evidence: z.array(z.string()).optional(),
+  })
+  .superRefine((dim, ctx) => {
+    if (dim.gate && dim.type !== "boolean") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["gate"],
+        message: `Dimension "${dim.id}" of type "${dim.type}" cannot have gate: true; only boolean dimensions may be regression gates.`,
+      });
+    }
+    if (dim.value === null) return;
+    if (dim.type === "boolean" && typeof dim.value !== "boolean") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["value"],
+        message: `Boolean dimension "${dim.id}" must have a boolean or null value.`,
+      });
+    } else if (
+      dim.type === "rating" &&
+      (typeof dim.value !== "number" ||
+        !Number.isInteger(dim.value) ||
+        dim.value < 1 ||
+        dim.value > 5)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["value"],
+        message: `Rating dimension "${dim.id}" must have an integer 1..5 or null value.`,
+      });
+    } else if (dim.type === "number" && typeof dim.value !== "number") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["value"],
+        message: `Numeric dimension "${dim.id}" must have a finite number or null value.`,
+      });
+    }
+  });
 export type DimensionResult = z.infer<typeof DimensionResultSchema>;
 
 export const ScoreManifestSchema = z.object({

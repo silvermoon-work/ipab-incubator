@@ -12,12 +12,14 @@ import {
   loadBundle,
   type LoadedBundle,
 } from "../bundle.js";
+import { computeBundleCidFromFiles } from "../cid.js";
 import { EvalError, EXIT_OK, EXIT_REGRESSION, EXIT_USAGE } from "../errors.js";
 import { redactPath, redactText } from "../redact.js";
 import {
   BUNDLE_CONTENT_TYPES,
   BUNDLE_ENTRIES,
   ReviewPacketSchema,
+  ScoreManifestSchema,
   type CompareManifest,
   type CompareViewerPayload,
   type PackagedScoreDrilldown,
@@ -77,14 +79,18 @@ const ALLOWED_PACKAGED_SCORE_FILES = new Set([
   "review-packet.json",
 ]);
 
-function validateAndSanitizeScoreBundle(
+async function validateAndSanitizeScoreBundle(
   label: string,
   bundle: LoadedBundle<ScoreManifest>,
-): {
+): Promise<{
+  bundle: LoadedBundle<ScoreManifest>;
   files: Map<string, string>;
   drilldown: PackagedScoreDrilldown;
-} {
+}> {
   const sanitized = new Map<string, string>();
+  const sanitizedBytes = new Map<string, Uint8Array>();
+  const encoder = new TextEncoder();
+  let modified = false;
   for (const [relPath, bytes] of bundle.files.entries()) {
     const safeRel = normalizeSafeRelPath(relPath);
     if (!ALLOWED_PACKAGED_SCORE_FILES.has(safeRel)) {
@@ -102,7 +108,10 @@ function validateAndSanitizeScoreBundle(
       );
     }
     const decoded = new TextDecoder().decode(bytes);
-    sanitized.set(safeRel, redactText(decoded).text);
+    const red = redactText(decoded);
+    if (red.count > 0) modified = true;
+    sanitized.set(safeRel, red.text);
+    sanitizedBytes.set(safeRel, encoder.encode(red.text));
   }
 
   const scoreJson = sanitized.get("score.json");
@@ -110,6 +119,16 @@ function validateAndSanitizeScoreBundle(
     throw new EvalError(
       "MISSING_SCORE_ARTIFACT",
       `Score bundle "${label}" is missing score.json.`,
+      EXIT_USAGE,
+    );
+  }
+  let sanitizedData: ScoreManifest;
+  try {
+    sanitizedData = ScoreManifestSchema.parse(JSON.parse(scoreJson));
+  } catch (error) {
+    throw new EvalError(
+      "INVALID_SCORE_MANIFEST",
+      `Score bundle "${label}" score.json invalid after sanitization: ${error instanceof Error ? error.message : String(error)}`,
       EXIT_USAGE,
     );
   }
@@ -127,11 +146,21 @@ function validateAndSanitizeScoreBundle(
     }
   }
 
+  const sanitizedCid = modified
+    ? await computeBundleCidFromFiles(sanitizedBytes)
+    : bundle.cid;
+
   return {
+    bundle: {
+      ...bundle,
+      cid: sanitizedCid,
+      data: sanitizedData,
+      files: sanitizedBytes,
+    },
     files: sanitized,
     drilldown: {
       id: label,
-      scoreCid: bundle.cid,
+      scoreCid: sanitizedCid,
       scoreJson,
       reportMd,
       reviewPacketJson: reviewPacketRaw ?? "{}",
@@ -145,23 +174,30 @@ export async function executeCompare(
   const inputDirs = [options.baselineDir, ...options.candidateDirs];
   const absOut = await assertSafeOutputDir(options.outDir, inputDirs);
 
-  const baseline = await loadBundle(options.baselineDir, "score");
-  const candidates: LoadedBundle<ScoreManifest>[] = [];
+  const rawBaseline = await loadBundle(options.baselineDir, "score");
+  const rawCandidates: LoadedBundle<ScoreManifest>[] = [];
   for (const dir of options.candidateDirs) {
-    candidates.push(await loadBundle(dir, "score"));
+    rawCandidates.push(await loadBundle(dir, "score"));
   }
 
-  // Fails fast on Grader CID mismatch before creating any output directory or files.
-  const manifest = computeCompareManifest(baseline, candidates);
-  const viewerJs = await resolveViewerScript(options.viewerScriptOverride);
-
-  const sanitizedBaseline = validateAndSanitizeScoreBundle(
+  // Validate and redact every Score Bundle BEFORE computing compare.json or index.html
+  // so no secret in any Score reason/report/packet can leak into compare outputs.
+  const sanitizedBaseline = await validateAndSanitizeScoreBundle(
     "baseline",
-    baseline,
+    rawBaseline,
   );
-  const sanitizedCandidates = candidates.map((cand, i) =>
-    validateAndSanitizeScoreBundle(`candidate-${String(i + 1)}`, cand),
+  const sanitizedCandidates = await Promise.all(
+    rawCandidates.map((cand, i) =>
+      validateAndSanitizeScoreBundle(`candidate-${String(i + 1)}`, cand),
+    ),
   );
+
+  // Fails fast on Grader CID or dimension-declaration mismatch before creating any output directory or files.
+  const manifest = computeCompareManifest(
+    sanitizedBaseline.bundle,
+    sanitizedCandidates.map((c) => c.bundle),
+  );
+  const viewerJs = await resolveViewerScript(options.viewerScriptOverride);
 
   const drilldowns: Record<string, PackagedScoreDrilldown> = {
     baseline: sanitizedBaseline.drilldown,
@@ -183,7 +219,7 @@ export async function executeCompare(
     ".bundle.yaml",
     formatBundleManifestYaml({
       title: `Compare (${manifest.regressionGatePassed ? "PASS" : "REGRESSED"}): ${manifest.scenario.name}`,
-      description: `Baseline ${baseline.cid} vs ${String(candidates.length)} candidate(s); Grader ${manifest.grader.cid}`,
+      description: `Baseline ${sanitizedBaseline.bundle.cid} vs ${String(sanitizedCandidates.length)} candidate(s); Grader ${manifest.grader.cid}`,
       entry: BUNDLE_ENTRIES.compare,
     }),
   );

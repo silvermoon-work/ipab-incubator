@@ -210,10 +210,14 @@ export class CopilotAdapter implements RunAdapter {
             execArgs.push("-e", "GH_TOKEN");
           }
           execArgs.push(
+            "-e",
+            "PMO_SKILL_DIR=/home/eval/.agents/skills/pmo",
             "-w",
             input.scenario.data.trialDir,
             containerName,
             "copilot",
+            "--add-dir",
+            "/home/eval/.agents/skills/pmo",
             "-p",
             turn.prompt,
             "--output-format",
@@ -350,6 +354,17 @@ export class CopilotAdapter implements RunAdapter {
               evType === "assistant.message" ||
               evType === "assistant_message"
             ) {
+              const role = resolveRoleFromDispatch(agentId, roleMap);
+              const declaredTurnId =
+                typeof parsed.turnId === "string" ? parsed.turnId : undefined;
+              if (
+                evType === "final" &&
+                declaredTurnId !== undefined &&
+                declaredTurnId !== turn.id
+              ) {
+                malformedError = `Copilot turn ${turn.id} emitted final event for mismatched turn ${declaredTurnId}.`;
+                return true;
+              }
               const textRed = redactText(
                 asText(parsed.text ?? parsed.content ?? ""),
                 input.secrets,
@@ -359,13 +374,15 @@ export class CopilotAdapter implements RunAdapter {
                 seq: seq++,
                 ts: new Date().toISOString(),
                 turnId: turn.id,
-                role: resolveRoleFromDispatch(agentId, roleMap),
+                role,
                 ...(agentId ? { agentId } : {}),
                 ...(parentId ? { parentId } : {}),
                 kind: evType === "final" ? "final" : "assistant_message",
                 text: textRed.text,
               });
-              if (evType === "final") {
+              // Only a root PMO final for the current turn closes the turn boundary;
+              // child/subagent finals are recorded without prematurely ending the turn.
+              if (evType === "final" && !agentId && role === "pmo") {
                 sawFinal = true;
                 return true;
               }

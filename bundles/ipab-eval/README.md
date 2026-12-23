@@ -28,23 +28,26 @@ Docker-sandboxed Skill RSI evaluation harness and reference
   emits a deterministic `Score` Bundle (`score.json`, `report.md`,
   `review-packet.json`) with full CID provenance and review evidence.
 - `ipab-eval compare <baseline-score> <candidate-1> [<candidate-2> ...] [--out <dir>] [--json]`
-  — Enforces identical `Grader` CIDs across all compared `Score` Bundles, checks
-  the boolean regression gate across `gate: true` dimensions (exits `4` on any
-  `PASS -> FAIL` transition; `0` when no regression occurs), computes 1–5
-  integer rating deltas while preserving `null` values as `N/A`, emits
-  axis-mismatch warnings when `image`, `overlays`, or `scenario` CIDs differ,
-  validates and redacts Score artifacts before packaging, and emits a
-  self-contained offline pure-frontend `Compare` Bundle Web App (`index.html`,
-  `viewer.js`, `viewer.css`, `compare.json`, Source Axis Matrix, and inline
-  Score / Report / Review-Packet drilldown).
+  — Enforces identical `Grader` CIDs and dimension declarations across all
+  compared `Score` Bundles, checks the boolean regression gate across
+  `gate: true` dimensions (exits `1` on any `PASS -> FAIL` transition; `0` when
+  no regression occurs), computes 1–5 integer rating deltas while preserving
+  `null` values as `N/A`, emits axis-mismatch warnings when `image`, `overlays`,
+  or `scenario` CIDs differ, validates and redacts Score artifacts before
+  packaging, and emits a self-contained offline pure-frontend `Compare` Bundle
+  Web App (`index.html`, `viewer.js`, `viewer.css`, `compare.json`, Source Axis
+  Matrix, and inline Score / Report / Review-Packet drilldown).
 
 ## Exit Codes
 
 - `0` — Success (no gated regression).
-- `1` — Preflight (`doctor`), runtime, or Docker/adapter execution failure.
-- `2` — Usage, schema, or Grader CID mismatch error.
-- `3` — Sandbox / container freeze or cleanup failure.
-- `4` — Gated `PASS -> FAIL` regression detected in `compare`.
+- `1` — Gated `PASS -> FAIL` regression detected in `compare`.
+- `2` — Usage, schema, Grader CID mismatch, or dimension declaration mismatch
+  error.
+- `3` — Preflight (`doctor`) failure.
+- `4` — Runtime, Docker/adapter execution, sandbox freeze/cleanup, or grader
+  failure.
+- `124` — Run or turn timeout.
 
 ## IPAB Opener
 
@@ -57,7 +60,8 @@ Docker-sandboxed Skill RSI evaluation harness and reference
 ## Built-in Reference Baseline (`pmo-acceptance-bug-filing-v1`)
 
 - Image recipe: `images/copilot-base` (pinned `node:26.15.1-slim` + Git +
-  `@github/copilot@1.0.129` + PMO skill layout)
+  `@github/copilot@1.0.129` + baseline PMO skill runtime under
+  `/home/eval/.agents/skills/pmo`)
 - Scenario: `scenarios/pmo-acceptance-bug-filing-v1` (Bug A/B/C CLI fixture,
   pre-populated `#1`/`#2` real PMO ledger & `deployment` Consensus Tower,
   neutral 2-turn acceptance prompts, zero-dependency setup)

@@ -176,18 +176,121 @@ export class MockAdapter implements RunAdapter {
               prompt: turn.prompt,
               runId: input.runId,
             });
-            const turnRes = this.executor.exec(
-              [
-                "exec",
-                "-i",
-                containerName,
-                "node",
-                "/opt/eval/harness/mock.mjs",
-              ],
-              { timeoutMs: turnBudgetMs, env: cleanEnv, input: payload },
-            );
+            const mockExecArgs = [
+              "exec",
+              "-i",
+              containerName,
+              "node",
+              "/opt/eval/harness/mock.mjs",
+            ];
 
-            if (turnRes.timedOut) {
+            const parseState: {
+              sawFinal: boolean;
+              malformedError: string | null;
+              postFinalError: string | null;
+            } = {
+              sawFinal: false,
+              malformedError: null,
+              postFinalError: null,
+            };
+
+            const processLine = (rawLine: string): boolean => {
+              const trimmed = rawLine.trim();
+              if (!trimmed) return false;
+              if (parseState.sawFinal) {
+                parseState.postFinalError = `Mock turn ${turn.id} emitted output after final event boundary.`;
+                return true;
+              }
+              try {
+                const rawObj = JSON.parse(trimmed) as Record<string, unknown>;
+                const declaredTurnId =
+                  typeof rawObj.turnId === "string" ? rawObj.turnId : undefined;
+                const parsed = TranscriptEventSchema.parse({
+                  ...rawObj,
+                  seq: seq++,
+                  ts:
+                    typeof rawObj.ts === "string"
+                      ? rawObj.ts
+                      : new Date().toISOString(),
+                  turnId: declaredTurnId ?? turn.id,
+                });
+                const red = redactText(parsed.text, input.secrets);
+                redactionCount += red.count;
+                transcript.push({ ...parsed, text: red.text });
+                if (parsed.kind === "tool_call") toolCallsTotal += 1;
+                if (
+                  parsed.kind === "tool_result" &&
+                  parsed.meta?.ok === false
+                ) {
+                  toolCallsFailed += 1;
+                }
+                if (parsed.kind === "final") {
+                  if (
+                    declaredTurnId !== undefined &&
+                    declaredTurnId !== turn.id
+                  ) {
+                    parseState.malformedError = `Mock turn ${turn.id} emitted final event for mismatched turn ${declaredTurnId}.`;
+                    return true;
+                  }
+                  if (parsed.role === "pmo" && !parsed.agentId) {
+                    parseState.sawFinal = true;
+                    return true;
+                  }
+                }
+              } catch (err) {
+                const red = redactText(trimmed, input.secrets);
+                redactionCount += red.count;
+                transcript.push({
+                  seq: seq++,
+                  ts: new Date().toISOString(),
+                  turnId: turn.id,
+                  role: "system",
+                  kind: "system",
+                  text: `[malformed-event] ${red.text}`,
+                });
+                parseState.malformedError = `Mock turn ${turn.id} emitted malformed transcript JSONL: ${err instanceof Error ? err.message : String(err)}`;
+                return true;
+              }
+              return false;
+            };
+
+            let turnTimedOut = false;
+            let turnExitStatus: number | null = 0;
+            let turnStderr = "";
+
+            if (this.executor.execStream) {
+              const streamRes = await this.executor.execStream(mockExecArgs, {
+                timeoutMs: turnBudgetMs,
+                env: cleanEnv,
+                input: payload,
+                onLine: processLine,
+              });
+              turnTimedOut = streamRes.timedOut;
+              turnExitStatus = streamRes.stoppedEarly ? 0 : streamRes.status;
+              turnStderr = streamRes.stderr;
+            } else {
+              const turnRes = this.executor.exec(mockExecArgs, {
+                timeoutMs: turnBudgetMs,
+                env: cleanEnv,
+                input: payload,
+              });
+              turnTimedOut = turnRes.timedOut;
+              turnExitStatus = turnRes.status;
+              turnStderr = turnRes.stderr;
+              if (!turnTimedOut) {
+                for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
+                  if (
+                    processLine(rawLine) &&
+                    (parseState.malformedError !== null ||
+                      parseState.postFinalError !== null)
+                  ) {
+                    break;
+                  }
+                }
+              }
+            }
+
+            if (turnTimedOut) {
               status = "timeout";
               exitCode = 124;
               failureReason = `Mock turn ${turn.id} timed out.`;
@@ -202,72 +305,20 @@ export class MockAdapter implements RunAdapter {
               break;
             }
 
-            let sawFinal = false;
-            let malformedError: string | null = null;
-            let postFinalError: string | null = null;
-
-            for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
-              const trimmed = rawLine.trim();
-              if (!trimmed) continue;
-              if (sawFinal) {
-                postFinalError = `Mock turn ${turn.id} emitted output after final event boundary.`;
-                break;
-              }
-              try {
-                const rawObj = JSON.parse(trimmed) as Record<string, unknown>;
-                const parsed = TranscriptEventSchema.parse({
-                  ...rawObj,
-                  seq: seq++,
-                  ts:
-                    typeof rawObj.ts === "string"
-                      ? rawObj.ts
-                      : new Date().toISOString(),
-                  turnId:
-                    typeof rawObj.turnId === "string" ? rawObj.turnId : turn.id,
-                });
-                const red = redactText(parsed.text, input.secrets);
-                redactionCount += red.count;
-                transcript.push({ ...parsed, text: red.text });
-                if (parsed.kind === "tool_call") toolCallsTotal += 1;
-                if (
-                  parsed.kind === "tool_result" &&
-                  parsed.meta?.ok === false
-                ) {
-                  toolCallsFailed += 1;
-                }
-                if (parsed.kind === "final") {
-                  sawFinal = true;
-                }
-              } catch (err) {
-                const red = redactText(trimmed, input.secrets);
-                redactionCount += red.count;
-                transcript.push({
-                  seq: seq++,
-                  ts: new Date().toISOString(),
-                  turnId: turn.id,
-                  role: "system",
-                  kind: "system",
-                  text: `[malformed-event] ${red.text}`,
-                });
-                malformedError = `Mock turn ${turn.id} emitted malformed transcript JSONL: ${err instanceof Error ? err.message : String(err)}`;
-                break;
-              }
-            }
-
             if (
-              turnRes.status !== 0 ||
-              malformedError !== null ||
-              postFinalError !== null ||
-              !sawFinal
+              turnExitStatus !== 0 ||
+              parseState.malformedError !== null ||
+              parseState.postFinalError !== null ||
+              !parseState.sawFinal
             ) {
               status = "failed";
-              exitCode = turnRes.status !== 0 ? (turnRes.status ?? 1) : 4;
+              exitCode = turnExitStatus !== 0 ? (turnExitStatus ?? 1) : 4;
               failureReason =
-                turnRes.status !== 0
-                  ? `Mock turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`
-                  : (malformedError ??
-                    postFinalError ??
-                    `Mock turn ${turn.id} produced no structured final event.`);
+                turnExitStatus !== 0
+                  ? `Mock turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnStderr, input.secrets).text}`
+                  : (parseState.malformedError ??
+                    parseState.postFinalError ??
+                    `Mock turn ${turn.id} produced no root PMO final event for turn ${turn.id}.`);
               break;
             }
           } else {

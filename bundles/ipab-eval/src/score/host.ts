@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -13,7 +14,7 @@ import {
   formatBundleTypeYaml,
   loadBundle,
 } from "../bundle.js";
-import { EvalError, EXIT_EXECUTION } from "../errors.js";
+import { EvalError, EXIT_EXECUTION, EXIT_USAGE } from "../errors.js";
 import {
   BUNDLE_CONTENT_TYPES,
   BUNDLE_ENTRIES,
@@ -446,124 +447,172 @@ async function collectReviewEvidence(
   };
 }
 
+async function assertReadableDirectory(
+  dirPath: string,
+  label: string,
+): Promise<void> {
+  try {
+    const info = await stat(dirPath);
+    if (!info.isDirectory()) {
+      throw new EvalError(
+        "BUNDLE_NOT_FOUND",
+        `Expected ${label} bundle directory, got non-directory: ${dirPath}`,
+        EXIT_USAGE,
+      );
+    }
+  } catch (error) {
+    if (error instanceof EvalError) throw error;
+    throw new EvalError(
+      "BUNDLE_NOT_FOUND",
+      `${label} bundle directory not found: ${dirPath}`,
+      EXIT_USAGE,
+    );
+  }
+}
+
 export async function executeScore(
   options: ScoreCommandOptions,
 ): Promise<ScoreCommandResult> {
+  await assertReadableDirectory(options.runDir, "Run snapshot");
+  await assertReadableDirectory(options.graderDir, "Grader");
+
   const inputDirs = [options.runDir, options.graderDir];
   const absOut = await assertSafeOutputDir(options.outDir, inputDirs);
 
-  const runBundle = await loadBundle(options.runDir, "run");
-  const graderBundle = await loadBundle(options.graderDir, "grader");
+  // Stage immutable copies of the run snapshot and grader before computing CIDs
+  // and executing the isolated worker, eliminating TOCTOU mutation between hash and read.
+  const stageRoot = await mkdtemp(join(tmpdir(), "ipab-eval-score-"));
+  const stagedRunDir = join(stageRoot, "run");
+  const stagedGraderDir = join(stageRoot, "grader");
 
-  const entryRel = normalizeSafeRelPath(graderBundle.data.entrypoint);
-  const entryFull = join(graderBundle.dir, ...entryRel.split("/"));
+  try {
+    await cp(options.runDir, stagedRunDir, {
+      recursive: true,
+      dereference: false,
+    });
+    await cp(options.graderDir, stagedGraderDir, {
+      recursive: true,
+      dereference: false,
+    });
 
-  const transcript = await readTranscript(runBundle.dir);
-  const snapshotDir = join(runBundle.dir, "snapshot");
+    const runBundle = await loadBundle(stagedRunDir, "run");
+    const graderBundle = await loadBundle(stagedGraderDir, "grader");
 
-  const rawResult = await runIsolatedGrader(
-    {
-      runDir: runBundle.dir,
-      runCid: runBundle.cid,
-      run: runBundle.data,
-      transcript,
-      snapshotDir,
-      graderDir: graderBundle.dir,
-      graderCid: graderBundle.cid,
-      grader: graderBundle.data,
-      entryFull,
-    },
-    options.timeoutMs ?? DEFAULT_GRADER_TIMEOUT_MS,
-  );
+    const entryRel = normalizeSafeRelPath(graderBundle.data.entrypoint);
+    const entryFull = join(graderBundle.dir, ...entryRel.split("/"));
 
-  const parsed = GraderOutputSchema.safeParse(rawResult);
-  if (!parsed.success) {
-    throw new EvalError(
-      "GRADER_INVALID_OUTPUT",
-      `Grader returned invalid output: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-      EXIT_EXECUTION,
+    const transcript = await readTranscript(runBundle.dir);
+    const snapshotDir = join(runBundle.dir, "snapshot");
+
+    const rawResult = await runIsolatedGrader(
+      {
+        runDir: runBundle.dir,
+        runCid: runBundle.cid,
+        run: runBundle.data,
+        transcript,
+        snapshotDir,
+        graderDir: graderBundle.dir,
+        graderCid: graderBundle.cid,
+        grader: graderBundle.data,
+        entryFull,
+      },
+      options.timeoutMs ?? DEFAULT_GRADER_TIMEOUT_MS,
     );
+
+    const parsed = GraderOutputSchema.safeParse(rawResult);
+    if (!parsed.success) {
+      throw new EvalError(
+        "GRADER_INVALID_OUTPUT",
+        `Grader returned invalid output: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+        EXIT_EXECUTION,
+      );
+    }
+
+    const { dimensions, vector } = validateAndNormalizeDimensions(
+      graderBundle.data.dimensions,
+      parsed.data.dimensions,
+      parsed.data.vector,
+    );
+
+    const hardGatesOk = parsed.data.hardGates.every((g) => g.passed);
+    const gatedDimensions = dimensions.filter((d) => d.gate);
+    const gatedDimensionsOk = gatedDimensions.every((d) => d.value === true);
+    const verdict = hardGatesOk && gatedDimensionsOk ? "PASS" : "FAIL";
+    const dimensionPassCount = gatedDimensions.filter(
+      (d) => d.value === true,
+    ).length;
+
+    const mergedTelemetry: Record<string, number | null> = {
+      turns_total: runBundle.data.telemetry.turns_total,
+      tool_calls_total: runBundle.data.telemetry.tool_calls_total,
+      tool_calls_failed: runBundle.data.telemetry.tool_calls_failed,
+      input_tokens: runBundle.data.telemetry.input_tokens,
+      output_tokens: runBundle.data.telemetry.output_tokens,
+      cache_read_tokens: runBundle.data.telemetry.cache_read_tokens,
+      billing_units: runBundle.data.telemetry.billing_units,
+      wall_clock_minutes: runBundle.data.telemetry.wall_clock_minutes,
+      ...parsed.data.telemetry,
+    };
+    const telemetry: Record<string, number | null> = {};
+    for (const key of Object.keys(mergedTelemetry).sort()) {
+      const value = mergedTelemetry[key];
+      if (value !== undefined) telemetry[key] = value;
+    }
+
+    const gatePassCount = parsed.data.hardGates.filter((g) => g.passed).length;
+    const manifest: ScoreManifest = {
+      schema: "ipab-eval/score@1",
+      verdict,
+      hardGatesPassed: hardGatesOk,
+      gatePassCount,
+      gateTotalCount: Math.max(1, parsed.data.hardGates.length),
+      hardGates: parsed.data.hardGates,
+      dimensions,
+      vector,
+      dimensionPassCount,
+      dimensionTotalCount: Math.max(1, gatedDimensions.length),
+      telemetry,
+      run: {
+        runId: runBundle.data.runId,
+        cid: runBundle.cid,
+        adapter: runBundle.data.adapter,
+        imageDigest: runBundle.data.imageDigest,
+        digestKind: runBundle.data.digestKind,
+      },
+      grader: { name: graderBundle.data.name, cid: graderBundle.cid },
+      image: runBundle.data.image,
+      overlays: runBundle.data.overlays,
+      scenario: runBundle.data.scenario,
+      notes: parsed.data.notes,
+    };
+
+    const reviewEvidence = await collectReviewEvidence(transcript, snapshotDir);
+    const reviewPacket = buildReviewPacket(manifest, reviewEvidence);
+    const reportMd = renderScoreReportMarkdown(manifest, reviewPacket);
+
+    const files = new Map<string, Uint8Array | string>();
+    files.set(
+      ".bundle.yaml",
+      formatBundleManifestYaml({
+        title: `Score (${verdict}): ${manifest.scenario.name} / ${manifest.run.runId}`,
+        description: `Grader ${manifest.grader.name} (${manifest.grader.cid})`,
+        entry: BUNDLE_ENTRIES.score,
+      }),
+    );
+    files.set(
+      ".bundle-type.yaml",
+      formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score),
+    );
+    files.set(BUNDLE_ENTRIES.score, `${JSON.stringify(manifest, null, 2)}\n`);
+    files.set("report.md", reportMd);
+    files.set(
+      "review-packet.json",
+      `${JSON.stringify(reviewPacket, null, 2)}\n`,
+    );
+
+    const published = await publishBundleAtomically(absOut, files, inputDirs);
+    return { dir: published.dir, cid: published.cid, manifest };
+  } finally {
+    await rm(stageRoot, { recursive: true, force: true });
   }
-
-  const { dimensions, vector } = validateAndNormalizeDimensions(
-    graderBundle.data.dimensions,
-    parsed.data.dimensions,
-    parsed.data.vector,
-  );
-
-  const hardGatesOk = parsed.data.hardGates.every((g) => g.passed);
-  const gatedDimensions = dimensions.filter((d) => d.gate);
-  const gatedDimensionsOk = gatedDimensions.every((d) => d.value === true);
-  const verdict = hardGatesOk && gatedDimensionsOk ? "PASS" : "FAIL";
-  const dimensionPassCount = gatedDimensions.filter(
-    (d) => d.value === true,
-  ).length;
-
-  const mergedTelemetry: Record<string, number | null> = {
-    turns_total: runBundle.data.telemetry.turns_total,
-    tool_calls_total: runBundle.data.telemetry.tool_calls_total,
-    tool_calls_failed: runBundle.data.telemetry.tool_calls_failed,
-    input_tokens: runBundle.data.telemetry.input_tokens,
-    output_tokens: runBundle.data.telemetry.output_tokens,
-    cache_read_tokens: runBundle.data.telemetry.cache_read_tokens,
-    billing_units: runBundle.data.telemetry.billing_units,
-    wall_clock_minutes: runBundle.data.telemetry.wall_clock_minutes,
-    ...parsed.data.telemetry,
-  };
-  const telemetry: Record<string, number | null> = {};
-  for (const key of Object.keys(mergedTelemetry).sort()) {
-    const value = mergedTelemetry[key];
-    if (value !== undefined) telemetry[key] = value;
-  }
-
-  const gatePassCount = parsed.data.hardGates.filter((g) => g.passed).length;
-  const manifest: ScoreManifest = {
-    schema: "ipab-eval/score@1",
-    verdict,
-    hardGatesPassed: hardGatesOk,
-    gatePassCount,
-    gateTotalCount: Math.max(1, parsed.data.hardGates.length),
-    hardGates: parsed.data.hardGates,
-    dimensions,
-    vector,
-    dimensionPassCount,
-    dimensionTotalCount: Math.max(1, gatedDimensions.length),
-    telemetry,
-    run: {
-      runId: runBundle.data.runId,
-      cid: runBundle.cid,
-      adapter: runBundle.data.adapter,
-      imageDigest: runBundle.data.imageDigest,
-      digestKind: runBundle.data.digestKind,
-    },
-    grader: { name: graderBundle.data.name, cid: graderBundle.cid },
-    image: runBundle.data.image,
-    overlays: runBundle.data.overlays,
-    scenario: runBundle.data.scenario,
-    notes: parsed.data.notes,
-  };
-
-  const reviewEvidence = await collectReviewEvidence(transcript, snapshotDir);
-  const reviewPacket = buildReviewPacket(manifest, reviewEvidence);
-  const reportMd = renderScoreReportMarkdown(manifest, reviewPacket);
-
-  const files = new Map<string, Uint8Array | string>();
-  files.set(
-    ".bundle.yaml",
-    formatBundleManifestYaml({
-      title: `Score (${verdict}): ${manifest.scenario.name} / ${manifest.run.runId}`,
-      description: `Grader ${manifest.grader.name} (${manifest.grader.cid})`,
-      entry: BUNDLE_ENTRIES.score,
-    }),
-  );
-  files.set(
-    ".bundle-type.yaml",
-    formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.score),
-  );
-  files.set(BUNDLE_ENTRIES.score, `${JSON.stringify(manifest, null, 2)}\n`);
-  files.set("report.md", reportMd);
-  files.set("review-packet.json", `${JSON.stringify(reviewPacket, null, 2)}\n`);
-
-  const published = await publishBundleAtomically(absOut, files, inputDirs);
-  return { dir: published.dir, cid: published.cid, manifest };
 }
