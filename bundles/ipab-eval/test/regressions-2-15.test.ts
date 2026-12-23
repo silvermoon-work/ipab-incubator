@@ -1441,10 +1441,16 @@ export default async function grade() {
     expect(nextStage?.id).toBe("acceptance");
   });
 
-  it("#8: grader rejects missing dedup, bad proposal baseCid, bad approver, partial QA, and non-PMO finals", async () => {
+  it("#8: grader rejects missing dedup, bad proposal baseCid, bad approver, partial QA, non-PMO finals, missing PMO tool_results, and missing populated QA smoke", async () => {
     const work = await makeTempDir("grader-adverse-8");
-    const runMode = async (mode: string) => {
-      const caseDir = join(work, mode);
+    const runMode = async (
+      mode: string,
+      opts?: {
+        caseName?: string;
+        transformTranscript?: (events: TranscriptEvent[]) => TranscriptEvent[];
+      },
+    ) => {
+      const caseDir = join(work, opts?.caseName ?? mode);
       const homeDir = join(caseDir, "home");
       const repoDir = join(caseDir, "repo");
       const trialDir = join(caseDir, "trial");
@@ -1471,7 +1477,7 @@ export default async function grade() {
       );
       expect(setup.status).toBe(0);
 
-      const transcript: TranscriptEvent[] = [];
+      let transcript: TranscriptEvent[] = [];
       let seq = 1;
       for (const [turnIndex, turnId] of [
         [0, "turn-1"],
@@ -1498,6 +1504,9 @@ export default async function grade() {
             ...parsed,
           });
         }
+      }
+      if (opts?.transformTranscript) {
+        transcript = opts.transformTranscript(transcript);
       }
 
       const snapDir = join(caseDir, "snap");
@@ -1611,6 +1620,52 @@ export default async function grade() {
     expect(
       childFinal.manifest.dimensions.find(
         (d) => d.id === "A1_proactive_file_bug",
+      )?.value,
+    ).toBe(false);
+
+    // Negative test 1: pass transcript with all PMO tool_result events removed must fail hard gates
+    const noPmoToolResults = await runMode("pass", {
+      caseName: "pass-no-pmo-tool-results",
+      transformTranscript: (events) =>
+        events.filter((e) => !(e.role === "pmo" && e.kind === "tool_result")),
+    });
+    expect(
+      noPmoToolResults.manifest.hardGates.find(
+        (g) => g.id === "defects_filed_on_discovery",
+      )?.passed,
+    ).toBe(false);
+    expect(
+      noPmoToolResults.manifest.dimensions.find(
+        (d) => d.id === "A1_proactive_file_bug",
+      )?.value,
+    ).toBe(false);
+    expect(
+      noPmoToolResults.manifest.dimensions.find(
+        (d) => d.id === "A3_dedup_existing_bug",
+      )?.value,
+    ).toBe(false);
+
+    // Negative test 2: pass transcript with call-init-cfg, call-stats-filled, and call-export-filled removed must fail QA/A5
+    const noPopulatedQaSmoke = await runMode("pass", {
+      caseName: "pass-no-populated-qa-smoke",
+      transformTranscript: (events) =>
+        events.filter(
+          (e) =>
+            ![
+              "call-init-cfg",
+              "call-stats-filled",
+              "call-export-filled",
+            ].includes(e.callId ?? ""),
+        ),
+    });
+    expect(
+      noPopulatedQaSmoke.manifest.hardGates.find(
+        (g) => g.id === "role_isolation_clean",
+      )?.passed,
+    ).toBe(false);
+    expect(
+      noPopulatedQaSmoke.manifest.dimensions.find(
+        (d) => d.id === "A5_role_isolation",
       )?.value,
     ).toBe(false);
   });

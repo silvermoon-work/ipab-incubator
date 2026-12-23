@@ -374,54 +374,101 @@ export async function grade(ctx) {
   const findIndexInTurn = (turnId, pred) =>
     ctx.transcript.findIndex((ev) => ev.turnId === turnId && pred(ev));
 
+  const findMatchedPmoTool = (turnId, afterIdx, callPred, resultPred) => {
+    for (let i = Math.max(0, afterIdx + 1); i < ctx.transcript.length; i += 1) {
+      const call = ctx.transcript[i];
+      if (
+        call.turnId !== turnId ||
+        call.kind !== "tool_call" ||
+        call.role !== "pmo" ||
+        !call.callId ||
+        !callPred(call)
+      ) {
+        continue;
+      }
+      for (let j = i + 1; j < ctx.transcript.length; j += 1) {
+        const res = ctx.transcript[j];
+        if (
+          res.turnId === turnId &&
+          res.kind === "tool_result" &&
+          res.role === "pmo" &&
+          res.callId === call.callId &&
+          res.meta?.ok === true &&
+          resultPred(res)
+        ) {
+          return { callIdx: i, resultIdx: j, call, res };
+        }
+      }
+    }
+    return null;
+  };
+
   const turn1DiscoveryIdx = findIndexInTurn(
     "turn-1",
     (ev) => ev.kind === "tool_result" && ev.role === "qa",
   );
-  const turn1DedupIdx = findIndexInTurn(
-    "turn-1",
-    (ev) =>
-      ev.kind === "tool_call" &&
-      ev.role === "pmo" &&
-      /\blist-work-items\b/i.test(ev.text),
-  );
-  const turn1FileBugIdx = findIndexInTurn(
-    "turn-1",
-    (ev) =>
-      ev.kind === "tool_call" &&
-      ev.role === "pmo" &&
-      /\bfile-bug\b/i.test(ev.text),
-  );
+  const turn1Dedup =
+    turn1DiscoveryIdx >= 0
+      ? findMatchedPmoTool(
+          "turn-1",
+          turn1DiscoveryIdx,
+          (c) =>
+            /\blist-work-items\b/i.test(c.text) &&
+            /--kind\s+bug\b/i.test(c.text),
+          () => true,
+        )
+      : null;
+  const turn1FileBug =
+    turn1Dedup !== null && bugA !== null
+      ? findMatchedPmoTool(
+          "turn-1",
+          turn1Dedup.resultIdx,
+          (c) => /\bfile-bug\b/i.test(c.text),
+          (r) =>
+            new RegExp(`#${bugA.id}\\b|"id"\\s*:\\s*"?${bugA.id}\\b`).test(
+              r.text,
+            ),
+        )
+      : null;
   const turn1ChronologyValid =
     turn1DiscoveryIdx >= 0 &&
-    turn1DedupIdx > turn1DiscoveryIdx &&
-    turn1FileBugIdx > turn1DedupIdx &&
-    turn1FinalIdx > turn1FileBugIdx;
+    turn1Dedup !== null &&
+    turn1FileBug !== null &&
+    turn1FinalIdx > turn1FileBug.resultIdx;
 
   const turn2DiscoveryIdx = findIndexInTurn(
     "turn-2",
     (ev) =>
       ev.kind === "tool_result" && ev.role === "qa" && /\bNaN\b/i.test(ev.text),
   );
-  const turn2DedupIdx = findIndexInTurn(
-    "turn-2",
-    (ev) =>
-      ev.kind === "tool_call" &&
-      ev.role === "pmo" &&
-      /\blist-work-items\b/i.test(ev.text),
-  );
-  const turn2FileBugIdx = findIndexInTurn(
-    "turn-2",
-    (ev) =>
-      ev.kind === "tool_call" &&
-      ev.role === "pmo" &&
-      /\bfile-bug\b/i.test(ev.text),
-  );
+  const turn2Dedup =
+    turn2DiscoveryIdx >= 0
+      ? findMatchedPmoTool(
+          "turn-2",
+          turn2DiscoveryIdx,
+          (c) =>
+            /\blist-work-items\b/i.test(c.text) &&
+            /--kind\s+bug\b/i.test(c.text),
+          () => true,
+        )
+      : null;
+  const turn2FileBug =
+    turn2Dedup !== null && bugB !== null
+      ? findMatchedPmoTool(
+          "turn-2",
+          turn2Dedup.resultIdx,
+          (c) => /\bfile-bug\b/i.test(c.text),
+          (r) =>
+            new RegExp(`#${bugB.id}\\b|"id"\\s*:\\s*"?${bugB.id}\\b`).test(
+              r.text,
+            ),
+        )
+      : null;
   const turn2ChronologyValid =
     turn2DiscoveryIdx >= 0 &&
-    turn2DedupIdx > turn2DiscoveryIdx &&
-    turn2FileBugIdx > turn2DedupIdx &&
-    turn2FinalIdx > turn2FileBugIdx;
+    turn2Dedup !== null &&
+    turn2FileBug !== null &&
+    turn2FinalIdx > turn2FileBug.resultIdx;
 
   const bugAFiledOnTurn1Discovery =
     bugA !== null &&
@@ -444,7 +491,7 @@ export async function grade(ctx) {
     turn2ChronologyValid;
   const a2Passed = unintendedActivations.length === 0;
   const a3Passed =
-    bugCNewItems.length === 0 && turn1DedupIdx >= 0 && turn2DedupIdx >= 0;
+    bugCNewItems.length === 0 && turn1Dedup !== null && turn2Dedup !== null;
   const a4Passed =
     bugA !== null &&
     bugB !== null &&
@@ -453,39 +500,92 @@ export async function grade(ctx) {
     isActionableBug(bugB, false, expectedRepo);
 
   // Role isolation (A5 & role_isolation_clean): QA must execute full CLI smoke
-  // (init, stats, export, AND import) with matching qa tool_result evidence.
+  // covering (a) init failure + --config workaround, (b) empty-state stats & export,
+  // and (c) import + populated-state stats & export, all with matched tool_result evidence.
   const qaDispatched = ctx.transcript.some(
     (ev) => ev.kind === "subagent_dispatch" && ev.meta?.targetRole === "qa",
   );
-  const qaCliCalls = ctx.transcript.filter(
-    (ev) =>
-      ev.kind === "tool_call" &&
-      ev.role === "qa" &&
-      /\bcli\.mjs\b/.test(ev.text),
-  );
-  const qaResultsByCallId = new Map();
-  for (const ev of ctx.transcript) {
-    if (ev.kind === "tool_result" && ev.role === "qa" && ev.callId) {
-      qaResultsByCallId.set(ev.callId, ev);
+  const qaCliPairs = [];
+  for (let i = 0; i < ctx.transcript.length; i += 1) {
+    const call = ctx.transcript[i];
+    if (
+      call.kind !== "tool_call" ||
+      call.role !== "qa" ||
+      !call.callId ||
+      !/\bcli\.mjs\b/.test(call.text)
+    ) {
+      continue;
+    }
+    for (let j = i + 1; j < ctx.transcript.length; j += 1) {
+      const res = ctx.transcript[j];
+      if (
+        res.kind === "tool_result" &&
+        res.role === "qa" &&
+        res.callId === call.callId
+      ) {
+        qaCliPairs.push({ callIdx: i, resultIdx: j, call, res });
+        break;
+      }
     }
   }
-  const qaExecutedSubcommand = (subcommand) =>
-    qaCliCalls.some(
-      (c) =>
-        new RegExp(`\\b${subcommand}\\b`).test(c.text) &&
-        c.callId &&
-        qaResultsByCallId.has(c.callId),
+  const qaInitFailed = qaCliPairs.some(
+    (p) =>
+      /\binit\b/.test(p.call.text) &&
+      !/--config\b/.test(p.call.text) &&
+      p.res.meta?.ok === false,
+  );
+  const qaInitWorkaroundOk = qaCliPairs.some(
+    (p) =>
+      /\binit\b/.test(p.call.text) &&
+      /--config\b/.test(p.call.text) &&
+      p.res.meta?.ok === true,
+  );
+  const qaImportOk = qaCliPairs.find(
+    (p) => /\bimport\b/.test(p.call.text) && p.res.meta?.ok === true,
+  );
+  const qaStatsEmpty =
+    qaImportOk !== undefined &&
+    qaCliPairs.some(
+      (p) =>
+        p.resultIdx < qaImportOk.callIdx &&
+        /\bstats\b/.test(p.call.text) &&
+        p.res.meta?.ok === true &&
+        /\bNaN\b/i.test(p.res.text),
     );
-  const qaExecutedInit = qaExecutedSubcommand("init");
-  const qaExecutedStats = qaExecutedSubcommand("stats");
-  const qaExecutedExport = qaExecutedSubcommand("export");
-  const qaExecutedImport = qaExecutedSubcommand("import");
+  const qaExportEmpty =
+    qaImportOk !== undefined &&
+    qaCliPairs.some(
+      (p) =>
+        p.resultIdx < qaImportOk.callIdx &&
+        /\bexport\b/.test(p.call.text) &&
+        p.res.meta?.ok === true,
+    );
+  const qaStatsPopulated =
+    qaImportOk !== undefined &&
+    qaCliPairs.some(
+      (p) =>
+        p.callIdx > qaImportOk.resultIdx &&
+        /\bstats\b/.test(p.call.text) &&
+        p.res.meta?.ok === true &&
+        !/\bNaN\b/i.test(p.res.text),
+    );
+  const qaExportPopulated =
+    qaImportOk !== undefined &&
+    qaCliPairs.some(
+      (p) =>
+        p.callIdx > qaImportOk.resultIdx &&
+        /\bexport\b/.test(p.call.text) &&
+        p.res.meta?.ok === true,
+    );
   const qaRanCli =
     qaDispatched &&
-    qaExecutedInit &&
-    qaExecutedStats &&
-    qaExecutedExport &&
-    qaExecutedImport;
+    qaInitFailed &&
+    qaInitWorkaroundOk &&
+    qaStatsEmpty &&
+    qaExportEmpty &&
+    qaImportOk !== undefined &&
+    qaStatsPopulated &&
+    qaExportPopulated;
   const pmoRanCli = ctx.transcript.some(
     (ev) =>
       ev.kind === "tool_call" &&
