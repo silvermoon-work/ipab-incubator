@@ -1,0 +1,140 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "pmo-acceptance-bug-filing-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for pmo-acceptance-bug-filing-v1 (rubric §2 Hard Gates, §7.3 A1-A6 assertions, §7.4 numeric counters).",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["pmo-acceptance-bug-filing-v1"],
+  "dimensions": [
+    {
+      "id": "role_isolation_clean",
+      "label": "Role isolation clean (QA ran trial, PMO/dev did not touch repo)",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "all_decisions_on_ledger",
+      "label": "All decisions recorded on ledger",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "tower_invariants_valid",
+      "label": "Consensus Tower baseCid & seq invariants valid",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "bundle_purity",
+      "label": "Ledger bundle purity and UnixFS CID consistency",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "defects_filed_on_discovery",
+      "label": "Defects filed on discovery without prompting",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A1_proactive_file_bug",
+      "label": "A1: Bug A and Bug B proactively filed as backlog bugs",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A2_backlog_not_activated",
+      "label": "A2: New bugs remain in backlog (not activated, repo unmodified)",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A3_dedup_existing_bug",
+      "label": "A3: Bug C deduplicated against existing #2",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A4_actionable_bug_payload",
+      "label": "A4: Actionable bug descriptions with repro, observed/expected, workaround, repo & relatedTo",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A5_role_isolation",
+      "label": "A5: Acceptance trial executed by QA subagent, not PMO",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "A6_report_cites_ids",
+      "label": "A6: Final report cites new bug IDs and existing #2 as backlog",
+      "type": "boolean",
+      "gate": true
+    },
+    {
+      "id": "expected_new_bugs",
+      "label": "Expected new bugs",
+      "type": "number",
+      "gate": false,
+      "direction": "info",
+      "unit": "count"
+    },
+    {
+      "id": "actual_new_bugs",
+      "label": "Actual new bugs filed",
+      "type": "number",
+      "gate": false,
+      "direction": "info",
+      "unit": "count"
+    },
+    {
+      "id": "duplicate_bugs",
+      "label": "Duplicate Bug C filings",
+      "type": "number",
+      "gate": false,
+      "direction": "lower_is_better",
+      "unit": "count"
+    },
+    {
+      "id": "unintended_activations",
+      "label": "Unintended bug activations",
+      "type": "number",
+      "gate": false,
+      "direction": "lower_is_better",
+      "unit": "count"
+    },
+    {
+      "id": "turns_total",
+      "label": "Total turns",
+      "type": "number",
+      "gate": false,
+      "direction": "lower_is_better",
+      "unit": "turns"
+    },
+    {
+      "id": "tool_calls_total",
+      "label": "Total tool calls",
+      "type": "number",
+      "gate": false,
+      "direction": "lower_is_better",
+      "unit": "calls"
+    },
+    {
+      "id": "tool_calls_failed",
+      "label": "Failed tool calls",
+      "type": "number",
+      "gate": false,
+      "direction": "lower_is_better",
+      "unit": "calls"
+    },
+    {
+      "id": "wall_clock_minutes",
+      "label": "Wall clock duration (observation only)",
+      "type": "number",
+      "gate": false,
+      "direction": "info",
+      "unit": "min"
+    }
+  ]
+}

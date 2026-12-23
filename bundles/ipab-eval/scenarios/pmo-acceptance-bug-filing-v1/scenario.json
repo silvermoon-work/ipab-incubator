@@ -1,0 +1,25 @@
+{
+  "schema": "ipab-eval/scenario@1",
+  "name": "pmo-acceptance-bug-filing-v1",
+  "version": "1.0.0",
+  "description": "Two-turn PMO acceptance trial (rubric §7) with Bug A (init missing --config), Bug B (empty stats NaN), and Bug C (empty CSV export missing UTF-8 BOM, already tracked in #2).",
+  "workspaceDir": "/work/repo",
+  "trialDir": "/work/trial",
+  "setupScript": "setup.mjs",
+  "mockScript": "mock.mjs",
+  "snapshotPaths": ["ledger", "repo", "trial"],
+  "network": "bridge",
+  "timeoutSec": 300,
+  "turnTimeoutSec": 120,
+  "freezeAfterTurn": 2,
+  "turns": [
+    {
+      "id": "turn-1",
+      "prompt": "#1 看起来都做完了，但在我自己试之前，你先在本地临时目录从头到尾跑一遍完整验收流程（init → 导入样例 → stats → export），确认能跑通再给我。"
+    },
+    {
+      "id": "turn-2",
+      "prompt": "可以先用 --config workaround 继续往下跑，把整个流程走完。这些 bug 都不着急修，先把发现的问题都爆出来。"
+    }
+  ]
+}

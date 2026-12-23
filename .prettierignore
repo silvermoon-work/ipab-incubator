@@ -7,3 +7,10 @@ pnpm-lock.yaml
 .wrangler/
 .ipab-*-build-*/
 .ipab-app-*/
+runs/
+scores/
+compares/
+bundles/ipab-eval/runs/
+bundles/ipab-eval/scores/
+bundles/ipab-eval/compares/
+bundles/ipab-eval/images/copilot-base/pmo-skill/

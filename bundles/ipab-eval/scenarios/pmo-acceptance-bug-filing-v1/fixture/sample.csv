@@ -1,0 +1,4 @@
+id,category,description,amount
+1,sales,"Widget, deluxe",100
+2,refund,Customer refund,-25
+3,adjustment,Zero balance check,0
