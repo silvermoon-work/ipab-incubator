@@ -20,6 +20,12 @@ import { getProposalDocument, loadArenaBundle } from "./load.js";
 
 export { supportedTypes } from "@ipab/viewer-sdk";
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
 export const ARENA_VIEWER_URI = "ui://ipab-design-arena-viewer/viewer" as const;
 export const ARENA_VIEWER_ENTRY = "resources/mcp/index.html" as const;
 

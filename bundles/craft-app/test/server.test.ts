@@ -18,7 +18,79 @@ import {
   serializeCraftState,
   type CraftHostContext,
 } from "../src/server/craft-server.js";
-import { createCraftKernelApp, runCraftServerApp } from "../src/server/main.js";
+import {
+  createCraftKernelApp,
+  runCraftServerApp,
+  stripIpabHostMarkers,
+} from "../src/server/main.js";
+
+describe("Craft L1 host launch marker filtering", { tags: ["unit"] }, () => {
+  it("strips --ipab-* host markers while preserving business args and unknown flags", () => {
+    expect(
+      stripIpabHostMarkers([
+        "--app-cid",
+        "bafyapp",
+        "bafycraft",
+        "--no-open",
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+        "--ipab-future",
+      ]),
+    ).toEqual(["--app-cid", "bafyapp", "bafycraft", "--no-open"]);
+
+    expect(
+      stripIpabHostMarkers(["bafycraft", "--unknown", "--ipab-", "--ipab-=1"]),
+    ).toEqual(["bafycraft", "--unknown", "--ipab-", "--ipab-=1"]);
+  });
+
+  it("accepts L1 --ipab-* markers in runCraftServerApp and still rejects unknown flags", async () => {
+    const suite = await buildSampleSuite();
+    const reader = memoryDagReader(suite.crafts.synced.blocks);
+    const context: CraftHostContext = {
+      appCid: suite.crafts.synced.cid,
+      readBlock: (cid, options) => reader.readBlock(cid, options),
+      inspectBundle: () =>
+        Promise.resolve({
+          cid: suite.crafts.synced.cid,
+          targetCid: suite.crafts.synced.cid,
+          title: "Synced",
+          description: "Synced",
+          entry: "craft.yaml",
+          contentType: "application/yaml",
+          schemaCid: "bafkrei-test",
+          files: ["craft.yaml"],
+        }),
+      readFile: () =>
+        Promise.resolve(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode("<!--ipab:craft--><!--ipab:state-->"),
+              );
+              controller.close();
+            },
+          }),
+        ),
+    };
+    const runner = vi.fn().mockResolvedValue(undefined);
+
+    await runCraftServerApp(
+      context,
+      [
+        "craft-ref",
+        "--no-open",
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      ],
+      runner,
+    );
+    expect(runner).toHaveBeenCalledTimes(1);
+
+    await expect(
+      runCraftServerApp(context, ["craft-ref", "--unknown"], runner),
+    ).rejects.toThrow("Expected exactly one Craft Bundle reference or CID");
+  });
+});
 
 describe(
   "Craft server resource allowlist & RPC",

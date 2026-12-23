@@ -915,6 +915,19 @@ export function createEditableViewerMcpServer<Model>(
   );
 }
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
+export function parseEditableViewerInput(
+  argv: readonly string[],
+  explicitBundleCid?: string,
+): { bundleCid: string } {
+  return parseViewerInput(stripIpabHostMarkers(argv), explicitBundleCid);
+}
+
 /* c8 ignore start */
 export function createEditableViewerKernelApp<Model>(options: {
   readonly viewer: EditableViewerDefinition<Model>;
@@ -935,7 +948,7 @@ export function createEditableViewerKernelApp<Model>(options: {
       ? { onDiagnostic: options.onDiagnostic }
       : {}),
     createServer: async (ctx) => {
-      const { bundleCid } = parseViewerInput(
+      const { bundleCid } = parseEditableViewerInput(
         options.argv ?? ctx.argv,
         options.bundleCid,
       );

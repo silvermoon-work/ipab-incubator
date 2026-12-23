@@ -100,14 +100,27 @@ async function createMemoryLoader(): Promise<ViewerBundleLoader> {
 }
 
 describe("Template Viewer MCP App startup", { tags: ["mock"] }, () => {
-  it("starts runViewer with templateViewer", async () => {
+  it("starts runViewer with templateViewer and strips L1 --ipab-* host markers", async () => {
     vi.resetModules();
     vi.mocked(runViewer).mockResolvedValue(undefined);
     const fresh = await import("../src/server/app.js");
-    await import("../src/server/main.js");
-    expect(runViewer).toHaveBeenCalledWith({
-      viewer: fresh.templateViewer,
-    });
+    const main = await import("../src/server/main.js");
+    const call = vi.mocked(runViewer).mock.calls[0]?.[0];
+    expect(call?.viewer).toBe(fresh.templateViewer);
+    expect(Array.isArray(call?.argv)).toBe(true);
+    expect(
+      main.stripIpabHostMarkers([
+        "--app-cid",
+        "bafyapp",
+        SAMPLE_CID,
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+        "--ipab-future",
+      ]),
+    ).toEqual(["--app-cid", "bafyapp", SAMPLE_CID]);
+    expect(
+      main.stripIpabHostMarkers([SAMPLE_CID, "--unknown", "--ipab-"]),
+    ).toEqual([SAMPLE_CID, "--unknown", "--ipab-"]);
   });
 
   it("reports startup errors and exits with code 1", async () => {

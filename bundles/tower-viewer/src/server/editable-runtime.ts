@@ -1104,6 +1104,18 @@ export function createEditableViewerMcpServer<Model>(
   );
 }
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
+export function parseEditableViewerInput(argv: readonly string[]): {
+  bundleCid: string;
+} {
+  return parseViewerInput(stripIpabHostMarkers(argv));
+}
+
 /* c8 ignore start */
 export function createEditableViewerKernelApp<Model>(
   viewerOrFactory:
@@ -1116,7 +1128,7 @@ export function createEditableViewerKernelApp<Model>(
         typeof viewerOrFactory === "function"
           ? viewerOrFactory(ctx.kernel.client)
           : viewerOrFactory;
-      const parsed = parseViewerInput(ctx.argv);
+      const parsed = parseEditableViewerInput(ctx.argv);
       const storage = createKernelEditableStorage(ctx.kernel.client);
       const session = await createEditableViewerSession({
         viewer,
