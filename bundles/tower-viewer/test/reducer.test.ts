@@ -93,7 +93,11 @@ function makeMemoryVfs(
     get(target, relPath) {
       const files = bundles[target];
       if (!files) {
-        return Promise.reject(new Error(`Bundle not found: ${target}`));
+        return Promise.reject(
+          Object.assign(new Error(`Bundle not found: ${target}`), {
+            code: "ENOENT",
+          }),
+        );
       }
       const clean = (relPath ?? "").replace(/^\/+|\/+$/g, "");
       if (clean && files[clean]) {
@@ -119,7 +123,11 @@ function makeMemoryVfs(
         }
       }
       if (seen.size === 0 && clean) {
-        return Promise.reject(new Error(`Path not found: ${target}/${clean}`));
+        return Promise.reject(
+          Object.assign(new Error(`Path not found: ${target}/${clean}`), {
+            code: "ENOENT",
+          }),
+        );
       }
       const entries = [...seen.entries()].map(([name, type]) => {
         const full = clean ? `${clean}/${name}` : name;

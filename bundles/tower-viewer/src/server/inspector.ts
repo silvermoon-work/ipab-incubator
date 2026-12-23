@@ -1,5 +1,10 @@
 import { Readable } from "node:stream";
-import type { KernelClient } from "@ipab/kernel-client";
+import {
+  KernelApiError,
+  KernelProtocolError,
+  type KernelClient,
+} from "@ipab/kernel-client";
+import { readViewerFile } from "@ipab/viewer-sdk";
 import {
   detectSafeThumbnailMime,
   encodeSchema,
@@ -45,35 +50,30 @@ export type VfsNode =
       readonly entries: readonly DirEntry[];
     };
 
-async function readBoundedStream(
-  stream: ReadableStream<Uint8Array>,
-  maxBytes: number,
-  options: { readonly signal?: AbortSignal } = {},
-): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      options.signal?.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        throw new Error(`Stream exceeded maximum size of ${maxBytes} bytes`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
+function isMissingOptionalPathError(
+  error: unknown,
+  relativePath?: string,
+): boolean {
+  if (
+    relativePath === undefined ||
+    relativePath === "" ||
+    relativePath === "/"
+  ) {
+    return false;
   }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.byteLength;
+  if (error instanceof KernelApiError) {
+    return error.code === "content.notFound";
   }
-  return out;
+  if (error instanceof KernelProtocolError) {
+    return false;
+  }
+  if (typeof error === "object" && error !== null) {
+    const code = (error as { readonly code?: unknown }).code;
+    return (
+      code === "content.notFound" || code === "ENOENT" || code === "NOT_FOUND"
+    );
+  }
+  return false;
 }
 
 export function normalizeVfsPath(relPath?: string): string {
@@ -314,7 +314,9 @@ async function readVfsFile(
   if (node.type !== "file") {
     throw new Error(`Expected file at ${path}, found directory.`);
   }
-  return readBoundedStream(node.content, maxBytes, signal ? { signal } : {});
+  const bytes = await readViewerFile(node.content, maxBytes, signal);
+  signal?.throwIfAborted();
+  return bytes;
 }
 
 async function readPreviewCard(
@@ -351,6 +353,7 @@ async function readPreviewCard(
       signal,
     );
   } catch (error) {
+    if (signal?.aborted) throw error;
     const msg = errorMessage(error);
     return {
       ...fallback,
@@ -458,6 +461,7 @@ async function readPreviewCard(
       signal,
     );
   } catch (error) {
+    if (signal?.aborted) throw error;
     const msg = errorMessage(error);
     return {
       cid: bundleCid,
@@ -543,6 +547,7 @@ export function createBundleInspector(
   ): Promise<readonly DirEntry[]> => {
     const source = getSource();
     if (!source) return [];
+    signal?.throwIfAborted();
     try {
       const node = await source.get(
         rootCid,
@@ -550,8 +555,11 @@ export function createBundleInspector(
         signal ? { signal } : {},
       );
       return node.type === "directory" ? node.entries : [];
-    } catch {
-      return [];
+    } catch (error) {
+      if (!signal?.aborted && isMissingOptionalPathError(error, relativePath)) {
+        return [];
+      }
+      throw error;
     }
   };
 
@@ -674,6 +682,7 @@ export function createBundleInspector(
         options.signal ? { signal: options.signal } : {},
       );
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       return {
         bundleCid,
         reachable: false,
@@ -712,6 +721,7 @@ export function createBundleInspector(
       );
       manifest = parseBundleManifest(manifestBytes, MAX_BUNDLE_MANIFEST_BYTES);
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       return {
         bundleCid,
         reachable: false,
@@ -737,6 +747,7 @@ export function createBundleInspector(
       actualSchemaCid = schemaBlock.cid.toV1().toString();
       contentType = bundleType.contentType;
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       return {
         bundleCid,
         reachable: false,
@@ -952,6 +963,7 @@ export function createBundleInspector(
           options.signal ? { signal: options.signal } : {},
         );
       } catch (error) {
+        if (options.signal?.aborted) throw error;
         return `Unable to read bundle ${bundleCid}${dirPath ? `/${dirPath}` : ""}: ${errorMessage(error)}`;
       }
       if (node.type !== "directory") {
@@ -986,6 +998,7 @@ export function createBundleInspector(
             options.signal,
           );
         } catch (error) {
+          if (options.signal?.aborted) throw error;
           return `Unable to read file ${relPath}: ${errorMessage(error)}`;
         }
         totalBytes += bytes.byteLength;

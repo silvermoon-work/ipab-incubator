@@ -3,7 +3,11 @@ import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { encodeSchema } from "@ipab/bundle";
-import type { KernelClient } from "@ipab/kernel-client";
+import {
+  KernelApiError,
+  KernelProtocolError,
+  type KernelClient,
+} from "@ipab/kernel-client";
 import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -43,9 +47,11 @@ import {
 import {
   createEmptyLayerMeta,
   type BlueprintInspection,
+  type BlueprintLayer,
   type BlueprintSlotMeta,
   type DeliverablePreviewCard,
   type FocusState,
+  type LayerDeliverableMeta,
   type TowerBlueprint,
 } from "../src/shared/model.js";
 import {
@@ -572,6 +578,312 @@ describe(
         "made no pagination progress",
       );
     });
+
+    it("cancels the underlying stream on byte-limit overrun and pending-read abort via readViewerFile", async () => {
+      // 1. Byte-limit overrun cancels the underlying Kernel download stream
+      let overLimitDestroyed = false;
+      let overLimitCancelled = false;
+      const overLimitNodeStream = new Readable({
+        read() {
+          this.push(new Uint8Array(64 * 1024));
+        },
+        destroy(err, cb) {
+          overLimitDestroyed = true;
+          cb(err);
+        },
+      });
+      const overLimitClient = {
+        content: {
+          inspect: vi.fn().mockResolvedValue({
+            cid: "bafy-bp",
+            node: { kind: "file", size: 2 * 1024 * 1024 },
+          }),
+          list: vi.fn(),
+        },
+        downloadFile: vi.fn().mockResolvedValue({
+          cid: "bafy-bp",
+          size: 2 * 1024 * 1024,
+          stream: overLimitNodeStream,
+        }),
+      } as unknown as KernelClient;
+
+      const kernelInspector = createBundleInspector(
+        createKernelVfsSource(overLimitClient),
+      );
+      await expect(
+        kernelInspector.loadBlueprintFromBundle("bafy-bp-root"),
+      ).rejects.toThrow(/exceeded byte limit/i);
+      expect(overLimitDestroyed).toBe(true);
+
+      // Also verify direct Web ReadableStream cancel on over-limit read
+      const directOverLimitVfs: VfsSource = {
+        get() {
+          return Promise.resolve({
+            type: "file",
+            cid: "bafy-big",
+            size: 1024 * 1024,
+            content: new ReadableStream<Uint8Array>({
+              pull(controller) {
+                controller.enqueue(new Uint8Array(64 * 1024));
+              },
+              cancel() {
+                overLimitCancelled = true;
+              },
+            }),
+          });
+        },
+      };
+      await expect(
+        createBundleInspector(directOverLimitVfs).loadBlueprintFromBundle(
+          "bafy-bp-root",
+        ),
+      ).rejects.toThrow(/exceeded byte limit/i);
+      expect(overLimitCancelled).toBe(true);
+
+      // 2. Aborting while reader.read() is pending cancels the underlying stream promptly
+      let pendingCancelReason: unknown;
+      let pendingCancelled = false;
+      let startedRead!: () => void;
+      const readStarted = new Promise<void>((resolve) => {
+        startedRead = resolve;
+      });
+      const hangingVfs: VfsSource = {
+        get() {
+          return Promise.resolve({
+            type: "file",
+            cid: "bafy-hang",
+            size: 128,
+            content: new ReadableStream<Uint8Array>({
+              pull() {
+                startedRead();
+                return new Promise(() => {
+                  // Intentionally never resolves until cancelled.
+                });
+              },
+              cancel(reason) {
+                pendingCancelled = true;
+                pendingCancelReason = reason;
+              },
+            }),
+          });
+        },
+      };
+
+      const abortController = new AbortController();
+      const abortReason = new Error("caller aborted download");
+      const pendingPromise = createBundleInspector(
+        hangingVfs,
+      ).loadBlueprintFromBundle("bafy-bp-root", abortController.signal);
+      await readStarted;
+      abortController.abort(abortReason);
+      await expect(pendingPromise).rejects.toBe(abortReason);
+      expect(pendingCancelled).toBe(true);
+      expect(pendingCancelReason).toBe(abortReason);
+    });
+
+    it("degrades listDirEntries only on explicit missing optional paths and propagates pagination/abort errors through public inspector entry points", async () => {
+      const staleDeliverableMeta: LayerDeliverableMeta = {
+        ...createEmptyLayerMeta("l1-brief"),
+        bundleCid: "bafy-stale-deliverable",
+        activeBundlePath: "deliverables/l1-brief/bundles/v0002-new",
+        inlined: true,
+        updatedAt: "2026-04-01T00:00:00Z",
+        updatedBy: "worker",
+      };
+      const staleBlueprintMeta: BlueprintSlotMeta = {
+        kind: "tower-blueprint-meta",
+        version: 3,
+        bundleCid: "bafy-stale-blueprint",
+        activeBundlePath: "blueprint/bundles/v0002-new",
+        inlined: true,
+        updatedAt: "2026-04-01T00:00:00Z",
+        updatedBy: "supervisor",
+      };
+      const layer: BlueprintLayer = {
+        id: "l1-brief",
+        name: "需求层",
+        expectedSchemaCid: null,
+        typeLabel: "Brief",
+        prompt: "Write brief",
+        consensusLevel: "supervisor",
+      };
+
+      // 1. Explicit content.notFound on optional paths degrades cleanly
+      const notFoundClient = {
+        content: {
+          inspect: vi.fn().mockRejectedValue(
+            new KernelApiError({
+              code: "content.notFound",
+              message: "Path not found",
+              httpStatus: 404,
+              detail: null,
+            }),
+          ),
+          list: vi.fn(),
+        },
+        downloadFile: vi.fn(),
+      } as unknown as KernelClient;
+      const notFoundInspector = createBundleInspector(
+        createKernelVfsSource(notFoundClient),
+      );
+      expect(
+        await notFoundInspector.listDirEntries("bafy-tower", "apps"),
+      ).toEqual([]);
+      expect(await notFoundInspector.resolveInlineApps("bafy-tower")).toEqual({
+        layerAppCids: {},
+      });
+      expect(
+        await notFoundInspector.resolveActiveDeliverableCid(
+          "bafy-tower",
+          staleDeliverableMeta,
+        ),
+      ).toBe("bafy-stale-deliverable");
+      expect(
+        await notFoundInspector.resolveActiveBlueprintCid(
+          "bafy-tower",
+          staleBlueprintMeta,
+        ),
+      ).toBe("bafy-stale-blueprint");
+
+      // 2. Repeating pagination cursor must propagate (never fall back to stale meta.bundleCid)
+      const repeatingCursorClient = {
+        content: {
+          inspect: vi.fn().mockResolvedValue({
+            cid: "bafy-dir",
+            node: { kind: "directory" },
+          }),
+          list: vi.fn().mockResolvedValue({
+            entries: [
+              { name: "v0001-old", cid: "bafy-old", kind: "directory" },
+            ],
+            next: "stuck-cursor",
+          }),
+        },
+        downloadFile: vi.fn(),
+      } as unknown as KernelClient;
+      const repeatingInspector = createBundleInspector(
+        createKernelVfsSource(repeatingCursorClient),
+      );
+      await expect(
+        repeatingInspector.listDirEntries(
+          "bafy-tower",
+          "deliverables/l1-brief/bundles",
+        ),
+      ).rejects.toThrow("made no pagination progress");
+      await expect(
+        repeatingInspector.resolveActiveDeliverableCid(
+          "bafy-tower",
+          staleDeliverableMeta,
+        ),
+      ).rejects.toThrow("made no pagination progress");
+      await expect(
+        repeatingInspector.resolveActiveBlueprintCid(
+          "bafy-tower",
+          staleBlueprintMeta,
+        ),
+      ).rejects.toThrow("made no pagination progress");
+      await expect(
+        repeatingInspector.resolveInlineApps("bafy-tower"),
+      ).rejects.toThrow("made no pagination progress");
+      await expect(
+        repeatingInspector.inspectLayer(layer, staleDeliverableMeta, {
+          towerCid: "bafy-tower",
+        }),
+      ).rejects.toThrow("made no pagination progress");
+      await expect(
+        repeatingInspector.inspectBlueprint(staleBlueprintMeta, {
+          towerCid: "bafy-tower",
+        }),
+      ).rejects.toThrow("made no pagination progress");
+
+      // 3. Cancellation (pre-aborted and in-flight abort) must propagate, never fall back
+      const preAborted = new AbortController();
+      preAborted.abort(new Error("pre-aborted"));
+      await expect(
+        notFoundInspector.resolveActiveDeliverableCid(
+          "bafy-tower",
+          staleDeliverableMeta,
+          preAborted.signal,
+        ),
+      ).rejects.toThrow("pre-aborted");
+
+      let listStarted!: () => void;
+      const listInFlight = new Promise<void>((resolve) => {
+        listStarted = resolve;
+      });
+      const abortingListClient = {
+        content: {
+          inspect: vi.fn().mockResolvedValue({
+            cid: "bafy-dir",
+            node: { kind: "directory" },
+          }),
+          list: vi.fn((_req: unknown, opts?: { signal?: AbortSignal }) => {
+            listStarted();
+            return new Promise((_resolve, reject) => {
+              opts?.signal?.addEventListener(
+                "abort",
+                () => {
+                  const reason: unknown = opts.signal?.reason;
+                  reject(
+                    reason instanceof Error ? reason : new Error("aborted"),
+                  );
+                },
+                { once: true },
+              );
+            });
+          }),
+        },
+        downloadFile: vi.fn(),
+      } as unknown as KernelClient;
+      const abortInspector = createBundleInspector(
+        createKernelVfsSource(abortingListClient),
+      );
+      const inFlightAc = new AbortController();
+      const abortPromise = abortInspector.resolveActiveBlueprintCid(
+        "bafy-tower",
+        staleBlueprintMeta,
+        inFlightAc.signal,
+      );
+      await listInFlight;
+      inFlightAc.abort(new Error("in-flight cancel"));
+      await expect(abortPromise).rejects.toThrow("in-flight cancel");
+
+      // 4. Non-notFound KernelApiError and KernelProtocolError must also propagate
+      const storageFailureClient = {
+        content: {
+          inspect: vi.fn().mockRejectedValue(
+            new KernelApiError({
+              code: "storage.failure",
+              message: "disk I/O error",
+              httpStatus: 500,
+              detail: null,
+            }),
+          ),
+          list: vi.fn(),
+        },
+        downloadFile: vi.fn(),
+      } as unknown as KernelClient;
+      await expect(
+        createBundleInspector(
+          createKernelVfsSource(storageFailureClient),
+        ).resolveActiveDeliverableCid("bafy-tower", staleDeliverableMeta),
+      ).rejects.toThrow("disk I/O error");
+
+      const protocolErrorClient = {
+        content: {
+          inspect: vi
+            .fn()
+            .mockRejectedValue(new KernelProtocolError("malformed frame", 502)),
+          list: vi.fn(),
+        },
+        downloadFile: vi.fn(),
+      } as unknown as KernelClient;
+      await expect(
+        createBundleInspector(
+          createKernelVfsSource(protocolErrorClient),
+        ).resolveInlineApps("bafy-tower"),
+      ).rejects.toThrow("malformed frame");
+    });
   },
 );
 
@@ -833,7 +1145,11 @@ describe(
                   ? Object.fromEntries(snapshots.get(target)!)
                   : undefined));
           if (!files) {
-            return Promise.reject(new Error(`Unknown CID: ${target}`));
+            return Promise.reject(
+              Object.assign(new Error(`Unknown CID: ${target}`), {
+                code: "ENOENT",
+              }),
+            );
           }
           const clean = (relPath ?? "").replace(/^\/+|\/+$/g, "");
           if (clean && files[clean]) {
@@ -856,7 +1172,11 @@ describe(
             else seen.set(rest, "file");
           }
           if (seen.size === 0 && clean) {
-            return Promise.reject(new Error(`Missing ${target}/${clean}`));
+            return Promise.reject(
+              Object.assign(new Error(`Missing ${target}/${clean}`), {
+                code: "ENOENT",
+              }),
+            );
           }
           return Promise.resolve({
             type: "directory",
@@ -2022,7 +2342,11 @@ describe(
             else if (rest) entries.set(rest, "file");
           }
           if (entries.size === 0 && clean) {
-            return Promise.reject(new Error(`Missing path ${clean}`));
+            return Promise.reject(
+              Object.assign(new Error(`Missing path ${clean}`), {
+                code: "ENOENT",
+              }),
+            );
           }
           return Promise.resolve({
             type: "directory",
@@ -2757,7 +3081,11 @@ describe(
             else if (rest) entries.set(rest, "file");
           }
           if (entries.size === 0 && clean) {
-            return Promise.reject(new Error(`Missing ${clean}`));
+            return Promise.reject(
+              Object.assign(new Error(`Missing ${clean}`), {
+                code: "ENOENT",
+              }),
+            );
           }
           return Promise.resolve({
             type: "directory",
