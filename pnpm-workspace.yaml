@@ -17,7 +17,7 @@ catalog:
   "@ipab/bundle-builder": 0.2.0
   "@ipab/cli": 0.1.0
   "@ipab/ipfs-store": 0.1.0
-  "@ipab/kernel": 0.3.0
+  "@ipab/kernel": 0.3.1-rc.0
   "@ipab/kernel-client": 0.3.0
   "@ipab/viewer-sdk": 0.3.0-rc.0
   "@ipab/web-app-sdk": 0.2.0-rc.0
@@ -59,8 +59,14 @@ minimumReleaseAgeExclude:
   - "@ipab/mcp-apps-sdk@0.2.0-rc.0"
   - "@ipab/web-app-sdk@0.2.0-rc.0"
   - "@ipab/viewer-sdk@0.3.0-rc.0"
-  - "@ipab/kernel@0.3.0"
+  - "@ipab/kernel@0.3.1-rc.0"
   - "@ipab/kernel-client@0.3.0"
+  - "@ipab/kernel-darwin-arm64@0.3.1-rc.0"
+  - "@ipab/kernel-darwin-x64@0.3.1-rc.0"
+  - "@ipab/kernel-linux-arm64-gnu@0.3.1-rc.0"
+  - "@ipab/kernel-linux-x64-gnu@0.3.1-rc.0"
+  - "@ipab/kernel-win32-arm64-msvc@0.3.1-rc.0"
+  - "@ipab/kernel-win32-x64-msvc@0.3.1-rc.0"
   - "@ipab/bundle@0.1.0 || 0.2.0"
   - "@ipab/bundle-builder@0.1.0 || 0.2.0"
   - "@ipab/cli@0.1.0"
