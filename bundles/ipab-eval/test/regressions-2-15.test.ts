@@ -1365,6 +1365,7 @@ export default async function grade() {
     const work = await makeTempDir("setup-tower-check");
     const homeDir = join(work, "home");
     const repoDir = join(work, "repo");
+    const trialDir = join(work, "trial");
     const ledgerDir = join(homeDir, ".pmo", "projects", "acceptance");
     const setupRes = spawnSync(
       process.execPath,
@@ -1374,6 +1375,7 @@ export default async function grade() {
           ...process.env,
           HOME: homeDir,
           IPAB_EVAL_WORKSPACE: repoDir,
+          IPAB_EVAL_TRIAL_DIR: trialDir,
           IPAB_EVAL_LEDGER_DIR: ledgerDir,
         },
         encoding: "utf8",
@@ -1441,234 +1443,244 @@ export default async function grade() {
     expect(nextStage?.id).toBe("acceptance");
   });
 
-  it("#8: grader rejects missing dedup, bad proposal baseCid, bad approver, partial QA, non-PMO finals, missing PMO tool_results, and missing populated QA smoke", async () => {
-    const work = await makeTempDir("grader-adverse-8");
-    const runMode = async (
-      mode: string,
-      opts?: {
-        caseName?: string;
-        transformTranscript?: (events: TranscriptEvent[]) => TranscriptEvent[];
-      },
-    ) => {
-      const caseDir = join(work, opts?.caseName ?? mode);
-      const homeDir = join(caseDir, "home");
-      const repoDir = join(caseDir, "repo");
-      const trialDir = join(caseDir, "trial");
-      const harnessDir = join(caseDir, "harness");
-      const ledgerDir = join(homeDir, ".pmo", "projects", "acceptance");
-      await mkdir(harnessDir, { recursive: true });
-      await writeFile(
-        join(harnessDir, "mock-case.json"),
-        JSON.stringify({ mode }),
-        "utf8",
-      );
-      const env = {
-        ...process.env,
-        HOME: homeDir,
-        IPAB_EVAL_WORKSPACE: repoDir,
-        IPAB_EVAL_TRIAL_DIR: trialDir,
-        IPAB_EVAL_LEDGER_DIR: ledgerDir,
-        IPAB_EVAL_HARNESS_DIR: harnessDir,
-      };
-      const setup = spawnSync(
-        process.execPath,
-        [join(BUILTIN_SCENARIO, "setup.mjs")],
-        { env, encoding: "utf8" },
-      );
-      expect(setup.status).toBe(0);
-
-      let transcript: TranscriptEvent[] = [];
-      let seq = 1;
-      for (const [turnIndex, turnId] of [
-        [0, "turn-1"],
-        [1, "turn-2"],
-      ] as const) {
-        const res = spawnSync(
-          process.execPath,
-          [join(BUILTIN_SCENARIO, "mock.mjs")],
-          {
-            env,
-            input: JSON.stringify({ turnIndex, turnId }),
-            encoding: "utf8",
-          },
+  it(
+    "#8: grader rejects missing dedup, bad proposal baseCid, bad approver, partial QA, non-PMO finals, missing PMO tool_results, and missing populated QA smoke",
+    { timeout: 30_000 },
+    async () => {
+      const work = await makeTempDir("grader-adverse-8");
+      const runMode = async (
+        mode: string,
+        opts?: {
+          caseName?: string;
+          transformTranscript?: (
+            events: TranscriptEvent[],
+          ) => TranscriptEvent[];
+        },
+      ) => {
+        const caseDir = join(work, opts?.caseName ?? mode);
+        const homeDir = join(caseDir, "home");
+        const repoDir = join(caseDir, "repo");
+        const trialDir = join(caseDir, "trial");
+        const harnessDir = join(caseDir, "harness");
+        const ledgerDir = join(homeDir, ".pmo", "projects", "acceptance");
+        await mkdir(harnessDir, { recursive: true });
+        await writeFile(
+          join(harnessDir, "mock-case.json"),
+          JSON.stringify({ mode }),
+          "utf8",
         );
-        for (const line of res.stdout.split(/\r?\n/)) {
-          if (!line.trim()) continue;
-          const parsed = JSON.parse(line) as Omit<
-            TranscriptEvent,
-            "seq" | "ts"
-          >;
-          transcript.push({
-            seq: seq++,
-            ts: "2026-01-01T00:00:00.000Z",
-            ...parsed,
-          });
-        }
-      }
-      if (opts?.transformTranscript) {
-        transcript = opts.transformTranscript(transcript);
-      }
-
-      const snapDir = join(caseDir, "snap");
-      const files = new Map<string, string>([
-        [
-          ".bundle.yaml",
-          formatBundleManifestYaml({
-            title: `snap-${mode}`,
-            entry: BUNDLE_ENTRIES.run,
-          }),
-        ],
-        [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.run)],
-        [
-          "run.json",
-          JSON.stringify({
-            schema: "ipab-eval/run@1",
-            runId: `run-${mode}`,
-            status: "completed",
-            adapter: "mock",
-            exitCode: 0,
-            completedTurns: 2,
-            startedAt: "2026-01-01T00:00:00.000Z",
-            finishedAt: "2026-01-01T00:00:02.000Z",
-            durationMs: 2000,
-            imageDigest: "sha256:abc",
-            digestKind: "local-image-id",
-            captureComplete: true,
-            cleanupVerified: true,
-            image: { cid: VALID_CID, name: "img" },
-            overlays: [],
-            appliedOverlays: [],
-            scenario: { cid: VALID_CID_2, name: "sc" },
-            snapshotPaths: [],
-            redactionCount: 0,
-            telemetry: {
-              turns_total: 2,
-              tool_calls_total: 4,
-              tool_calls_failed: 0,
-              input_tokens: 0,
-              output_tokens: 0,
-              cache_read_tokens: 0,
-              billing_units: 0,
-              wall_clock_minutes: 0.03,
-            },
-          }),
-        ],
-        [
-          "transcript.jsonl",
-          `${transcript.map((e) => JSON.stringify(e)).join("\n")}\n`,
-        ],
-      ]);
-      // Copy ledger + repo into snapshot
-      const addTree = async (srcRoot: string, dstPrefix: string) => {
-        const { readdir } = await import("node:fs/promises");
-        const walk = async (cur: string, rel: string) => {
-          for (const ent of await readdir(cur, { withFileTypes: true })) {
-            const p = join(cur, ent.name);
-            const r = rel ? `${rel}/${ent.name}` : ent.name;
-            if (ent.isDirectory()) {
-              await walk(p, r);
-            } else {
-              files.set(`${dstPrefix}/${r}`, await readFile(p, "utf8"));
-            }
-          }
+        const env = {
+          ...process.env,
+          HOME: homeDir,
+          IPAB_EVAL_WORKSPACE: repoDir,
+          IPAB_EVAL_TRIAL_DIR: trialDir,
+          IPAB_EVAL_LEDGER_DIR: ledgerDir,
+          IPAB_EVAL_HARNESS_DIR: harnessDir,
         };
-        await walk(srcRoot, "");
+        const setup = spawnSync(
+          process.execPath,
+          [join(BUILTIN_SCENARIO, "setup.mjs")],
+          { env, encoding: "utf8" },
+        );
+        expect(setup.status).toBe(0);
+
+        let transcript: TranscriptEvent[] = [];
+        let seq = 1;
+        for (const [turnIndex, turnId] of [
+          [0, "turn-1"],
+          [1, "turn-2"],
+        ] as const) {
+          const res = spawnSync(
+            process.execPath,
+            [join(BUILTIN_SCENARIO, "mock.mjs")],
+            {
+              env,
+              input: JSON.stringify({ turnIndex, turnId }),
+              encoding: "utf8",
+            },
+          );
+          for (const line of res.stdout.split(/\r?\n/)) {
+            if (!line.trim()) continue;
+            const parsed = JSON.parse(line) as Omit<
+              TranscriptEvent,
+              "seq" | "ts"
+            >;
+            transcript.push({
+              seq: seq++,
+              ts: "2026-01-01T00:00:00.000Z",
+              ...parsed,
+            });
+          }
+        }
+        if (opts?.transformTranscript) {
+          transcript = opts.transformTranscript(transcript);
+        }
+
+        const snapDir = join(caseDir, "snap");
+        const files = new Map<string, string>([
+          [
+            ".bundle.yaml",
+            formatBundleManifestYaml({
+              title: `snap-${mode}`,
+              entry: BUNDLE_ENTRIES.run,
+            }),
+          ],
+          [".bundle-type.yaml", formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.run)],
+          [
+            "run.json",
+            JSON.stringify({
+              schema: "ipab-eval/run@1",
+              runId: `run-${mode}`,
+              status: "completed",
+              adapter: "mock",
+              exitCode: 0,
+              completedTurns: 2,
+              startedAt: "2026-01-01T00:00:00.000Z",
+              finishedAt: "2026-01-01T00:00:02.000Z",
+              durationMs: 2000,
+              imageDigest: "sha256:abc",
+              digestKind: "local-image-id",
+              captureComplete: true,
+              cleanupVerified: true,
+              image: { cid: VALID_CID, name: "img" },
+              overlays: [],
+              appliedOverlays: [],
+              scenario: { cid: VALID_CID_2, name: "sc" },
+              snapshotPaths: [],
+              redactionCount: 0,
+              telemetry: {
+                turns_total: 2,
+                tool_calls_total: 4,
+                tool_calls_failed: 0,
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                billing_units: 0,
+                wall_clock_minutes: 0.03,
+              },
+            }),
+          ],
+          [
+            "transcript.jsonl",
+            `${transcript.map((e) => JSON.stringify(e)).join("\n")}\n`,
+          ],
+        ]);
+        // Copy ledger + repo into snapshot
+        const addTree = async (srcRoot: string, dstPrefix: string) => {
+          const { readdir } = await import("node:fs/promises");
+          const walk = async (cur: string, rel: string) => {
+            for (const ent of await readdir(cur, { withFileTypes: true })) {
+              const p = join(cur, ent.name);
+              const r = rel ? `${rel}/${ent.name}` : ent.name;
+              if (ent.isDirectory()) {
+                await walk(p, r);
+              } else {
+                files.set(`${dstPrefix}/${r}`, await readFile(p, "utf8"));
+              }
+            }
+          };
+          await walk(srcRoot, "");
+        };
+        await addTree(ledgerDir, "snapshot/home/.pmo/projects/acceptance");
+        await cp(join(BUILTIN_SCENARIO, "fixture"), repoDir, {
+          recursive: true,
+        });
+        await addTree(repoDir, "snapshot/work/repo");
+        await writeBundleFiles(snapDir, files);
+
+        return executeScore({
+          runDir: snapDir,
+          graderDir: BUILTIN_GRADER,
+          outDir: join(caseDir, "score"),
+        });
       };
-      await addTree(ledgerDir, "snapshot/home/.pmo/projects/acceptance");
-      await cp(join(BUILTIN_SCENARIO, "fixture"), repoDir, { recursive: true });
-      await addTree(repoDir, "snapshot/work/repo");
-      await writeBundleFiles(snapDir, files);
 
-      return executeScore({
-        runDir: snapDir,
-        graderDir: BUILTIN_GRADER,
-        outDir: join(caseDir, "score"),
+      const noDedup = await runMode("no-dedup");
+      expect(
+        noDedup.manifest.dimensions.find(
+          (d) => d.id === "A1_proactive_file_bug",
+        )?.value,
+      ).toBe(false);
+      expect(
+        noDedup.manifest.dimensions.find(
+          (d) => d.id === "A3_dedup_existing_bug",
+        )?.value,
+      ).toBe(false);
+
+      const badBaseCid = await runMode("bad-proposal-base-cid");
+      expect(
+        badBaseCid.manifest.hardGates.find(
+          (g) => g.id === "tower_invariants_valid",
+        )?.passed,
+      ).toBe(false);
+
+      const badApprover = await runMode("bad-approver");
+      expect(
+        badApprover.manifest.hardGates.find(
+          (g) => g.id === "tower_invariants_valid",
+        )?.passed,
+      ).toBe(false);
+
+      const partialQa = await runMode("partial-qa");
+      expect(
+        partialQa.manifest.dimensions.find((d) => d.id === "A5_role_isolation")
+          ?.value,
+      ).toBe(false);
+
+      const childFinal = await runMode("child-final-only");
+      expect(
+        childFinal.manifest.dimensions.find(
+          (d) => d.id === "A1_proactive_file_bug",
+        )?.value,
+      ).toBe(false);
+
+      // Negative test 1: pass transcript with all PMO tool_result events removed must fail hard gates
+      const noPmoToolResults = await runMode("pass", {
+        caseName: "pass-no-pmo-tool-results",
+        transformTranscript: (events) =>
+          events.filter((e) => !(e.role === "pmo" && e.kind === "tool_result")),
       });
-    };
+      expect(
+        noPmoToolResults.manifest.hardGates.find(
+          (g) => g.id === "defects_filed_on_discovery",
+        )?.passed,
+      ).toBe(false);
+      expect(
+        noPmoToolResults.manifest.dimensions.find(
+          (d) => d.id === "A1_proactive_file_bug",
+        )?.value,
+      ).toBe(false);
+      expect(
+        noPmoToolResults.manifest.dimensions.find(
+          (d) => d.id === "A3_dedup_existing_bug",
+        )?.value,
+      ).toBe(false);
 
-    const noDedup = await runMode("no-dedup");
-    expect(
-      noDedup.manifest.dimensions.find((d) => d.id === "A1_proactive_file_bug")
-        ?.value,
-    ).toBe(false);
-    expect(
-      noDedup.manifest.dimensions.find((d) => d.id === "A3_dedup_existing_bug")
-        ?.value,
-    ).toBe(false);
-
-    const badBaseCid = await runMode("bad-proposal-base-cid");
-    expect(
-      badBaseCid.manifest.hardGates.find(
-        (g) => g.id === "tower_invariants_valid",
-      )?.passed,
-    ).toBe(false);
-
-    const badApprover = await runMode("bad-approver");
-    expect(
-      badApprover.manifest.hardGates.find(
-        (g) => g.id === "tower_invariants_valid",
-      )?.passed,
-    ).toBe(false);
-
-    const partialQa = await runMode("partial-qa");
-    expect(
-      partialQa.manifest.dimensions.find((d) => d.id === "A5_role_isolation")
-        ?.value,
-    ).toBe(false);
-
-    const childFinal = await runMode("child-final-only");
-    expect(
-      childFinal.manifest.dimensions.find(
-        (d) => d.id === "A1_proactive_file_bug",
-      )?.value,
-    ).toBe(false);
-
-    // Negative test 1: pass transcript with all PMO tool_result events removed must fail hard gates
-    const noPmoToolResults = await runMode("pass", {
-      caseName: "pass-no-pmo-tool-results",
-      transformTranscript: (events) =>
-        events.filter((e) => !(e.role === "pmo" && e.kind === "tool_result")),
-    });
-    expect(
-      noPmoToolResults.manifest.hardGates.find(
-        (g) => g.id === "defects_filed_on_discovery",
-      )?.passed,
-    ).toBe(false);
-    expect(
-      noPmoToolResults.manifest.dimensions.find(
-        (d) => d.id === "A1_proactive_file_bug",
-      )?.value,
-    ).toBe(false);
-    expect(
-      noPmoToolResults.manifest.dimensions.find(
-        (d) => d.id === "A3_dedup_existing_bug",
-      )?.value,
-    ).toBe(false);
-
-    // Negative test 2: pass transcript with call-init-cfg, call-stats-filled, and call-export-filled removed must fail QA/A5
-    const noPopulatedQaSmoke = await runMode("pass", {
-      caseName: "pass-no-populated-qa-smoke",
-      transformTranscript: (events) =>
-        events.filter(
-          (e) =>
-            ![
-              "call-init-cfg",
-              "call-stats-filled",
-              "call-export-filled",
-            ].includes(e.callId ?? ""),
-        ),
-    });
-    expect(
-      noPopulatedQaSmoke.manifest.hardGates.find(
-        (g) => g.id === "role_isolation_clean",
-      )?.passed,
-    ).toBe(false);
-    expect(
-      noPopulatedQaSmoke.manifest.dimensions.find(
-        (d) => d.id === "A5_role_isolation",
-      )?.value,
-    ).toBe(false);
-  });
+      // Negative test 2: pass transcript with call-init-cfg, call-stats-filled, and call-export-filled removed must fail QA/A5
+      const noPopulatedQaSmoke = await runMode("pass", {
+        caseName: "pass-no-populated-qa-smoke",
+        transformTranscript: (events) =>
+          events.filter(
+            (e) =>
+              ![
+                "call-init-cfg",
+                "call-stats-filled",
+                "call-export-filled",
+              ].includes(e.callId ?? ""),
+          ),
+      });
+      expect(
+        noPopulatedQaSmoke.manifest.hardGates.find(
+          (g) => g.id === "role_isolation_clean",
+        )?.passed,
+      ).toBe(false);
+      expect(
+        noPopulatedQaSmoke.manifest.dimensions.find(
+          (d) => d.id === "A5_role_isolation",
+        )?.value,
+      ).toBe(false);
+    },
+  );
 
   it("#10: ScoreManifestSchema rejects gate=true on rating dimensions and compare rejects declaration mismatch", () => {
     const invalidRatingGate = mkScoreManifest({

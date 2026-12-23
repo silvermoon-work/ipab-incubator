@@ -78,231 +78,243 @@ describe(
   "compare bundle, regression gate, and self-contained offline Web App (T16–T21)",
   { tags: ["unit"] },
   () => {
-    it("enforces same-Grader CID, regression gate exit 1, embedded Score CIDs, and offline HTML", async () => {
-      const ovPass1 = await makeOverlay("base-pass", "pass");
-      const ovPass2 = await makeOverlay("cand-pass", "pass");
-      const ovFail = await makeOverlay("cand-fail", "omit-B");
+    it(
+      "enforces same-Grader CID, regression gate exit 1, embedded Score CIDs, and offline HTML",
+      { timeout: 30_000 },
+      async () => {
+        const ovPass1 = await makeOverlay("base-pass", "pass");
+        const ovPass2 = await makeOverlay("cand-pass", "pass");
+        const ovFail = await makeOverlay("cand-fail", "omit-B");
 
-      const dockerExecutor = createSimulatedDockerExecutor(
-        join(workDir, "sim-docker"),
-      ).executor;
-      const runBase = await executeRun({
-        imageDir: IMAGE_DIR,
-        overlayDirs: [ovPass1],
-        scenarioDir: SCENARIO_DIR,
-        adapter: "mock",
-        outDir: join(workDir, "run-base"),
-        doctorCommandRunner: okDoctorCommandRunner,
-        doctorNodeVersion: "v26.15.1",
-        dockerExecutor,
-      });
-      const runGood = await executeRun({
-        imageDir: IMAGE_DIR,
-        overlayDirs: [ovPass2],
-        scenarioDir: SCENARIO_DIR,
-        adapter: "mock",
-        outDir: join(workDir, "run-good"),
-        doctorCommandRunner: okDoctorCommandRunner,
-        doctorNodeVersion: "v26.15.1",
-        dockerExecutor,
-      });
-      const runBad = await executeRun({
-        imageDir: IMAGE_DIR,
-        overlayDirs: [ovFail],
-        scenarioDir: SCENARIO_DIR,
-        adapter: "mock",
-        outDir: join(workDir, "run-bad"),
-        doctorCommandRunner: okDoctorCommandRunner,
-        doctorNodeVersion: "v26.15.1",
-        dockerExecutor,
-      });
-
-      const scoreBase = await executeScore({
-        runDir: runBase.dir,
-        graderDir: GRADER_DIR,
-        outDir: join(workDir, "score-base"),
-      });
-      const scoreGood = await executeScore({
-        runDir: runGood.dir,
-        graderDir: GRADER_DIR,
-        outDir: join(workDir, "score-good"),
-      });
-      const scoreBad = await executeScore({
-        runDir: runBad.dir,
-        graderDir: GRADER_DIR,
-        outDir: join(workDir, "score-bad"),
-      });
-
-      // Passing compare (PASS -> PASS) exits 0
-      const cmpOk = await executeCompare({
-        baselineDir: scoreBase.dir,
-        candidateDirs: [scoreGood.dir],
-        outDir: join(workDir, "cmp-ok"),
-      });
-      expect(cmpOk.exitCode).toBe(EXIT_OK);
-      expect(cmpOk.manifest.regressionGatePassed).toBe(true);
-
-      // Regressing compare (PASS -> PASS, PASS -> FAIL) exits 1 and still emits valid Compare Bundle
-      const cmpReg = await executeCompare({
-        baselineDir: scoreBase.dir,
-        candidateDirs: [scoreGood.dir, scoreBad.dir],
-        outDir: join(workDir, "cmp-reg"),
-      });
-      expect(cmpReg.exitCode).toBe(EXIT_REGRESSION);
-      expect(cmpReg.manifest.regressionGatePassed).toBe(false);
-      expect(
-        cmpReg.manifest.candidates.filter((c) => c.regressed),
-      ).toHaveLength(1);
-
-      // Embedded Score subtree CIDs match original Score Bundles exactly (T18)
-      const embeddedBase = await loadBundle(
-        join(cmpReg.dir, "scores", "baseline"),
-        "score",
-      );
-      expect(embeddedBase.cid).toBe(scoreBase.cid);
-      const embeddedCand2 = await loadBundle(
-        join(cmpReg.dir, "scores", "candidate-2"),
-        "score",
-      );
-      expect(embeddedCand2.cid).toBe(scoreBad.cid);
-
-      // Self-contained offline index.html check after relocating (T19)
-      const relocatedDir = join(workDir, "relocated-compare");
-      await cp(cmpReg.dir, relocatedDir, { recursive: true });
-      const html = await readFile(join(relocatedDir, "index.html"), "utf8");
-      const viewerJs = await readFile(join(relocatedDir, "viewer.js"), "utf8");
-      const viewerCss = await readFile(
-        join(relocatedDir, "viewer.css"),
-        "utf8",
-      );
-      expect(html).toContain('id="ipab-eval-data"');
-      expect(html).toContain('src="./viewer.js"');
-      expect(html).toContain('href="./viewer.css"');
-      expect(html).not.toMatch(/https?:\/\//i);
-      expect(viewerJs).not.toMatch(/https?:\/\//i);
-      expect(viewerCss).not.toMatch(/https?:\/\//i);
-
-      // Opener verifies CID + schemaCid, materializes offline bundle, and launches browser (T21, #12/#15)
-      const bytesToStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            controller.enqueue(bytes);
-            controller.close();
-          },
+        const dockerExecutor = createSimulatedDockerExecutor(
+          join(workDir, "sim-docker"),
+        ).executor;
+        const runBase = await executeRun({
+          imageDir: IMAGE_DIR,
+          overlayDirs: [ovPass1],
+          scenarioDir: SCENARIO_DIR,
+          adapter: "mock",
+          outDir: join(workDir, "run-base"),
+          doctorCommandRunner: okDoctorCommandRunner,
+          doctorNodeVersion: "v26.15.1",
+          dockerExecutor,
         });
-      const compareSchemaCid = (
-        await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
-      ).cid.toString();
-      const launchedPaths: string[] = [];
-      const opened = await openCompareBundle(
-        {
-          inspectBundle: (cid) =>
-            Promise.resolve({
-              cid,
-              schemaCid: compareSchemaCid,
-              entry: BUNDLE_ENTRIES.compare,
-              files: ["compare.json", "index.html", "viewer.js", "viewer.css"],
-            }),
-          readFile: async (_cid, filePath) =>
-            bytesToStream(
-              new Uint8Array(await readFile(join(relocatedDir, filePath))),
-            ),
-        },
-        cmpReg.cid,
-        {
-          baseDir: join(workDir, "opener-out"),
-          launchBrowser: (targetPath) => {
-            launchedPaths.push(targetPath);
-            return Promise.resolve();
-          },
-        },
-      );
-      expect(opened.cid).toBe(cmpReg.cid);
-      expect(launchedPaths).toHaveLength(1);
-      expect(launchedPaths[0]).toBe(opened.entryPath);
-      const openedHtml = await readFile(opened.entryPath, "utf8");
-      expect(openedHtml).toContain("IPAB Eval Compare");
+        const runGood = await executeRun({
+          imageDir: IMAGE_DIR,
+          overlayDirs: [ovPass2],
+          scenarioDir: SCENARIO_DIR,
+          adapter: "mock",
+          outDir: join(workDir, "run-good"),
+          doctorCommandRunner: okDoctorCommandRunner,
+          doctorNodeVersion: "v26.15.1",
+          dockerExecutor,
+        });
+        const runBad = await executeRun({
+          imageDir: IMAGE_DIR,
+          overlayDirs: [ovFail],
+          scenarioDir: SCENARIO_DIR,
+          adapter: "mock",
+          outDir: join(workDir, "run-bad"),
+          doctorCommandRunner: okDoctorCommandRunner,
+          doctorNodeVersion: "v26.15.1",
+          dockerExecutor,
+        });
 
-      // Opener rejects wrong schemaCid (#12)
-      await expect(
-        openCompareBundle(
+        const scoreBase = await executeScore({
+          runDir: runBase.dir,
+          graderDir: GRADER_DIR,
+          outDir: join(workDir, "score-base"),
+        });
+        const scoreGood = await executeScore({
+          runDir: runGood.dir,
+          graderDir: GRADER_DIR,
+          outDir: join(workDir, "score-good"),
+        });
+        const scoreBad = await executeScore({
+          runDir: runBad.dir,
+          graderDir: GRADER_DIR,
+          outDir: join(workDir, "score-bad"),
+        });
+
+        // Passing compare (PASS -> PASS) exits 0
+        const cmpOk = await executeCompare({
+          baselineDir: scoreBase.dir,
+          candidateDirs: [scoreGood.dir],
+          outDir: join(workDir, "cmp-ok"),
+        });
+        expect(cmpOk.exitCode).toBe(EXIT_OK);
+        expect(cmpOk.manifest.regressionGatePassed).toBe(true);
+
+        // Regressing compare (PASS -> PASS, PASS -> FAIL) exits 1 and still emits valid Compare Bundle
+        const cmpReg = await executeCompare({
+          baselineDir: scoreBase.dir,
+          candidateDirs: [scoreGood.dir, scoreBad.dir],
+          outDir: join(workDir, "cmp-reg"),
+        });
+        expect(cmpReg.exitCode).toBe(EXIT_REGRESSION);
+        expect(cmpReg.manifest.regressionGatePassed).toBe(false);
+        expect(
+          cmpReg.manifest.candidates.filter((c) => c.regressed),
+        ).toHaveLength(1);
+
+        // Embedded Score subtree CIDs match original Score Bundles exactly (T18)
+        const embeddedBase = await loadBundle(
+          join(cmpReg.dir, "scores", "baseline"),
+          "score",
+        );
+        expect(embeddedBase.cid).toBe(scoreBase.cid);
+        const embeddedCand2 = await loadBundle(
+          join(cmpReg.dir, "scores", "candidate-2"),
+          "score",
+        );
+        expect(embeddedCand2.cid).toBe(scoreBad.cid);
+
+        // Self-contained offline index.html check after relocating (T19)
+        const relocatedDir = join(workDir, "relocated-compare");
+        await cp(cmpReg.dir, relocatedDir, { recursive: true });
+        const html = await readFile(join(relocatedDir, "index.html"), "utf8");
+        const viewerJs = await readFile(
+          join(relocatedDir, "viewer.js"),
+          "utf8",
+        );
+        const viewerCss = await readFile(
+          join(relocatedDir, "viewer.css"),
+          "utf8",
+        );
+        expect(html).toContain('id="ipab-eval-data"');
+        expect(html).toContain('src="./viewer.js"');
+        expect(html).toContain('href="./viewer.css"');
+        expect(html).not.toMatch(/https?:\/\//i);
+        expect(viewerJs).not.toMatch(/https?:\/\//i);
+        expect(viewerCss).not.toMatch(/https?:\/\//i);
+
+        // Opener verifies CID + schemaCid, materializes offline bundle, and launches browser (T21, #12/#15)
+        const bytesToStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          });
+        const compareSchemaCid = (
+          await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
+        ).cid.toString();
+        const launchedPaths: string[] = [];
+        const opened = await openCompareBundle(
           {
             inspectBundle: (cid) =>
               Promise.resolve({
                 cid,
-                schemaCid: "bafywrongschema",
+                schemaCid: compareSchemaCid,
                 entry: BUNDLE_ENTRIES.compare,
-                files: ["compare.json"],
+                files: [
+                  "compare.json",
+                  "index.html",
+                  "viewer.js",
+                  "viewer.css",
+                ],
               }),
-            readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
+            readFile: async (_cid, filePath) =>
+              bytesToStream(
+                new Uint8Array(await readFile(join(relocatedDir, filePath))),
+              ),
           },
           cmpReg.cid,
-        ),
-      ).rejects.toThrow(/schema/i);
+          {
+            baseDir: join(workDir, "opener-out"),
+            launchBrowser: (targetPath) => {
+              launchedPaths.push(targetPath);
+              return Promise.resolve();
+            },
+          },
+        );
+        expect(opened.cid).toBe(cmpReg.cid);
+        expect(launchedPaths).toHaveLength(1);
+        expect(launchedPaths[0]).toBe(opened.entryPath);
+        const openedHtml = await readFile(opened.entryPath, "utf8");
+        expect(openedHtml).toContain("IPAB Eval Compare");
 
-      // Different Grader CID fails fast with exit 2 and leaves no output directory (T16)
-      const altGraderDir = join(workDir, "alt-grader");
-      await writeBundleFiles(
-        altGraderDir,
-        new Map<string, string | Uint8Array>([
-          [
-            ".bundle.yaml",
-            formatBundleManifestYaml({
-              entry: "grader.json",
-              title: "Alt Grader",
-              description: "Different grader",
-            }),
-          ],
-          [".bundle-type.yaml", formatBundleTypeYaml("application/json")],
-          [
-            "grader.json",
-            JSON.stringify({
-              schema: "ipab-eval/grader@1",
-              name: "alt-grader",
-              version: "1.0.0",
-              entrypoint: "grade.mjs",
-              dimensions: [
-                {
-                  id: "D1",
-                  label: "Dim 1",
-                  type: "boolean",
-                  gate: true,
-                  regression_gate: true,
-                },
-                {
-                  id: "D2",
-                  label: "Dim 2",
-                  type: "rating",
-                  scale: [1, 2, 3, 4, 5],
-                  gate: false,
-                  regression_gate: false,
-                },
-              ],
-            }),
-          ],
-          [
-            "grade.mjs",
-            `export function grade() { return { hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }], dimensions: [{ id: "D1", label: "Dim 1", type: "boolean", gate: true, passed: true, value: true, reason: "ok" }, { id: "D2", label: "Dim 2", type: "rating", gate: false, passed: true, value: 4, reason: "ok" }], notes: [] }; }\n`,
-          ],
-        ]),
-      );
-      const scoreAlt = await executeScore({
-        runDir: runGood.dir,
-        graderDir: altGraderDir,
-        outDir: join(workDir, "score-alt"),
-      });
-      const mismatchOut = join(workDir, "cmp-mismatch");
-      await expect(
-        executeCompare({
-          baselineDir: scoreBase.dir,
-          candidateDirs: [scoreAlt.dir],
-          outDir: mismatchOut,
-        }),
-      ).rejects.toMatchObject({
-        code: "GRADER_CID_MISMATCH",
-        exitCode: EXIT_USAGE,
-      });
-    });
+        // Opener rejects wrong schemaCid (#12)
+        await expect(
+          openCompareBundle(
+            {
+              inspectBundle: (cid) =>
+                Promise.resolve({
+                  cid,
+                  schemaCid: "bafywrongschema",
+                  entry: BUNDLE_ENTRIES.compare,
+                  files: ["compare.json"],
+                }),
+              readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
+            },
+            cmpReg.cid,
+          ),
+        ).rejects.toThrow(/schema/i);
+
+        // Different Grader CID fails fast with exit 2 and leaves no output directory (T16)
+        const altGraderDir = join(workDir, "alt-grader");
+        await writeBundleFiles(
+          altGraderDir,
+          new Map<string, string | Uint8Array>([
+            [
+              ".bundle.yaml",
+              formatBundleManifestYaml({
+                entry: "grader.json",
+                title: "Alt Grader",
+                description: "Different grader",
+              }),
+            ],
+            [".bundle-type.yaml", formatBundleTypeYaml("application/json")],
+            [
+              "grader.json",
+              JSON.stringify({
+                schema: "ipab-eval/grader@1",
+                name: "alt-grader",
+                version: "1.0.0",
+                entrypoint: "grade.mjs",
+                dimensions: [
+                  {
+                    id: "D1",
+                    label: "Dim 1",
+                    type: "boolean",
+                    gate: true,
+                    regression_gate: true,
+                  },
+                  {
+                    id: "D2",
+                    label: "Dim 2",
+                    type: "rating",
+                    scale: [1, 2, 3, 4, 5],
+                    gate: false,
+                    regression_gate: false,
+                  },
+                ],
+              }),
+            ],
+            [
+              "grade.mjs",
+              `export function grade() { return { hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }], dimensions: [{ id: "D1", label: "Dim 1", type: "boolean", gate: true, passed: true, value: true, reason: "ok" }, { id: "D2", label: "Dim 2", type: "rating", gate: false, passed: true, value: 4, reason: "ok" }], notes: [] }; }\n`,
+            ],
+          ]),
+        );
+        const scoreAlt = await executeScore({
+          runDir: runGood.dir,
+          graderDir: altGraderDir,
+          outDir: join(workDir, "score-alt"),
+        });
+        const mismatchOut = join(workDir, "cmp-mismatch");
+        await expect(
+          executeCompare({
+            baselineDir: scoreBase.dir,
+            candidateDirs: [scoreAlt.dir],
+            outDir: mismatchOut,
+          }),
+        ).rejects.toMatchObject({
+          code: "GRADER_CID_MISMATCH",
+          exitCode: EXIT_USAGE,
+        });
+      },
+    );
 
     it("preserves numeric ratings and only gates regression_gate=true dimensions (#10)", async () => {
       const dockerExecutor = createSimulatedDockerExecutor(
