@@ -2,9 +2,12 @@ import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { prepareApp } from "@ipab/cli/devtools";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import {
+  buildEsmEntry,
+  packAppBundleCar,
+} from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -31,27 +34,24 @@ export function test(args) {
   ]);
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Use prepareApp to provide IPAB_BUILD_DIR.");
-  await mkdir(join(output, "mcp"), { recursive: true });
-  await build({
-    entryPoints: [join(root, "src", "main.ts")],
-    outfile: join(output, "app.cjs"),
-    platform: "node",
-    format: "cjs",
-    target: "node22.20",
-    bundle: true,
+export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
+  if (!outputDir) throw new Error("Provide IPAB_BUILD_DIR or outputDir.");
+  const mcpDir = join(outputDir, "resources", "mcp");
+  await mkdir(mcpDir, { recursive: true });
+  await buildEsmEntry({
+    entryPoint: join(root, "src", "main.ts"),
+    outfile: join(outputDir, "app.mjs"),
+    cwd: root,
   });
   await build({
     entryPoints: [join(root, "src", "browser.ts")],
-    outfile: join(output, "mcp", "bug.js"),
+    outfile: join(mcpDir, "bug.js"),
     platform: "browser",
     format: "iife",
     target: "es2022",
     bundle: true,
   });
-  await cp(join(root, "index.html"), join(output, "mcp", "index.html"));
+  await cp(join(root, "index.html"), join(mcpDir, "index.html"));
 }
 
 export async function buildApp() {
@@ -60,27 +60,20 @@ export async function buildApp() {
     "dist",
     "main.js",
   );
+  const stageDir = join(root, "dist", "prepared-app");
+  await rm(stageDir, { recursive: true, force: true });
+  await mkdir(stageDir, { recursive: true });
+  await prebuild(stageDir);
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "Bug Viewer",
+    description:
+      "Portable Bug Bundle Viewer with local image and video evidence and Agent-only editing operators.",
+  });
+
   const work = await mkdtemp(join(root, ".ipab-bug-build-"));
   try {
-    const definition = join(work, "definition.mjs");
-    await build({
-      entryPoints: [join(root, "src", "app.ts")],
-      outfile: definition,
-      bundle: true,
-      packages: "external",
-      platform: "node",
-      format: "esm",
-      target: "node22.20",
-    });
-    const { bugViewer, supportedTypes } = await import(
-      pathToFileURL(definition).href
-    );
-    await prepareApp(root, {
-      replace: true,
-      supportedTypes: (await supportedTypes(bugViewer)).map(
-        (item) => item.type,
-      ),
-    });
     const type = await readFile(join(root, "schemas", "bug.json"));
     const example = join(work, "example");
     await mkdir(example);
@@ -106,7 +99,6 @@ export async function buildApp() {
     await writeFile(join(contract, "bug-type.json"), type);
     await cp(join(root, "README.md"), join(contract, "README.md"));
     for (const [command, input, name] of [
-      [["bundle", "assemble"], join(root, "dist", "prepared-app"), "app"],
       [["bundle", "build"], example, "bug-example"],
       [["bundle", "build"], template, "bug-template"],
       [["bundle", "build"], contract, "bug-contract"],

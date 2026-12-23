@@ -1,10 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build as buildNode } from "esbuild";
 import { build as buildWeb } from "vite";
+import {
+  buildEsmEntry,
+  packAppBundleCar,
+} from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -41,25 +44,22 @@ export function test(args) {
   ]);
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Run prepareApp to provide IPAB_BUILD_DIR.");
-  const mcpDir = join(output, "mcp");
+export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
+  if (!outputDir) throw new Error("Provide IPAB_BUILD_DIR or outputDir.");
+  const resourcesDir = join(outputDir, "resources");
+  const mcpDir = join(resourcesDir, "mcp");
   mkdirSync(mcpDir, { recursive: true });
 
   writeFileSync(
-    join(output, "ipab-discovery.v1.json"),
+    join(resourcesDir, "ipab-discovery.v1.json"),
     `${JSON.stringify(DISCOVERY_METADATA)}\n`,
     "utf8",
   );
 
-  await buildNode({
-    entryPoints: [join(root, "src", "server", "main.ts")],
-    outfile: join(output, "app.cjs"),
-    platform: "node",
-    format: "cjs",
-    target: "node22.20",
-    bundle: true,
+  await buildEsmEntry({
+    entryPoint: join(root, "src", "server", "main.ts"),
+    outfile: join(outputDir, "app.mjs"),
+    cwd: root,
     minify: true,
   });
 
@@ -73,37 +73,15 @@ export async function prebuild() {
 }
 
 export async function buildApp() {
-  const work = mkdtempSync(join(root, ".ipab-design-arena-viewer-build-"));
-  try {
-    const { prepareApp } = await import("@ipab/cli/devtools");
-    await prepareApp(root, { replace: true });
-
-    const cli = join(
-      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-      "dist",
-      "main.js",
-    );
-    const assemble = spawnSync(
-      process.execPath,
-      [
-        cli,
-        "--state-dir",
-        join(work, "state"),
-        "bundle",
-        "assemble",
-        join(root, "dist", "prepared-app"),
-        "--output",
-        join(root, "dist", "app.car"),
-        "--no-import",
-        "--replace",
-      ],
-      { stdio: "inherit", shell: false },
-    );
-    if (assemble.error) throw assemble.error;
-    if (assemble.status !== 0) {
-      throw new Error(`App CAR assemble failed (${String(assemble.status)})`);
-    }
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+  const stageDir = join(root, "dist", "prepared-app");
+  rmSync(stageDir, { recursive: true, force: true });
+  mkdirSync(stageDir, { recursive: true });
+  await prebuild(stageDir);
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "IPAB Design Arena Viewer",
+    description:
+      "Read-only Design Arena viewer for multi-model technical proposal blind evaluations with round switching, leaderboards, judge matrices, score heatmaps, critiques, and a built-in Markdown proposal reader.",
+  });
 }

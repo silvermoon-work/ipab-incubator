@@ -469,50 +469,42 @@ export async function mcpFixture(
         target: { root: rawCid, path: "/" },
       });
       if (
-        envEntries.length === 0 &&
-        inspected.node.kind === "bundle" &&
-        inspected.node.manifest.entry.endsWith(".mjs")
+        inspected.node.kind !== "bundle" ||
+        !inspected.node.manifest.entry.endsWith(".mjs")
       ) {
+        const entry =
+          inspected.node.kind === "bundle"
+            ? inspected.node.manifest.entry
+            : "<none>";
+        throw new Error(
+          `Expected ABI 1.0.0 app bundle CAR with .mjs entry at ${carPath}, got kind=${inspected.node.kind} entry=${entry}`,
+        );
+      }
+      if (envEntries.length === 0) {
         appCarCache.set(cacheKey, rawCid);
         return rawCid;
       }
 
-      const appJsonBytes = await readBundleFile(rawCid, "app.json");
-      const appJson = JSON.parse(appJsonBytes.toString("utf8")) as {
-        name?: string;
-        description?: string;
-        entry?: string;
-      };
-      const entryPath = appJson.entry ?? "resources/app.cjs";
-      const envBootstrap =
-        envEntries.length > 0
-          ? `Object.assign(process.env, ${JSON.stringify(Object.fromEntries(envEntries))});\n`
-          : "";
-      const files = new Map<string, Uint8Array>([
-        [
-          ".bundle.yaml",
-          Buffer.from(
-            [
-              `title: ${JSON.stringify(appJson.name ?? "IPAB App")}`,
-              `description: ${JSON.stringify(appJson.description ?? "Kernel executable app bundle")}`,
-              "entry: index.mjs",
-              "type: type.yaml",
-              "",
-            ].join("\n"),
-            "utf8",
-          ),
-        ],
-        ["type.yaml", Buffer.from("contentType: text/javascript\n", "utf8")],
-        [
-          "index.mjs",
-          Buffer.from(
-            `${envBootstrap}import { createRequire } from "node:module";\ncreateRequire(import.meta.url)(${JSON.stringify(`./${entryPath}`)});\n`,
-            "utf8",
-          ),
-        ],
-      ]);
-
-      await collectTreeFiles(rawCid, "/resources", files);
+      const originalEntry = inspected.node.manifest.entry;
+      const files = new Map<string, Uint8Array>();
+      await collectTreeFiles(rawCid, "/", files);
+      const rawManifest = Buffer.from(
+        files.get(".bundle.yaml") ?? new Uint8Array(),
+      ).toString("utf8");
+      files.set(
+        ".bundle.yaml",
+        Buffer.from(
+          rawManifest.replace(/^entry:\s*.+$/m, "entry: __env_entry.mjs"),
+          "utf8",
+        ),
+      );
+      files.set(
+        "__env_entry.mjs",
+        Buffer.from(
+          `Object.assign(process.env, ${JSON.stringify(Object.fromEntries(envEntries))});\nawait import(${JSON.stringify(`./${originalEntry}`)});\n`,
+          "utf8",
+        ),
+      );
 
       const { cid, inspected: bundleNode } = await commitFilesAsDir(
         "apps",

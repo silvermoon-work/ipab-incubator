@@ -5,6 +5,10 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as buildNode } from "esbuild";
 import { build as buildWeb } from "vite";
+import {
+  buildEsmEntry,
+  packAppBundleCar,
+} from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -31,16 +35,12 @@ export function test(args) {
   ]);
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Run prepareApp to provide IPAB_BUILD_DIR.");
-  await buildNode({
-    entryPoints: [join(root, "src", "server", "main.ts")],
-    outfile: join(output, "app.cjs"),
-    platform: "node",
-    format: "cjs",
-    target: "node22.20",
-    bundle: true,
+export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
+  if (!outputDir) throw new Error("Provide IPAB_BUILD_DIR or outputDir.");
+  await buildEsmEntry({
+    entryPoint: join(root, "src", "server", "main.ts"),
+    outfile: join(outputDir, "app.mjs"),
+    cwd: root,
     alias: {
       react: dirname(require.resolve("react/package.json")),
       "react-dom": dirname(require.resolve("react-dom/package.json")),
@@ -49,40 +49,25 @@ export async function prebuild() {
   await buildWeb({
     configFile: join(root, "vite.config.mjs"),
     root,
-    build: { outDir: join(output, "web"), emptyOutDir: false },
+    build: { outDir: join(outputDir, "resources", "web"), emptyOutDir: true },
   });
 }
 
 export async function buildApp() {
-  const { prepareApp } = await import("@ipab/cli/devtools");
-  await prepareApp(root, { replace: true });
-  const work = mkdtempSync(join(root, ".ipab-craft-build-"));
-  const cli = join(
-    dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-    "dist",
-    "main.js",
-  );
-  try {
-    const result = spawnSync(
-      process.execPath,
-      [
-        cli,
-        "--state-dir",
-        join(work, "state"),
-        "bundle",
-        "assemble",
-        join(root, "dist", "prepared-app"),
-        "--output",
-        join(root, "dist", "app.car"),
-        "--no-import",
-        "--replace",
-      ],
-      { stdio: "inherit", shell: false },
-    );
-    if (result.error) throw result.error;
-    if (result.status !== 0)
-      throw new Error(`App CAR build failed (${result.status})`);
+  const stageDir = join(root, "dist", "prepared-app");
+  rmSync(stageDir, { recursive: true, force: true });
+  mkdirSync(stageDir, { recursive: true });
+  await prebuild(stageDir);
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "IPAB Craft App",
+    description:
+      "Layered Craft & Blueprint progressive concretization protocol and host Web App.",
+  });
 
+  const work = mkdtempSync(join(root, ".ipab-craft-build-"));
+  try {
     const sampleRunner = join(work, "samples.mjs");
     await buildNode({
       entryPoints: [join(root, "src", "shared", "samples.ts")],

@@ -12,14 +12,16 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants as zlibConstants } from "node:zlib";
 import { validateSnapshotBytes } from "@ipab/bundle";
-import { prepareApp } from "@ipab/cli/devtools";
 import { createOrderCheckoutSampleDocument } from "@ipab/uml-core";
 import {
   renderDocumentPreviewSnapshots,
   renderDocumentPreviewThumbnail,
 } from "@ipab/uml-core/render";
-import { build as buildEsbuild } from "esbuild";
 import { build as buildVite } from "vite";
+import {
+  buildEsmEntry,
+  packAppBundleCar,
+} from "../../../../scripts/lib/build-app-car.mjs";
 
 const elkNoIndirectRequirePlugin = {
   name: "elk-no-indirect-require",
@@ -92,19 +94,15 @@ export function test(args) {
   ]);
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Use prepareApp to provide IPAB_BUILD_DIR.");
-  const mcpDir = join(output, "mcp");
+export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
+  if (!outputDir) throw new Error("Provide IPAB_BUILD_DIR or outputDir.");
+  const mcpDir = join(outputDir, "resources", "mcp");
   await mkdir(mcpDir, { recursive: true });
 
-  await buildEsbuild({
-    entryPoints: [join(root, "src", "main.ts")],
-    outfile: join(output, "app.cjs"),
-    platform: "node",
-    format: "cjs",
-    target: "node22.20",
-    bundle: true,
+  await buildEsmEntry({
+    entryPoint: join(root, "src", "main.ts"),
+    outfile: join(outputDir, "app.mjs"),
+    cwd: root,
     minify: true,
     plugins: [elkNoIndirectRequirePlugin, embedResvgAssetsPlugin],
   });
@@ -126,10 +124,20 @@ export async function buildApp() {
     "dist",
     "main.js",
   );
+  const stageDir = join(root, "dist", "prepared-app");
+  await rm(stageDir, { recursive: true, force: true });
+  await mkdir(stageDir, { recursive: true });
+  await prebuild(stageDir);
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "IPAB UML Viewer",
+    description:
+      "Multi-diagram UML Studio viewer and MCP editor with Logic Backbone, Sequence, and State Machine diagrams.",
+  });
+
   const work = await mkdtemp(join(root, ".ipab-uml-viewer-build-"));
   try {
-    await prepareApp(root, { replace: true });
-
     const sampleDir = join(work, "order-checkout");
     await mkdir(sampleDir, { recursive: true });
     await copyFile(
@@ -201,39 +209,27 @@ export async function buildApp() {
     const samplesOutDir = join(root, "dist", "samples");
     await mkdir(samplesOutDir, { recursive: true });
 
-    for (const [command, input, output] of [
+    const result = spawnSync(
+      process.execPath,
       [
-        ["bundle", "assemble"],
-        join(root, "dist", "prepared-app"),
-        join(root, "dist", "app.car"),
-      ],
-      [
-        ["bundle", "build"],
+        cli,
+        "--state-dir",
+        join(work, "state"),
+        "bundle",
+        "build",
         sampleDir,
+        "--output",
         join(samplesOutDir, "order-checkout.car"),
+        "--no-import",
+        "--replace",
       ],
-    ]) {
-      const result = spawnSync(
-        process.execPath,
-        [
-          cli,
-          "--state-dir",
-          join(work, "state"),
-          ...command,
-          input,
-          "--output",
-          output,
-          "--no-import",
-          "--replace",
-        ],
-        { stdio: "inherit", shell: false },
+      { stdio: "inherit", shell: false },
+    );
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      throw new Error(
+        `Bundle build failed for order-checkout.car (${String(result.status)})`,
       );
-      if (result.error) throw result.error;
-      if (result.status !== 0) {
-        throw new Error(
-          `Bundle build failed for ${output} (${String(result.status)})`,
-        );
-      }
     }
   } finally {
     await rm(work, { recursive: true, force: true });

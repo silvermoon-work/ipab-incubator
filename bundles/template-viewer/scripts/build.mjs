@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { encodeSchema } from "@ipab/bundle";
+import { packAppBundleCar } from "../../../scripts/lib/build-app-car.mjs";
+import { prebuild } from "./ipab-prebuild.mjs";
 
+const root = fileURLToPath(new URL("../", import.meta.url));
 const canonicalTemplateSchemaCid =
   "bafyreieosvcalrhqa3brr3zmxuoryztfmqez2y5ugb37kgrsamvq6n6v5u";
 const declared = JSON.parse(
@@ -16,34 +18,14 @@ if (
     "schemas/template.json does not match the canonical project-template.v1 type CID",
   );
 
-const { prepareApp } = await import("@ipab/cli/devtools");
-await prepareApp(fileURLToPath(new URL("../", import.meta.url)), {
-  replace: true,
+const stageDir = join(root, "dist", "prepared-app");
+await rm(stageDir, { recursive: true, force: true });
+await mkdir(stageDir, { recursive: true });
+await prebuild(stageDir);
+await packAppBundleCar({
+  stageDir,
+  outCar: join(root, "dist", "app.car"),
+  title: "IPAB Template Viewer",
+  description:
+    "Read-only IPAB Project Template Bundle viewer with live Liquid preview.",
 });
-const work = await mkdtemp(join(process.cwd(), ".ipab-template-viewer-build-"));
-try {
-  const result = spawnSync(
-    process.execPath,
-    [
-      join(
-        dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-        "dist",
-        "main.js",
-      ),
-      "--state-dir",
-      join(work, "state"),
-      "bundle",
-      "assemble",
-      fileURLToPath(new URL("../dist/prepared-app/", import.meta.url)),
-      "--output",
-      fileURLToPath(new URL("../dist/app.car", import.meta.url)),
-      "--no-import",
-      "--replace",
-    ],
-    { stdio: "inherit", shell: false },
-  );
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
-} finally {
-  await rm(work, { recursive: true, force: true });
-}

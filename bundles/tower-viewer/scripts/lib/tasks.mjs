@@ -11,6 +11,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as buildNode } from "esbuild";
 import { build as buildWeb } from "vite";
+import {
+  buildEsmEntry,
+  packAppBundleCar,
+} from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const bundlesDir = resolve(root, "..");
@@ -38,18 +42,14 @@ export function test(args) {
   ]);
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Run prepareApp to provide IPAB_BUILD_DIR.");
-  const mcpDir = join(output, "mcp");
+export async function prebuild(outputDir = process.env.IPAB_BUILD_DIR) {
+  if (!outputDir) throw new Error("Provide IPAB_BUILD_DIR or outputDir.");
+  const mcpDir = join(outputDir, "resources", "mcp");
   mkdirSync(mcpDir, { recursive: true });
-  await buildNode({
-    entryPoints: [join(root, "src", "server", "main.ts")],
-    outfile: join(output, "app.cjs"),
-    platform: "node",
-    format: "cjs",
-    target: "node22.20",
-    bundle: true,
+  await buildEsmEntry({
+    entryPoint: join(root, "src", "server", "main.ts"),
+    outfile: join(outputDir, "app.mjs"),
+    cwd: root,
     minify: true,
   });
   await buildWeb({
@@ -66,6 +66,17 @@ function readJson(filePath) {
 }
 
 export async function buildApp() {
+  const stageDir = join(root, "dist", "prepared-app");
+  rmSync(stageDir, { recursive: true, force: true });
+  mkdirSync(stageDir, { recursive: true });
+  await prebuild(stageDir);
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "IPAB Tower Viewer",
+    description: "Tower of Consensus Viewer and Supervisor MCP Server.",
+  });
+
   const work = mkdtempSync(join(root, ".ipab-tower-build-"));
   try {
     const samplesPath = join(work, "samples.mjs");
@@ -79,38 +90,9 @@ export async function buildApp() {
       target: "node22.20",
     });
 
-    const { prepareApp } = await import("@ipab/cli/devtools");
-    await prepareApp(root, { replace: true });
-
     const samplesDir = join(root, "dist", "samples");
     rmSync(samplesDir, { recursive: true, force: true });
     mkdirSync(samplesDir, { recursive: true });
-
-    const cli = join(
-      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-      "dist",
-      "main.js",
-    );
-    const assemble = spawnSync(
-      process.execPath,
-      [
-        cli,
-        "--state-dir",
-        join(work, "state"),
-        "bundle",
-        "assemble",
-        join(root, "dist", "prepared-app"),
-        "--output",
-        join(root, "dist", "app.car"),
-        "--no-import",
-        "--replace",
-      ],
-      { stdio: "inherit", shell: false },
-    );
-    if (assemble.error) throw assemble.error;
-    if (assemble.status !== 0) {
-      throw new Error(`App CAR assemble failed (${assemble.status})`);
-    }
 
     const { buildHeteroSampleSuite } = await import(
       pathToFileURL(samplesPath).href

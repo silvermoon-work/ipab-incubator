@@ -1,4 +1,4 @@
-entry: app.cjs
+entry: app.mjs
 resources:
   - web
 supportedSchemas:
