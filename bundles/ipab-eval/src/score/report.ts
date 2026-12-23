@@ -1,6 +1,14 @@
 import type { ReviewPacket, ScoreManifest } from "../types.js";
 
-export function buildReviewPacket(score: ScoreManifest): ReviewPacket {
+export interface ReviewEvidenceInput {
+  transcriptSummary?: ReviewPacket["transcriptSummary"];
+  ledgerSummary?: string[];
+}
+
+export function buildReviewPacket(
+  score: ScoreManifest,
+  evidence: ReviewEvidenceInput = {},
+): ReviewPacket {
   return {
     schema: "ipab-eval/review-packet@1",
     verdict: score.verdict,
@@ -23,11 +31,20 @@ export function buildReviewPacket(score: ScoreManifest): ReviewPacket {
     dimensions: score.dimensions,
     vector: score.vector,
     telemetry: score.telemetry,
+    ...(evidence.transcriptSummary
+      ? { transcriptSummary: evidence.transcriptSummary }
+      : {}),
+    ...(evidence.ledgerSummary
+      ? { ledgerSummary: evidence.ledgerSummary }
+      : {}),
     notes: score.notes,
   };
 }
 
-export function renderScoreReportMarkdown(score: ScoreManifest): string {
+export function renderScoreReportMarkdown(
+  score: ScoreManifest,
+  reviewPacket?: ReviewPacket,
+): string {
   const lines: string[] = [
     `# Evaluation Score Report — ${score.verdict}`,
     "",
@@ -64,11 +81,13 @@ export function renderScoreReportMarkdown(score: ScoreManifest): string {
 
   for (const dim of score.dimensions) {
     const renderedValue =
-      typeof dim.value === "boolean"
-        ? dim.value
-          ? "PASS"
-          : "FAIL"
-        : String(dim.value);
+      dim.value === null
+        ? "N/A"
+        : typeof dim.value === "boolean"
+          ? dim.value
+            ? "PASS"
+            : "FAIL"
+          : String(dim.value);
     lines.push(
       `| \`${dim.id}\` ${dim.label} | ${dim.type} | ${dim.gate ? "yes" : "no"} | ${renderedValue} | ${dim.reason.replaceAll("|", "\\|")} |`,
     );
@@ -76,7 +95,41 @@ export function renderScoreReportMarkdown(score: ScoreManifest): string {
 
   lines.push("", "## Telemetry", "", "| Metric | Value |", "| --- | --- |");
   for (const [key, value] of Object.entries(score.telemetry)) {
-    lines.push(`| \`${key}\` | ${String(value)} |`);
+    lines.push(`| \`${key}\` | ${value === null ? "N/A" : String(value)} |`);
+  }
+
+  if (
+    reviewPacket &&
+    (reviewPacket.transcriptSummary ||
+      (reviewPacket.ledgerSummary && reviewPacket.ledgerSummary.length > 0))
+  ) {
+    lines.push("", "## Review Evidence", "");
+    if (reviewPacket.transcriptSummary) {
+      const ts = reviewPacket.transcriptSummary;
+      lines.push(
+        `- **Transcript Events**: ${String(ts.eventCount)}`,
+        `- **Commands Observed**: ${String(ts.commands.length)}`,
+      );
+      if (ts.commands.length > 0) {
+        lines.push("", "### Commands", "");
+        for (const cmd of ts.commands.slice(0, 20)) {
+          lines.push(`- \`${cmd.replaceAll("`", "'")}\``);
+        }
+      }
+      if (ts.finalReplies.length > 0) {
+        lines.push("", "### Final Replies", "");
+        for (const reply of ts.finalReplies) {
+          const preview = reply.text.replace(/\s+/g, " ").trim().slice(0, 240);
+          lines.push(`- **${reply.turnId}** (${reply.role}): ${preview}`);
+        }
+      }
+    }
+    if (reviewPacket.ledgerSummary && reviewPacket.ledgerSummary.length > 0) {
+      lines.push("", "### Ledger Summary", "");
+      for (const item of reviewPacket.ledgerSummary.slice(0, 20)) {
+        lines.push(`- ${item}`);
+      }
+    }
   }
 
   if (score.notes.length > 0) {

@@ -7,15 +7,8 @@ import type {
   DimensionDiff,
   DimensionValue,
   MetricDelta,
-  RatingValue,
   ScoreManifest,
 } from "../types.js";
-
-const RATING_RANK: Readonly<Record<RatingValue, number>> = {
-  fail: 0,
-  partial: 1,
-  pass: 2,
-};
 
 function toTransition(
   baselinePassed: boolean,
@@ -98,8 +91,13 @@ function computeAxisDiffAndWarnings(
   };
 }
 
-function isRatingValue(value: DimensionValue | null): value is RatingValue {
-  return value === "pass" || value === "partial" || value === "fail";
+function isRatingValue(value: DimensionValue | null): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 5
+  );
 }
 
 function compareDimension(
@@ -116,36 +114,48 @@ function compareDimension(
   const candVal: DimensionValue | null = candDim ? candDim.value : null;
 
   let transition: string;
-  let delta: number | undefined;
+  let delta: number | null = null;
   let regressed = false;
   let improved = false;
 
   if (type === "boolean") {
-    const bPass = baseVal === true;
-    const cPass = candVal === true;
-    transition = toTransition(bPass, cPass);
-    if (gate && bPass && !cPass) regressed = true;
-    if (!bPass && cPass) improved = true;
+    if (typeof baseVal === "boolean" && typeof candVal === "boolean") {
+      transition = toTransition(baseVal, candVal);
+      if (gate && baseVal && !candVal) regressed = true;
+      if (!baseVal && candVal) improved = true;
+    } else {
+      const bText =
+        typeof baseVal === "boolean" ? (baseVal ? "PASS" : "FAIL") : "N/A";
+      const cText =
+        typeof candVal === "boolean" ? (candVal ? "PASS" : "FAIL") : "N/A";
+      transition = `${bText}->${cText}`;
+      if (gate && baseVal === true && candVal !== true) regressed = true;
+    }
   } else if (type === "rating") {
-    const bStr = isRatingValue(baseVal) ? baseVal : "fail";
-    const cStr = isRatingValue(candVal) ? candVal : "fail";
-    transition = `${bStr}->${cStr}`;
-    const bRank = RATING_RANK[bStr];
-    const cRank = RATING_RANK[cStr];
-    if (gate && cRank < bRank) regressed = true;
-    if (cRank > bRank) improved = true;
-  } else {
-    const bNum = typeof baseVal === "number" ? baseVal : 0;
-    const cNum = typeof candVal === "number" ? candVal : 0;
-    delta = Number((cNum - bNum).toFixed(4));
-    const sign = delta > 0 ? "+" : "";
-    transition = `${String(bNum)}->${String(cNum)} (${sign}${String(delta)})`;
-    if (direction === "lower_is_better") {
-      if (delta < 0) improved = true;
-      if (gate && delta > 0) regressed = true;
-    } else if (direction === "higher_is_better") {
+    if (isRatingValue(baseVal) && isRatingValue(candVal)) {
+      delta = candVal - baseVal;
+      const sign = delta > 0 ? "+" : "";
+      transition = `${String(baseVal)}->${String(candVal)} (${sign}${String(delta)})`;
       if (delta > 0) improved = true;
-      if (gate && delta < 0) regressed = true;
+    } else {
+      const bText = isRatingValue(baseVal) ? String(baseVal) : "N/A";
+      const cText = isRatingValue(candVal) ? String(candVal) : "N/A";
+      transition = `${bText}->${cText} (N/A)`;
+    }
+  } else {
+    if (typeof baseVal === "number" && typeof candVal === "number") {
+      delta = Number((candVal - baseVal).toFixed(4));
+      const sign = delta > 0 ? "+" : "";
+      transition = `${String(baseVal)}->${String(candVal)} (${sign}${String(delta)})`;
+      if (direction === "lower_is_better") {
+        if (delta < 0) improved = true;
+      } else if (direction === "higher_is_better") {
+        if (delta > 0) improved = true;
+      }
+    } else {
+      const bText = typeof baseVal === "number" ? String(baseVal) : "N/A";
+      const cText = typeof candVal === "number" ? String(candVal) : "N/A";
+      transition = `${bText}->${cText} (N/A)`;
     }
   }
 
@@ -159,7 +169,7 @@ function compareDimension(
     baseline: baseVal,
     candidate: candVal,
     transition,
-    delta: delta ?? null,
+    delta,
     regressed,
     improved,
     baselineReason: baseDim?.reason ?? "Missing from baseline score.",
@@ -270,13 +280,17 @@ export function computeCompareManifest(
         ]),
       ].sort();
       const telemetryDeltas: MetricDelta[] = telemetryKeys.map((key) => {
-        const bVal = baseline.data.telemetry[key] ?? 0;
-        const cVal = candidate.data.telemetry[key] ?? 0;
+        const bVal = baseline.data.telemetry[key] ?? null;
+        const cVal = candidate.data.telemetry[key] ?? null;
+        const delta =
+          typeof bVal === "number" && typeof cVal === "number"
+            ? Number((cVal - bVal).toFixed(4))
+            : null;
         return {
           key,
           baseline: bVal,
           candidate: cVal,
-          delta: Number((cVal - bVal).toFixed(4)),
+          delta,
         };
       });
 

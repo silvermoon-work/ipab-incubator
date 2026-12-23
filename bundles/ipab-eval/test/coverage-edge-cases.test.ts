@@ -122,6 +122,13 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
   });
 
   it("validates opener CLI and bundle safety checks", async () => {
+    const bytesToStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        },
+      });
     const compareSchemaCid = (
       await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
     ).cid.toString();
@@ -131,7 +138,7 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
         {
           inspectBundle: () =>
             Promise.reject(new Error("should not be called")),
-          readFile: () => Promise.resolve(new Uint8Array()),
+          readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
         },
         ["node", "main.js"],
       ),
@@ -147,7 +154,7 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
               entry: BUNDLE_ENTRIES.compare,
               files: [],
             }),
-          readFile: () => Promise.resolve(new Uint8Array()),
+          readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
         },
         "   ",
       ),
@@ -163,7 +170,7 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
               entry: BUNDLE_ENTRIES.compare,
               files: [],
             }),
-          readFile: () => Promise.resolve(new Uint8Array()),
+          readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
         },
         "bafy-req",
       ),
@@ -179,7 +186,7 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
               entry: "wrong.html",
               files: [],
             }),
-          readFile: () => Promise.resolve(new Uint8Array()),
+          readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
         },
         "bafy-req",
       ),
@@ -261,7 +268,9 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
             }),
           readFile: () =>
             Promise.resolve(
-              new TextEncoder().encode(JSON.stringify(unsafeManifest)),
+              bytesToStream(
+                new TextEncoder().encode(JSON.stringify(unsafeManifest)),
+              ),
             ),
         },
         "bafy-req",
@@ -292,8 +301,39 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
         }),
       readFile: (_cid: string, path: string) =>
         Promise.resolve(
-          new TextEncoder().encode(
-            path === "compare.json" ? JSON.stringify(sampleManifest) : "ok",
+          bytesToStream(
+            new TextEncoder().encode(
+              path === "compare.json"
+                ? JSON.stringify(sampleManifest)
+                : path.endsWith("score.json")
+                  ? JSON.stringify(dummyScore)
+                  : path.endsWith("review-packet.json")
+                    ? JSON.stringify({
+                        schema: "ipab-eval/review-packet@1",
+                        verdict: "PASS",
+                        summary: {
+                          hardGatesPassed: 1,
+                          hardGatesTotal: 1,
+                          dimensionsPassed: 1,
+                          dimensionsTotal: 1,
+                        },
+                        provenance: {
+                          runCid: validCid,
+                          graderCid: validCid,
+                          imageCid: validCid,
+                          imageDigest: "sha256:abc",
+                          scenarioCid: validCid,
+                          overlayCids: [],
+                          adapter: "mock",
+                        },
+                        hardGates: dummyScore.hardGates,
+                        dimensions: dummyScore.dimensions,
+                        vector: dummyScore.vector,
+                        telemetry: dummyScore.telemetry,
+                        notes: [],
+                      })
+                    : "# Report\n",
+            ),
           ),
         ),
     };
@@ -449,7 +489,6 @@ describe(
       const scenario = await loadBundle(SCENARIO_DIR, "scenario");
 
       const richEvents = [
-        "non-json-noise",
         JSON.stringify({
           type: "subagent.start",
           agentId: "qa-1",
@@ -506,6 +545,9 @@ describe(
             };
           }
           return simCop.executor.exec(args, opts);
+        },
+        execBytes(args, opts) {
+          return simCop.executor.execBytes!(args, opts);
         },
       };
       const adapter = new CopilotAdapter({
@@ -617,6 +659,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-host-err"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor: docker.executor,
       });
 
@@ -743,9 +786,8 @@ describe(
             id: "R1",
             label: "Quality",
             type: "rating",
-            gate: true,
-            value: "pass",
-            passed: true,
+            gate: false,
+            value: 5,
             reason: "great",
           },
           {
@@ -770,7 +812,7 @@ describe(
         vector: {
           N_LOW: 2,
           N_HIGH: 10,
-          R1: "pass",
+          R1: 5,
           B1: false,
           ONLY_BASE: true,
         },
@@ -806,7 +848,7 @@ describe(
             id: "N_LOW",
             label: "Errors",
             type: "number",
-            gate: true,
+            gate: false,
             direction: "lower_is_better",
             value: 4,
             passed: false,
@@ -816,7 +858,7 @@ describe(
             id: "N_HIGH",
             label: "Score",
             type: "number",
-            gate: true,
+            gate: false,
             direction: "higher_is_better",
             value: 5,
             passed: false,
@@ -826,9 +868,8 @@ describe(
             id: "R1",
             label: "Quality",
             type: "rating",
-            gate: true,
-            value: "partial",
-            passed: false,
+            gate: false,
+            value: 3,
             reason: "dropped",
           },
           {
@@ -845,17 +886,16 @@ describe(
             label: "OnlyCand",
             type: "rating",
             gate: false,
-            value: "fail",
-            passed: false,
+            value: 1,
             reason: "new",
           },
         ],
         vector: {
           N_LOW: 4,
           N_HIGH: 5,
-          R1: "partial",
+          R1: 3,
           B1: true,
-          ONLY_CAND: "fail",
+          ONLY_CAND: 1,
         },
       };
 
@@ -866,7 +906,7 @@ describe(
             id: "N_LOW",
             label: "Errors",
             type: "number",
-            gate: true,
+            gate: false,
             direction: "lower_is_better",
             value: 0,
             passed: true,
@@ -876,7 +916,7 @@ describe(
             id: "N_HIGH",
             label: "Score",
             type: "number",
-            gate: true,
+            gate: false,
             direction: "higher_is_better",
             value: 15,
             passed: true,
@@ -886,9 +926,8 @@ describe(
             id: "R1",
             label: "Quality",
             type: "rating",
-            gate: true,
-            value: "pass",
-            passed: true,
+            gate: false,
+            value: 5,
             reason: "great",
           },
           {
@@ -1232,8 +1271,8 @@ describe(
       expect((await runMockWith("turn-fail")).status).toBe("failed");
       expect((await runMockWith("capture-fail")).captureComplete).toBe(false);
       const nonJsonRes = await runMockWith("non-json");
-      expect(nonJsonRes.telemetry.tool_calls_total).toBeGreaterThanOrEqual(1);
-      expect(nonJsonRes.telemetry.tool_calls_failed).toBeGreaterThanOrEqual(1);
+      expect(nonJsonRes.status).toBe("failed");
+      expect(nonJsonRes.failureReason).toContain("malformed transcript JSONL");
       const cleanupFailRes = await runMockWith("cleanup-fail");
       expect(cleanupFailRes.cleanupVerified).toBe(false);
 
@@ -1595,6 +1634,7 @@ describe(
         adapter: "mock",
         outDir: runOut,
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor: simExec.executor,
       });
 
@@ -1779,6 +1819,7 @@ describe(
         stdout: () => {},
         stderr: () => {},
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
       };
       expect(await runCli(["doctor", "--adapter"], cliIo)).toBe(EXIT_USAGE);
       expect(await runCli(["doctor", "--adapter", "invalid"], cliIo)).toBe(
@@ -1802,7 +1843,6 @@ describe(
       // 1. CopilotAdapter rich JSONL events + usage accumulation + cleanup failure
       const richLines = [
         "",
-        "not-json-line",
         JSON.stringify({
           type: "subagent.start",
           agentId: "a1",
@@ -1885,6 +1925,7 @@ describe(
           }
           return richSim.executor.exec(args, opts);
         },
+        execBytes: (args, opts) => richSim.executor.execBytes!(args, opts),
       };
       const copRich = new CopilotAdapter({ executor: richExec, env: {} });
       const richRes = await copRich.execute({
@@ -2438,6 +2479,12 @@ describe(
       const schemaCid = (
         await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
       ).cid.toString();
+      const emptyStream = (): ReadableStream<Uint8Array> =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.close();
+          },
+        });
       await expect(
         openCompareBundle(
           {
@@ -2448,7 +2495,7 @@ describe(
                 entry: "",
                 files: [],
               }),
-            readFile: () => Promise.resolve(new Uint8Array()),
+            readFile: () => Promise.resolve(emptyStream()),
           },
           "   ",
         ),
@@ -2463,7 +2510,7 @@ describe(
                 entry: "index.html",
                 files: [],
               }),
-            readFile: () => Promise.resolve(new Uint8Array()),
+            readFile: () => Promise.resolve(emptyStream()),
           },
           validCid,
         ),
@@ -2478,7 +2525,7 @@ describe(
                 entry: "index.html",
                 files: [],
               }),
-            readFile: () => Promise.resolve(new Uint8Array()),
+            readFile: () => Promise.resolve(emptyStream()),
           },
           validCid,
         ),
@@ -2493,7 +2540,7 @@ describe(
                 entry: "wrong.html",
                 files: [],
               }),
-            readFile: () => Promise.resolve(new Uint8Array()),
+            readFile: () => Promise.resolve(emptyStream()),
           },
           validCid,
         ),
@@ -2610,6 +2657,7 @@ describe(
         outDir: runOut,
         dockerExecutor: simRun.executor,
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
       });
       await expect(
         executeScore({
@@ -2765,6 +2813,7 @@ describe(
 
       const dCopilotGhToken = runDoctor({
         adapter: "copilot",
+        nodeVersion: "v26.15.1",
         env: { GH_TOKEN: "ghp_123456789012345678901234567890123456" },
         runCommand: okDoctorCommandRunner,
       });
@@ -2843,6 +2892,7 @@ describe(
         env: { GH_TOKEN: "ghp_123456789012345678901234567890123456" },
         dockerExecutor: simCop.executor,
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
       });
       expect(copRes.manifest.adapter).toBe("copilot");
 
@@ -2853,6 +2903,7 @@ describe(
         stderr: (s: string) => cliErrs.push(s),
         env: { GH_TOKEN: "ghp_123456789012345678901234567890123456" },
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor: createSimulatedDockerExecutor(
           join(workDir, "sim-cli-run"),
         ).executor,
@@ -3194,6 +3245,7 @@ describe(
         stderr: (s: string) => errs.push(s),
         env: { GH_TOKEN: "ghp_123456789012345678901234567890123456" },
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor: simCli,
       };
       expect(await runCli([], io)).toBe(0);
@@ -3478,7 +3530,7 @@ describe(
         dims: Record<
           string,
           {
-            type: "rating" | "numeric";
+            type: "boolean" | "rating" | "numeric";
             value: unknown;
             regressionGate?: boolean;
             direction?: "lower_is_better" | "higher_is_better";
@@ -3518,62 +3570,62 @@ describe(
       });
 
       const baseDiff = mkScoreBundle("bafy-b", {
-        r1: { type: "rating", value: "pass", regressionGate: true },
-        r2: { type: "rating", value: "unknown-val", regressionGate: false },
+        b1: { type: "boolean", value: true, regressionGate: true },
+        r2: { type: "rating", value: 3, regressionGate: false },
         n1: {
           type: "numeric",
           value: 10,
-          regressionGate: true,
+          regressionGate: false,
           direction: "lower_is_better",
         },
         n2: {
           type: "numeric",
           value: 10,
-          regressionGate: true,
+          regressionGate: false,
           direction: "higher_is_better",
         },
         n3: {
           type: "numeric",
-          value: "bad",
+          value: null,
           regressionGate: false,
           direction: "lower_is_better",
         },
       });
       const candDiff1 = mkScoreBundle("bafy-c1", {
-        r1: { type: "rating", value: "fail", regressionGate: true },
-        r2: { type: "rating", value: "pass", regressionGate: false },
+        b1: { type: "boolean", value: false, regressionGate: true },
+        r2: { type: "rating", value: 5, regressionGate: false },
         n1: {
           type: "numeric",
           value: 20,
-          regressionGate: true,
+          regressionGate: false,
           direction: "lower_is_better",
         },
         n2: {
           type: "numeric",
           value: 5,
-          regressionGate: true,
+          regressionGate: false,
           direction: "higher_is_better",
         },
         n3: {
           type: "numeric",
-          value: "bad",
+          value: null,
           regressionGate: false,
           direction: "lower_is_better",
         },
       });
       const candDiff2 = mkScoreBundle("bafy-c2", {
-        r1: { type: "rating", value: "pass", regressionGate: true },
-        r2: { type: "rating", value: "partial", regressionGate: false },
+        b1: { type: "boolean", value: true, regressionGate: true },
+        r2: { type: "rating", value: 4, regressionGate: false },
         n1: {
           type: "numeric",
           value: 5,
-          regressionGate: true,
+          regressionGate: false,
           direction: "lower_is_better",
         },
         n2: {
           type: "numeric",
           value: 20,
-          regressionGate: true,
+          regressionGate: false,
           direction: "higher_is_better",
         },
         n3: {
@@ -3618,7 +3670,7 @@ describe(
           id: "d3",
           label: "D3",
           type: "number" as const,
-          gate: true,
+          gate: false,
           nullable: false,
           direction: "lower_is_better" as const,
           unit: "ms",
@@ -3638,14 +3690,14 @@ describe(
           label: "D2",
           type: "rating" as const,
           gate: false,
-          value: "partial" as const,
+          value: 3,
           reason: "ok",
         },
         {
           id: "d3",
           label: "D3",
           type: "number" as const,
-          gate: true,
+          gate: false,
           value: 42,
           reason: "ok",
         },
@@ -3681,7 +3733,7 @@ describe(
         validateAndNormalizeDimensions(
           decls,
           [
-            { ...validDims[0]!, type: "rating", value: "pass" },
+            { ...validDims[0]!, type: "rating", value: 5 },
             validDims[1]!,
             validDims[2]!,
           ],
@@ -3698,7 +3750,7 @@ describe(
       expect(() =>
         validateAndNormalizeDimensions(
           decls,
-          [{ ...validDims[0]!, value: "pass" }, validDims[1]!, validDims[2]!],
+          [{ ...validDims[0]!, value: 5 }, validDims[1]!, validDims[2]!],
           undefined,
         ),
       ).toThrow(/does not match declared type/i);
@@ -3712,7 +3764,7 @@ describe(
       expect(() =>
         validateAndNormalizeDimensions(
           decls,
-          [validDims[0]!, validDims[1]!, { ...validDims[2]!, value: "pass" }],
+          [validDims[0]!, validDims[1]!, { ...validDims[2]!, value: true }],
           undefined,
         ),
       ).toThrow(/does not match declared type/i);
@@ -3724,7 +3776,7 @@ describe(
         validDims,
         undefined,
       );
-      expect(noDeclRes.vector).toEqual({ d1: true, d2: "partial", d3: 42 });
+      expect(noDeclRes.vector).toEqual({ d1: true, d2: 3, d3: 42 });
 
       // redact.ts URL credentials, Bearer, Basic patterns
       const rUrl = redactText(

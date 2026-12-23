@@ -1,36 +1,128 @@
+import { createHash } from "node:crypto";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
-import { importer } from "ipfs-unixfs-importer";
-import { fixedSize } from "ipfs-unixfs-importer/chunker";
-import { balanced } from "ipfs-unixfs-importer/layout";
 
-const PMO_UNIXFS_OPTS = {
-  cidVersion: 1,
-  rawLeaves: true,
-  reduceSingleLeafToSelf: false,
-  shardSplitThresholdBytes: 262144,
-  shardSplitStrategy: "block-bytes",
-  shardFanoutBits: 8,
-  fileImportConcurrency: 1,
-  blockWriteConcurrency: 1,
-  chunker: fixedSize({ chunkSize: 262144 }),
-  layout: balanced({ maxChildrenPerNode: 174 }),
-};
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
+const UNIXFS_CHUNK_SIZE = 262144;
+const UNIXFS_DIR_DATA = Buffer.from([0x08, 0x01]);
 
-const noopBlockstore = {
-  async put(cid) {
-    return cid;
-  },
-  async *putMany(source) {
-    for await (const { cid } of source) {
-      yield cid;
+function encodeBase32(bytes) {
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
     }
-  },
-};
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function encodeVarint(num) {
+  let n = BigInt(num);
+  const out = [];
+  while (n >= 0x80n) {
+    out.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  out.push(Number(n));
+  return Buffer.from(out);
+}
+
+function encodeLengthDelimited(fieldNumber, bytes) {
+  const tag = encodeVarint((fieldNumber << 3) | 2);
+  return Buffer.concat([tag, encodeVarint(bytes.length), bytes]);
+}
+
+function encodeCidV1(codec, blockBytes) {
+  const digest = createHash("sha256").update(blockBytes).digest();
+  return Buffer.concat([
+    encodeVarint(1),
+    encodeVarint(codec),
+    encodeVarint(0x12),
+    encodeVarint(digest.length),
+    digest,
+  ]);
+}
+
+function encodePbLink(cidBytes, name, tsize) {
+  return Buffer.concat([
+    encodeLengthDelimited(1, cidBytes),
+    encodeLengthDelimited(2, Buffer.from(name, "utf8")),
+    encodeVarint((3 << 3) | 0),
+    encodeVarint(tsize),
+  ]);
+}
+
+function encodeFileNode(content) {
+  if (content.length === 0) {
+    const unixfsData = Buffer.from([0x08, 0x02, 0x18, 0x00]);
+    const dagPb = encodeLengthDelimited(1, unixfsData);
+    return { cidBytes: encodeCidV1(0x70, dagPb), tsize: dagPb.length };
+  }
+  const chunks = [];
+  for (let offset = 0; offset < content.length; offset += UNIXFS_CHUNK_SIZE) {
+    const slice = content.subarray(offset, offset + UNIXFS_CHUNK_SIZE);
+    const cidBytes = encodeCidV1(0x55, slice);
+    chunks.push({ cidBytes, size: slice.length });
+  }
+  // Matches ipfs-unixfs-importer with rawLeaves: true, reduceSingleLeafToSelf: false.
+  const unixfsParts = [
+    encodeVarint((1 << 3) | 0),
+    encodeVarint(2),
+    encodeVarint((3 << 3) | 0),
+    encodeVarint(content.length),
+  ];
+  for (const chunk of chunks) {
+    unixfsParts.push(encodeVarint((4 << 3) | 0), encodeVarint(chunk.size));
+  }
+  const unixfsData = Buffer.concat(unixfsParts);
+  const linkParts = chunks.map((chunk) =>
+    encodeLengthDelimited(2, encodePbLink(chunk.cidBytes, "", chunk.size)),
+  );
+  const dagPb = Buffer.concat([
+    ...linkParts,
+    encodeLengthDelimited(1, unixfsData),
+  ]);
+  const cidBytes = encodeCidV1(0x70, dagPb);
+  return {
+    cidBytes,
+    tsize: dagPb.length + chunks.reduce((sum, c) => sum + c.size, 0),
+  };
+}
+
+function encodeDirectoryNode(childrenMap) {
+  const names = [...childrenMap.keys()].sort((a, b) =>
+    Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
+  );
+  const encodedLinks = [];
+  let childTsize = 0;
+  for (const name of names) {
+    const child = childrenMap.get(name);
+    const node =
+      child instanceof Map ? encodeDirectoryNode(child) : encodeFileNode(child);
+    encodedLinks.push(
+      encodeLengthDelimited(2, encodePbLink(node.cidBytes, name, node.tsize)),
+    );
+    childTsize += node.tsize;
+  }
+  const dagPb = Buffer.concat([
+    ...encodedLinks,
+    encodeLengthDelimited(1, UNIXFS_DIR_DATA),
+  ]);
+  const cidBytes = encodeCidV1(0x70, dagPb);
+  return { cidBytes, tsize: dagPb.length + childTsize };
+}
 
 export async function computeDirCid(dirPath) {
-  const entries = [];
+  const root = new Map();
   async function walk(cur) {
     const dirents = await readdir(cur, { withFileTypes: true });
     for (const d of dirents) {
@@ -41,26 +133,24 @@ export async function computeDirCid(dirPath) {
         await walk(full);
       } else if (info.isFile()) {
         const rel = relative(dirPath, full).replaceAll("\\", "/");
-        entries.push({ path: rel, content: await readFile(full) });
+        const parts = rel.split("/").filter(Boolean);
+        let node = root;
+        for (let i = 0; i < parts.length - 1; i += 1) {
+          const seg = parts[i];
+          let next = node.get(seg);
+          if (!(next instanceof Map)) {
+            next = new Map();
+            node.set(seg, next);
+          }
+          node = next;
+        }
+        node.set(parts[parts.length - 1], await readFile(full));
       }
     }
   }
   await walk(dirPath);
-  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-  let rootCid = null;
-  for await (const item of importer(entries, noopBlockstore, {
-    ...PMO_UNIXFS_OPTS,
-    wrapWithDirectory: true,
-  })) {
-    rootCid = item.cid.toString();
-  }
-  if (!rootCid) {
-    throw new Error(
-      `Unable to compute UnixFS CID for empty directory: ${dirPath}`,
-    );
-  }
-  return rootCid;
+  const { cidBytes } = encodeDirectoryNode(root);
+  return `b${encodeBase32(cidBytes)}`;
 }
 
 export async function executeWorkerPayload(payload) {

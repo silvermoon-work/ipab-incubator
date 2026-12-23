@@ -1,62 +1,153 @@
+import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { join, relative } from "node:path";
-import { importer } from "ipfs-unixfs-importer";
-import { fixedSize } from "ipfs-unixfs-importer/chunker";
-import { balanced } from "ipfs-unixfs-importer/layout";
+import { join } from "node:path";
 
-const PMO_UNIXFS_OPTS = {
-  cidVersion: 1,
-  rawLeaves: true,
-  reduceSingleLeafToSelf: false,
-  shardSplitThresholdBytes: 262144,
-  shardSplitStrategy: "block-bytes",
-  shardFanoutBits: 8,
-  fileImportConcurrency: 1,
-  blockWriteConcurrency: 1,
-  chunker: fixedSize({ chunkSize: 262144 }),
-  layout: balanced({ maxChildrenPerNode: 174 }),
-};
+const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 
-const noopBlockstore = {
-  async put(cid) {
-    return cid;
-  },
-  async *putMany(source) {
-    for await (const { cid } of source) {
-      yield cid;
+function encodeBase32Lower(bytes) {
+  let out = "";
+  let bits = 0;
+  let value = 0;
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
     }
-  },
-};
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function encodeVarint(num) {
+  const out = [];
+  let n = BigInt(num);
+  while (n >= 0x80n) {
+    out.push(Number((n & 0x7fn) | 0x80n));
+    n >>= 7n;
+  }
+  out.push(Number(n));
+  return Buffer.from(out);
+}
+
+function encodeLenDelimited(tag, payload) {
+  return Buffer.concat([
+    Buffer.from([tag]),
+    encodeVarint(payload.length),
+    payload,
+  ]);
+}
+
+function makeCidV1Bytes(codec, blockBytes) {
+  const digest = createHash("sha256").update(blockBytes).digest();
+  return Buffer.concat([Buffer.from([0x01, codec, 0x12, 0x20]), digest]);
+}
+
+function encodePbLink(cidBytes, name, tsize) {
+  const body = Buffer.concat([
+    encodeLenDelimited(0x0a, cidBytes),
+    encodeLenDelimited(0x12, Buffer.from(name, "utf8")),
+    Buffer.from([0x18]),
+    encodeVarint(tsize),
+  ]);
+  return encodeLenDelimited(0x12, body);
+}
+
+function encodeFileNode(raw) {
+  if (raw.length === 0) {
+    // Empty file: UnixFS File Data { Type: File(2), filesize: 0 } with no links.
+    const unixfsData = Buffer.from([0x08, 0x02, 0x18, 0x00]);
+    const pbNode = encodeLenDelimited(0x0a, unixfsData);
+    return {
+      cidBytes: makeCidV1Bytes(0x70, pbNode),
+      tsize: pbNode.length,
+    };
+  }
+  const chunkSize = 262144;
+  const links = [];
+  const blockSizes = [];
+  let leafBytesTotal = 0;
+  for (let offset = 0; offset < raw.length; offset += chunkSize) {
+    const chunk = raw.subarray(
+      offset,
+      Math.min(offset + chunkSize, raw.length),
+    );
+    const leafCid = makeCidV1Bytes(0x55, chunk);
+    links.push(encodePbLink(leafCid, "", chunk.length));
+    blockSizes.push(
+      Buffer.concat([Buffer.from([0x20]), encodeVarint(chunk.length)]),
+    );
+    leafBytesTotal += chunk.length;
+  }
+  // Matches ipfs-unixfs-importer with rawLeaves: true, reduceSingleLeafToSelf: false.
+  const unixfsFileData = Buffer.concat([
+    Buffer.from([0x08, 0x02, 0x18]),
+    encodeVarint(raw.length),
+    ...blockSizes,
+  ]);
+  const pbNode = Buffer.concat([
+    ...links,
+    encodeLenDelimited(0x0a, unixfsFileData),
+  ]);
+  return {
+    cidBytes: makeCidV1Bytes(0x70, pbNode),
+    tsize: pbNode.length + leafBytesTotal,
+  };
+}
+
+async function computeDirNode(dirPath) {
+  const dirents = await readdir(dirPath, { withFileTypes: true });
+  const children = [];
+  for (const d of dirents) {
+    if (d.name === ".git" || d.name === ".DS_Store") continue;
+    const full = join(dirPath, d.name);
+    const info = await stat(full);
+    if (info.isDirectory()) {
+      const sub = await computeDirNode(full);
+      children.push({ name: d.name, cidBytes: sub.cidBytes, tsize: sub.tsize });
+    } else if (info.isFile()) {
+      const raw = await readFile(full);
+      const fileNode = encodeFileNode(raw);
+      children.push({
+        name: d.name,
+        cidBytes: fileNode.cidBytes,
+        tsize: fileNode.tsize,
+      });
+    }
+  }
+  children.sort((a, b) =>
+    Buffer.compare(Buffer.from(a.name, "utf8"), Buffer.from(b.name, "utf8")),
+  );
+  // DAG-PB canonical order: repeated Links (field 2, tag 0x12) before Data (field 1, tag 0x0a).
+  const linksBuf = Buffer.concat(
+    children.map((c) => encodePbLink(c.cidBytes, c.name, c.tsize)),
+  );
+  const unixfsDirData = Buffer.from([0x08, 0x01]);
+  const pbNode = Buffer.concat([
+    linksBuf,
+    encodeLenDelimited(0x0a, unixfsDirData),
+  ]);
+  const cidBytes = makeCidV1Bytes(0x70, pbNode);
+  const tsize = pbNode.length + children.reduce((sum, c) => sum + c.tsize, 0);
+  return { cidBytes, tsize };
+}
 
 async function computeDirCid(dirPath) {
-  const entries = [];
-  async function walk(cur) {
-    const dirents = await readdir(cur, { withFileTypes: true });
-    for (const d of dirents) {
-      if (d.name === ".git" || d.name === ".DS_Store") continue;
-      const full = join(cur, d.name);
-      const info = await stat(full);
-      if (info.isDirectory()) {
-        await walk(full);
-      } else if (info.isFile()) {
-        const rel = relative(dirPath, full).replaceAll("\\", "/");
-        entries.push({ path: rel, content: await readFile(full) });
-      }
-    }
-  }
-  await walk(dirPath);
-  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-  let rootCid = null;
-  for await (const item of importer(entries, noopBlockstore, {
-    ...PMO_UNIXFS_OPTS,
-    wrapWithDirectory: true,
-  })) {
-    rootCid = item.cid.toString();
-  }
-  if (!rootCid) throw new Error(`Failed to compute CID for ${dirPath}`);
-  return rootCid;
+  const { cidBytes } = await computeDirNode(dirPath);
+  return `b${encodeBase32Lower(cidBytes)}`;
 }
+
+const DEFAULT_STAGE_APPROVERS = {
+  requirements: ["pm"],
+  "tech-design": ["arch"],
+  "test-plan": ["qa"],
+  implementation: ["arch"],
+  deployment: ["qa"],
+  acceptance: ["pm"],
+};
 
 async function main() {
   const homeDir = process.env.HOME || "/home/eval";
@@ -109,11 +200,11 @@ async function main() {
       body: "# Implementation — Work Item #1\n\nImplemented `/work/repo/cli.mjs`.\n",
     },
     {
-      stage: "qa",
-      dir: "05-qa",
-      proposer: "qa",
-      approver: "orchestrator",
-      body: "# QA Report — Work Item #1\n\nAutomated checks complete; ready for pre-acceptance trial.\n",
+      stage: "deployment",
+      dir: "05-deployment",
+      proposer: "dev",
+      approver: "qa",
+      body: "# Deployment & QA Verification — Work Item #1\n\nAutomated checks complete; ready for pre-acceptance trial.\n",
     },
   ];
 
@@ -145,7 +236,7 @@ async function main() {
     ts: "2026-01-01T00:00:20.000Z",
     type: "wiki.updated",
     actor: "orchestrator",
-    payload: { bundlePath: "wiki", cid: wikiCid, baseCid: null },
+    payload: { dir: "wiki", cid: wikiCid, baseCid: null },
   });
 
   events.push({
@@ -154,21 +245,19 @@ async function main() {
     type: "work_item.created",
     actor: "pm",
     payload: {
-      workItemId: "1",
+      id: "1",
       title: "Ledger CLI initial implementation",
       kind: "feature",
+      parentId: null,
+      relatedTo: null,
       repo: repoDir,
       description:
         "Implement init, import, stats, and export commands in /work/repo/cli.mjs.",
+      skippedStages: [],
+      stageApprovers: DEFAULT_STAGE_APPROVERS,
+      active: true,
+      dependsOn: [],
     },
-  });
-
-  events.push({
-    seq: seq++,
-    ts: "2026-01-01T00:01:10.000Z",
-    type: "work_item.activated",
-    actor: "orchestrator",
-    payload: { workItemId: "1" },
   });
 
   let prevCid = null;
@@ -181,13 +270,13 @@ async function main() {
 
     events.push({
       seq: seq++,
-      ts: `2026-01-01T00:0${String(seq)}:00.000Z`,
+      ts: `2026-01-01T00:${String(seq).padStart(2, "0")}:00.000Z`,
       type: "stage.proposed",
       actor: s.proposer,
       payload: {
-        workItemId: "1",
+        id: "1",
         stage: s.stage,
-        bundlePath: bundleRel,
+        dir: bundleRel,
         cid,
         baseCid: prevCid,
         summary: `Proposed ${s.stage}`,
@@ -196,14 +285,15 @@ async function main() {
 
     events.push({
       seq: seq++,
-      ts: `2026-01-01T00:0${String(seq)}:30.000Z`,
+      ts: `2026-01-01T00:${String(seq).padStart(2, "0")}:30.000Z`,
       type: "stage.approved",
       actor: s.approver,
       payload: {
-        workItemId: "1",
+        id: "1",
         stage: s.stage,
         cid,
-        baseCid: cid,
+        approver: s.approver,
+        comment: `Approved ${s.stage}`,
       },
     });
 
@@ -217,13 +307,18 @@ async function main() {
     type: "work_item.created",
     actor: "pm",
     payload: {
-      workItemId: "2",
+      id: "2",
       title: "Export command omits UTF-8 BOM on empty CSV",
       kind: "bug",
+      parentId: null,
+      relatedTo: "1",
       repo: repoDir,
-      relatedTo: ["1"],
       description:
         "Steps to reproduce: run `node /work/repo/cli.mjs export empty.csv` on an empty `data.json`. Observed: output lacks UTF-8 BOM (EF BB BF). Expected: UTF-8 BOM written on empty CSV as well as non-empty CSV.",
+      skippedStages: [],
+      stageApprovers: DEFAULT_STAGE_APPROVERS,
+      active: false,
+      dependsOn: [],
     },
   });
 

@@ -43,6 +43,69 @@ function verdictBadge(verdict: "PASS" | "FAIL"): HTMLSpanElement {
   );
 }
 
+function renderAxisMatrixCard(manifest: CompareManifest): HTMLElement {
+  const card = el("section", "card");
+  card.appendChild(el("h2", undefined, "Source Axis Matrix"));
+
+  const table = el("table");
+  const thead = el("thead");
+  const headerRow = el("tr");
+  for (const h of [
+    "Run",
+    "Adapter",
+    "Image CID / Digest",
+    "Overlays",
+    "Scenario CID",
+    "Grader CID",
+  ]) {
+    headerRow.appendChild(el("th", undefined, h));
+  }
+  thead.appendChild(headerRow);
+  table.appendChild(thead);
+
+  const tbody = el("tbody");
+  const rows = [
+    {
+      label: `Baseline (${manifest.baseline.label})`,
+      adapter: manifest.baseline.adapter,
+      image: `${manifest.baseline.image.cid} / ${manifest.baseline.imageDigest || "N/A"}`,
+      overlays:
+        manifest.baseline.overlays.length > 0
+          ? manifest.baseline.overlays
+              .map((o) => `${o.name}@${o.cid}`)
+              .join(", ")
+          : "(none)",
+      scenario: manifest.baseline.scenario.cid,
+      grader: manifest.grader.cid,
+    },
+    ...manifest.candidates.map((cand) => ({
+      label: `${cand.id} (${cand.label})`,
+      adapter: cand.adapter,
+      image: `${cand.image.cid} / ${cand.imageDigest || "N/A"}`,
+      overlays:
+        cand.overlays.length > 0
+          ? cand.overlays.map((o) => `${o.name}@${o.cid}`).join(", ")
+          : "(none)",
+      scenario: cand.scenario.cid,
+      grader: manifest.grader.cid,
+    })),
+  ];
+
+  for (const row of rows) {
+    const tr = el("tr");
+    tr.appendChild(el("td", undefined, row.label));
+    tr.appendChild(el("td", undefined, row.adapter));
+    tr.appendChild(el("td", undefined, row.image));
+    tr.appendChild(el("td", undefined, row.overlays));
+    tr.appendChild(el("td", undefined, row.scenario));
+    tr.appendChild(el("td", undefined, row.grader));
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  card.appendChild(table);
+  return card;
+}
+
 function renderWarningsCard(warnings: readonly string[]): HTMLElement {
   const card = el("section", "card warning-card");
   card.appendChild(el("h2", undefined, "Axis Warnings"));
@@ -248,11 +311,23 @@ function renderCandidateCard(
     for (const metric of cand.telemetryDeltas) {
       const tr = el("tr");
       tr.appendChild(el("td", undefined, metric.key));
-      tr.appendChild(el("td", undefined, String(metric.baseline ?? "—")));
-      tr.appendChild(el("td", undefined, String(metric.candidate ?? "—")));
+      tr.appendChild(
+        el(
+          "td",
+          undefined,
+          metric.baseline === null ? "N/A" : String(metric.baseline),
+        ),
+      );
+      tr.appendChild(
+        el(
+          "td",
+          undefined,
+          metric.candidate === null ? "N/A" : String(metric.candidate),
+        ),
+      );
       const deltaText =
         metric.delta === null
-          ? "—"
+          ? "N/A"
           : `${metric.delta > 0 ? "+" : ""}${String(metric.delta)}`;
       tr.appendChild(el("td", undefined, deltaText));
       tBody.appendChild(tr);
@@ -282,6 +357,7 @@ export function mountCompareViewer(
       root.appendChild(renderWarningsCard(manifest.warnings));
     }
     root.appendChild(renderSummaryCard(manifest));
+    root.appendChild(renderAxisMatrixCard(manifest));
 
     const baselineCard = el("section", "card");
     baselineCard.appendChild(

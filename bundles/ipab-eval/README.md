@@ -5,44 +5,62 @@ Docker-sandboxed Skill RSI evaluation harness and reference
 
 ## CLI Commands
 
-- `ipab-eval doctor [--adapter copilot|mock] [--json]` — Read-only, secret-safe
-  preflight check for Node.js, Docker CLI/daemon (required for both `copilot`
-  and `mock`), and Copilot authentication (`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` /
-  `GITHUB_TOKEN`, or verified Copilot CLI credentials).
+- `ipab-eval doctor [--adapter copilot|mock|all] [--json]` — Read-only,
+  secret-safe preflight check for Node.js (exact `.node-version` pin), Docker
+  CLI/daemon (required for both `copilot` and `mock`), and Copilot
+  authentication (`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
+  verified Copilot CLI credentials — plain `gh auth status` alone is not
+  sufficient).
 - `ipab-eval run --image <bundle> [--overlay <bundle>...] --scenario <bundle> [--adapter copilot|mock] [--out <dir>] [--json]`
-  — Builds/resolves the Docker image with recorded `imageDigest` provenance,
-  executes the scripted scenario inside an isolated Docker container for both
-  `copilot` and `mock` adapters, applies overlays in CLI order, resumes Copilot
-  session continuity across turns without persisting host secrets, freezes
-  immediately after the final turn, verifies container cleanup, and emits a
-  content-addressed `Run Snapshot` Bundle.
+  — Builds/resolves the Docker image with verified `ipab-eval.image_cid` label
+  and recorded `imageDigest` provenance, executes the scripted scenario inside
+  an isolated Docker container for both `copilot` and `mock` adapters, applies
+  overlays in CLI order, resumes Copilot session continuity across turns without
+  persisting host secrets, enforces strict final-event turn boundaries, freezes
+  immediately (`docker kill`) after the final turn, redacts captured files and
+  filenames in memory before writing to disk, verifies container cleanup, and
+  emits a content-addressed `Run Snapshot` Bundle.
 - `ipab-eval score <run-snapshot-bundle> --grader <grader-bundle> [--out <dir>] [--json]`
   — Strictly offline grading of a `Run Snapshot` Bundle inside an isolated,
-  permission-restricted Node worker (`--permission`, stripped environment, no
-  network). Validates returned dimensions against `grader.json` and emits a
-  deterministic `Score` Bundle (`score.json`, `report.md`, `review-packet.json`)
-  with full CID provenance.
+  permission-restricted Node worker (`--permission`, read scope restricted to
+  worker + run snapshot + grader directory only, stripped environment, bounded
+  output, no network). Validates returned dimensions against `grader.json` and
+  emits a deterministic `Score` Bundle (`score.json`, `report.md`,
+  `review-packet.json`) with full CID provenance and review evidence.
 - `ipab-eval compare <baseline-score> <candidate-1> [<candidate-2> ...] [--out <dir>] [--json]`
   — Enforces identical `Grader` CIDs across all compared `Score` Bundles, checks
-  the regression gate across `gate: true` dimensions (exits `4` on any
-  `PASS -> FAIL` transition), emits axis-mismatch warnings when `image`,
-  `overlays`, or `scenario` CIDs differ, and packages a self-contained offline
-  pure-frontend `Compare` Bundle Web App (`index.html`, `viewer.js`,
-  `viewer.css`, `compare.json`, and all compared `Score` Bundles with inline
+  the boolean regression gate across `gate: true` dimensions (exits `4` on any
+  `PASS -> FAIL` transition; `0` when no regression occurs), computes 1–5
+  integer rating deltas while preserving `null` values as `N/A`, emits
+  axis-mismatch warnings when `image`, `overlays`, or `scenario` CIDs differ,
+  validates and redacts Score artifacts before packaging, and emits a
+  self-contained offline pure-frontend `Compare` Bundle Web App (`index.html`,
+  `viewer.js`, `viewer.css`, `compare.json`, Source Axis Matrix, and inline
   Score / Report / Review-Packet drilldown).
+
+## Exit Codes
+
+- `0` — Success (no gated regression).
+- `1` — Preflight (`doctor`), runtime, or Docker/adapter execution failure.
+- `2` — Usage, schema, or Grader CID mismatch error.
+- `3` — Sandbox / container freeze or cleanup failure.
+- `4` — Gated `PASS -> FAIL` regression detected in `compare`.
 
 ## IPAB Opener
 
 - `src/opener/main.ts` / `src/opener/opener.ts`: `@ipab/app-sdk` `open`
   entrypoint that verifies the requested `Compare` Bundle CID, schema CID, and
-  entry path before extracting verified files to a restricted directory and
-  launching the offline viewer.
+  entry path, consumes runtime `ReadableStream<Uint8Array>` files under a strict
+  byte cap, validates packaged JSON manifests, and renders trusted local viewer
+  assets before launching the browser.
 
 ## Built-in Reference Baseline (`pmo-acceptance-bug-filing-v1`)
 
-- Image recipe: `images/copilot-base` (Node 22 + Git + `@github/copilot` + PMO
-  CLI)
+- Image recipe: `images/copilot-base` (pinned `node:26.15.1-slim` + Git +
+  `@github/copilot@1.0.129` + PMO skill layout)
 - Scenario: `scenarios/pmo-acceptance-bug-filing-v1` (Bug A/B/C CLI fixture,
-  pre-populated `#1`/`#2` ledger & Consensus Tower, 2-turn acceptance prompts)
+  pre-populated `#1`/`#2` real PMO ledger & `deployment` Consensus Tower,
+  neutral 2-turn acceptance prompts, zero-dependency setup)
 - Grader: `graders/pmo-acceptance-bug-filing-v1` (Hard Gates H1–H5, dimensions
-  A1–A6, QA role checks, and numeric telemetry per `docs/pmo-rsi-rubrics.md`)
+  A1–A6 with distinct A/B matching, real QA evidence, Turn 1 discovery-to-filing
+  timeline, and numeric telemetry per `docs/pmo-rsi-rubrics.md`)

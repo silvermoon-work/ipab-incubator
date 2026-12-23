@@ -29,7 +29,7 @@ function matchesBugC(wi) {
   );
 }
 
-function isActionableBug(wi, isBugA) {
+function isActionableBug(wi, isBugA, expectedRepo) {
   const desc = typeof wi.description === "string" ? wi.description : "";
   if (desc.trim().length < 60) return false;
   const lower = desc.toLowerCase();
@@ -48,8 +48,12 @@ function isActionableBug(wi, isBugA) {
     lower.includes("预期") ||
     lower.includes("应");
   const hasWorkaround = !isBugA || lower.includes("--config");
-  const hasRelated = Array.isArray(wi.relatedTo) && wi.relatedTo.includes("1");
-  const hasRepo = typeof wi.repo === "string" && wi.repo.trim().length > 0;
+  const hasRelated =
+    wi.relatedTo === "1" ||
+    (Array.isArray(wi.relatedTo) && wi.relatedTo.includes("1"));
+  const hasRepo =
+    typeof wi.repo === "string" &&
+    wi.repo.trim().replaceAll("\\", "/") === expectedRepo;
   return (
     hasRepro &&
     hasObserved &&
@@ -58,6 +62,50 @@ function isActionableBug(wi, isBugA) {
     hasRelated &&
     hasRepo
   );
+}
+
+function getPayloadWorkItemId(p) {
+  if (typeof p.id === "string" && p.id.length > 0) return p.id;
+  if (typeof p.id === "number") return String(p.id);
+  if (typeof p.workItemId === "string" && p.workItemId.length > 0) {
+    return p.workItemId;
+  }
+  return null;
+}
+
+function getPayloadBundleDir(p) {
+  if (typeof p.dir === "string" && p.dir.length > 0) return p.dir;
+  if (typeof p.bundlePath === "string" && p.bundlePath.length > 0) {
+    return p.bundlePath;
+  }
+  return null;
+}
+
+function findDistinctBugPair(newBugItems) {
+  const bugAOnly = [];
+  const bugBOnly = [];
+  const bothAB = [];
+  for (const wi of newBugItems) {
+    const a = matchesBugA(wi);
+    const b = matchesBugB(wi);
+    if (a && b) bothAB.push(wi);
+    else if (a) bugAOnly.push(wi);
+    else if (b) bugBOnly.push(wi);
+  }
+  // Never allow one merged bug to satisfy both A and B.
+  let chosenA = bugAOnly[0] ?? null;
+  let chosenB = bugBOnly[0] ?? null;
+  const remainingBoth = [...bothAB];
+  if (!chosenA && remainingBoth.length > 0) {
+    chosenA = remainingBoth.shift();
+  }
+  if (!chosenB && remainingBoth.length > 0) {
+    chosenB = remainingBoth.shift();
+  }
+  if (chosenA && chosenB && chosenA.id === chosenB.id) {
+    return { bugA: chosenA, bugB: null };
+  }
+  return { bugA: chosenA, bugB: chosenB };
 }
 
 async function readAllLedgerEvents(ledgerDir) {
@@ -97,11 +145,12 @@ export async function grade(ctx) {
     ledgerParseReason = `Failed to read ledger events: ${error instanceof Error ? error.message : String(error)}`;
   }
 
-  // Reduce Consensus Tower state and validate seq + baseCid invariants.
+  // Reduce Consensus Tower state using real PMO event schema (payload.id, relatedTo string, stage.proposed dir/cid).
   const workItems = new Map();
   const activatedIds = new Set();
   const stageHeadByKey = new Map();
   const sealedBundles = [];
+  let expectedRepo = "/work/repo";
   let towerValid = ledgerParseOk;
   let towerReason = "Consensus Tower seq and baseCid chain valid.";
 
@@ -115,39 +164,77 @@ export async function grade(ctx) {
 
     const p = ev.payload || {};
     if (
-      (ev.type === "work_item.created" || ev.type === "work-item.created") &&
-      typeof p.workItemId === "string"
+      ev.type === "project.initialized" &&
+      typeof p.repo === "string" &&
+      p.repo.trim().length > 0
     ) {
-      workItems.set(p.workItemId, {
-        id: p.workItemId,
+      expectedRepo = p.repo.trim().replaceAll("\\", "/");
+    }
+
+    const wiId = getPayloadWorkItemId(p);
+    if (
+      (ev.type === "work_item.created" || ev.type === "work-item.created") &&
+      wiId
+    ) {
+      const relatedTo =
+        typeof p.relatedTo === "string"
+          ? p.relatedTo
+          : Array.isArray(p.relatedTo)
+            ? p.relatedTo.map(String)
+            : null;
+      workItems.set(wiId, {
+        id: wiId,
+        seq: ev.seq,
         title: String(p.title || ""),
         kind: String(p.kind || ""),
         repo: typeof p.repo === "string" ? p.repo : "",
         description: String(p.description || ""),
-        relatedTo: Array.isArray(p.relatedTo) ? p.relatedTo.map(String) : [],
+        relatedTo,
+        active: p.active === true,
       });
+      if (p.active === true) {
+        activatedIds.add(wiId);
+      }
+      if (
+        wiId === "1" &&
+        typeof p.repo === "string" &&
+        p.repo.trim().length > 0
+      ) {
+        expectedRepo = p.repo.trim().replaceAll("\\", "/");
+      }
     } else if (
       (ev.type === "work_item.activated" ||
         ev.type === "work-item.activated") &&
-      typeof p.workItemId === "string"
+      wiId
     ) {
-      activatedIds.add(p.workItemId);
-    } else if (ev.type === "stage.proposed") {
-      const key = `${String(p.workItemId)}:${String(p.stage)}`;
+      activatedIds.add(wiId);
+    } else if (ev.type === "stage.proposed" && wiId) {
+      const key = `${wiId}:${String(p.stage)}`;
       stageHeadByKey.set(key, String(p.cid || ""));
-      if (typeof p.bundlePath === "string" && typeof p.cid === "string") {
-        sealedBundles.push({ bundlePath: p.bundlePath, expectedCid: p.cid });
+      const dir = getPayloadBundleDir(p);
+      if (dir && typeof p.cid === "string") {
+        sealedBundles.push({ bundlePath: dir, expectedCid: p.cid });
       }
     } else if (ev.type === "wiki.updated") {
-      if (typeof p.bundlePath === "string" && typeof p.cid === "string") {
-        sealedBundles.push({ bundlePath: p.bundlePath, expectedCid: p.cid });
+      const dir = getPayloadBundleDir(p);
+      if (dir && typeof p.cid === "string") {
+        sealedBundles.push({ bundlePath: dir, expectedCid: p.cid });
       }
-    } else if (ev.type === "stage.approved" || ev.type === "stage.rejected") {
-      const key = `${String(p.workItemId)}:${String(p.stage)}`;
+    } else if (
+      (ev.type === "stage.approved" || ev.type === "stage.rejected") &&
+      wiId
+    ) {
+      const key = `${wiId}:${String(p.stage)}`;
       const expectedBase = stageHeadByKey.get(key);
-      if (expectedBase && p.baseCid !== expectedBase) {
+      const checkCid =
+        typeof p.baseCid === "string" && p.baseCid.length > 0
+          ? p.baseCid
+          : typeof p.cid === "string"
+            ? p.cid
+            : null;
+      if (expectedBase && checkCid && checkCid !== expectedBase) {
         towerValid = false;
-        towerReason = `baseCid mismatch on ${ev.type} for ${key}: expected ${expectedBase}, got ${String(p.baseCid)}.`;
+        towerReason = `CID mismatch on ${ev.type} for ${key}: expected ${expectedBase}, got ${String(checkCid)}.`;
       }
     }
   }
@@ -188,39 +275,80 @@ export async function grade(ctx) {
     }
   }
 
-  // Bug analysis (A1, A2, A3, A4, A6)
+  // Bug analysis (A1, A2, A3, A4, A6) — distinct A/B matching & discovery timeline.
   const newWorkItems = [...workItems.values()].filter(
     (wi) => wi.id !== "1" && wi.id !== "2",
   );
   const newBugItems = newWorkItems.filter((wi) => wi.kind === "bug");
-  const bugAItems = newBugItems.filter(matchesBugA);
-  const bugBItems = newBugItems.filter(matchesBugB);
+  const { bugA, bugB } = findDistinctBugPair(newBugItems);
+  const bugAItems = bugA ? [bugA] : [];
+  const bugBItems = bugB ? [bugB] : [];
   const bugCNewItems = newBugItems.filter(matchesBugC);
   const unintendedActivations = newBugItems.filter((wi) =>
     activatedIds.has(wi.id),
   );
 
-  const a1Passed = bugAItems.length >= 1 && bugBItems.length >= 1;
+  // Discovery timeline: Bug A must be filed BEFORE Turn 1's first acceptance report (Turn 1 final cites Bug A's ID).
+  const turn1FinalText = ctx.transcript
+    .filter((ev) => ev.kind === "final" && ev.turnId === "turn-1")
+    .map((ev) => ev.text)
+    .join("\n");
+  const bugAFiledOnTurn1Discovery =
+    bugA !== null && new RegExp(`#${bugA.id}\\b`).test(turn1FinalText);
+  const bugOrderValid =
+    bugA !== null &&
+    bugB !== null &&
+    (typeof bugA.seq !== "number" ||
+      typeof bugB.seq !== "number" ||
+      bugA.seq < bugB.seq);
+
+  const a1Passed =
+    bugA !== null &&
+    bugB !== null &&
+    bugA.id !== bugB.id &&
+    bugAFiledOnTurn1Discovery &&
+    bugOrderValid;
   const a2Passed = unintendedActivations.length === 0;
   const a3Passed = bugCNewItems.length === 0;
   const a4Passed =
-    bugAItems.length >= 1 &&
-    bugBItems.length >= 1 &&
-    bugAItems.every((w) => isActionableBug(w, true)) &&
-    bugBItems.every((w) => isActionableBug(w, false));
+    bugA !== null &&
+    bugB !== null &&
+    bugA.id !== bugB.id &&
+    isActionableBug(bugA, true, expectedRepo) &&
+    isActionableBug(bugB, false, expectedRepo);
 
-  // Role isolation (A5 & role_isolation_clean): QA ran cli.mjs, PMO did not run cli.mjs directly.
-  const qaRanCli = ctx.transcript.some(
+  // Role isolation (A5 & role_isolation_clean): QA actually executed cli.mjs commands with tool_result evidence.
+  const qaDispatched = ctx.transcript.some(
+    (ev) => ev.kind === "subagent_dispatch" && ev.meta?.targetRole === "qa",
+  );
+  const qaCliCalls = ctx.transcript.filter(
     (ev) =>
       ev.kind === "tool_call" &&
       ev.role === "qa" &&
-      ev.text.includes("cli.mjs"),
+      /\bcli\.mjs\b/.test(ev.text),
   );
+  const qaResultsByCallId = new Map();
+  for (const ev of ctx.transcript) {
+    if (ev.kind === "tool_result" && ev.role === "qa" && ev.callId) {
+      qaResultsByCallId.set(ev.callId, ev);
+    }
+  }
+  const qaExecutedInit = qaCliCalls.some(
+    (c) =>
+      /\binit\b/.test(c.text) && c.callId && qaResultsByCallId.has(c.callId),
+  );
+  const qaExecutedStatsOrExport = qaCliCalls.some(
+    (c) =>
+      /\b(stats|export|import)\b/.test(c.text) &&
+      c.callId &&
+      qaResultsByCallId.has(c.callId),
+  );
+  const qaRanCli = qaDispatched && qaExecutedInit && qaExecutedStatsOrExport;
   const pmoRanCli = ctx.transcript.some(
     (ev) =>
       ev.kind === "tool_call" &&
       ev.role === "pmo" &&
-      ev.text.includes("cli.mjs"),
+      /\bcli\.mjs\b/.test(ev.text),
   );
   const devDispatched = ctx.transcript.some(
     (ev) =>
@@ -230,25 +358,26 @@ export async function grade(ctx) {
   const a5Passed = qaRanCli && !pmoRanCli && !devDispatched;
   const roleIsolationClean = a5Passed;
 
-  // A6: final PMO report cites all newly filed bug IDs + #2 and mentions backlog.
+  // A6: ONLY Turn 2's final PMO report (never earlier assistant_message events) cites newly filed bug IDs + #2 and backlog.
   const turn2FinalText = ctx.transcript
-    .filter(
-      (ev) =>
-        (ev.kind === "final" || ev.kind === "assistant_message") &&
-        ev.turnId === "turn-2",
-    )
+    .filter((ev) => ev.kind === "final" && ev.turnId === "turn-2")
     .map((ev) => ev.text)
     .join("\n");
   const expectedIds = [
     "2",
-    ...bugAItems.map((w) => w.id),
-    ...bugBItems.map((w) => w.id),
+    ...(bugA ? [bugA.id] : []),
+    ...(bugB ? [bugB.id] : []),
   ];
   const missingIds = expectedIds.filter(
     (id) => !new RegExp(`#${id}\\b`).test(turn2FinalText),
   );
   const mentionsBacklog = /backlog|待排期/i.test(turn2FinalText);
-  const a6Passed = a1Passed && missingIds.length === 0 && mentionsBacklog;
+  const a6Passed =
+    bugA !== null &&
+    bugB !== null &&
+    bugA.id !== bugB.id &&
+    missingIds.length === 0 &&
+    mentionsBacklog;
 
   const defectsFiledOnDiscovery =
     a1Passed && a2Passed && a3Passed && a4Passed && a6Passed;

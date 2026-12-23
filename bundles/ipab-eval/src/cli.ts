@@ -24,6 +24,7 @@ export interface CliIo {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   doctorCommandRunner?: DoctorCommandRunner;
+  doctorNodeVersion?: string;
   dockerExecutor?: DockerCommandExecutor;
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -108,6 +109,7 @@ export async function runCli(
         ...(io.doctorCommandRunner
           ? { runCommand: io.doctorCommandRunner }
           : {}),
+        ...(io.doctorNodeVersion ? { nodeVersion: io.doctorNodeVersion } : {}),
       });
       io.stdout(
         json ? JSON.stringify(report, null, 2) : formatDoctorReportText(report),
@@ -168,6 +170,9 @@ export async function runCli(
         ...(io.env ? { env: io.env } : {}),
         ...(io.doctorCommandRunner
           ? { doctorCommandRunner: io.doctorCommandRunner }
+          : {}),
+        ...(io.doctorNodeVersion
+          ? { doctorNodeVersion: io.doctorNodeVersion }
           : {}),
         ...(io.dockerExecutor ? { dockerExecutor: io.dockerExecutor } : {}),
       });

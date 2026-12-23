@@ -202,9 +202,17 @@ export class MockAdapter implements RunAdapter {
               break;
             }
 
+            let sawFinal = false;
+            let malformedError: string | null = null;
+            let postFinalError: string | null = null;
+
             for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
               const trimmed = rawLine.trim();
               if (!trimmed) continue;
+              if (sawFinal) {
+                postFinalError = `Mock turn ${turn.id} emitted output after final event boundary.`;
+                break;
+              }
               try {
                 const rawObj = JSON.parse(trimmed) as Record<string, unknown>;
                 const parsed = TranscriptEventSchema.parse({
@@ -227,7 +235,10 @@ export class MockAdapter implements RunAdapter {
                 ) {
                   toolCallsFailed += 1;
                 }
-              } catch {
+                if (parsed.kind === "final") {
+                  sawFinal = true;
+                }
+              } catch (err) {
                 const red = redactText(trimmed, input.secrets);
                 redactionCount += red.count;
                 transcript.push({
@@ -236,15 +247,27 @@ export class MockAdapter implements RunAdapter {
                   turnId: turn.id,
                   role: "system",
                   kind: "system",
-                  text: red.text,
+                  text: `[malformed-event] ${red.text}`,
                 });
+                malformedError = `Mock turn ${turn.id} emitted malformed transcript JSONL: ${err instanceof Error ? err.message : String(err)}`;
+                break;
               }
             }
 
-            if (turnRes.status !== 0) {
+            if (
+              turnRes.status !== 0 ||
+              malformedError !== null ||
+              postFinalError !== null ||
+              !sawFinal
+            ) {
               status = "failed";
-              exitCode = turnRes.status ?? 1;
-              failureReason = `Mock turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`;
+              exitCode = turnRes.status !== 0 ? (turnRes.status ?? 1) : 4;
+              failureReason =
+                turnRes.status !== 0
+                  ? `Mock turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`
+                  : (malformedError ??
+                    postFinalError ??
+                    `Mock turn ${turn.id} produced no structured final event.`);
               break;
             }
           } else {

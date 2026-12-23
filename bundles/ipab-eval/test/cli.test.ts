@@ -45,6 +45,7 @@ function captureIo() {
       stderr: (line: string) => {
         err.push(line);
       },
+      doctorNodeVersion: "v26.15.1",
     },
   };
 }

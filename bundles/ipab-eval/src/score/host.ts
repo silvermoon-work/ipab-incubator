@@ -33,11 +33,14 @@ import { buildReviewPacket, renderScoreReportMarkdown } from "./report.js";
 
 const GraderOutputSchema = z.object({
   vector: z.record(z.string(), DimensionValueSchema).optional(),
-  hardGates: z.array(HardGateResultSchema),
-  dimensions: z.array(DimensionResultSchema),
-  telemetry: z.record(z.string(), z.number()).default({}),
+  hardGates: z.array(HardGateResultSchema).min(1),
+  dimensions: z.array(DimensionResultSchema).min(1),
+  telemetry: z.record(z.string(), z.number().finite().nullable()).default({}),
   notes: z.array(z.string()).default([]),
 });
+
+const MAX_GRADER_STDOUT_BYTES = 4 * 1024 * 1024;
+const MAX_GRADER_STDERR_BYTES = 256 * 1024;
 
 export interface GraderInvocationContext {
   runDir: string;
@@ -82,29 +85,17 @@ async function readTranscript(runDir: string): Promise<TranscriptEvent[]> {
   return events;
 }
 
-async function resolveWorkerPath(): Promise<{
-  workerPath: string;
-  packageRoot: string;
-}> {
+async function resolveWorkerPath(): Promise<string> {
   const here = dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    {
-      workerPath: resolve(here, "worker.mjs"),
-      packageRoot: resolve(here, "../.."),
-    },
-    {
-      workerPath: resolve(here, "score-worker.mjs"),
-      packageRoot: resolve(here, ".."),
-    },
-    {
-      workerPath: resolve(here, "../dist/score-worker.mjs"),
-      packageRoot: resolve(here, ".."),
-    },
+    resolve(here, "worker.mjs"),
+    resolve(here, "score-worker.mjs"),
+    resolve(here, "../dist/score-worker.mjs"),
   ];
-  for (const candidate of candidates) {
+  for (const workerPath of candidates) {
     try {
-      await access(candidate.workerPath);
-      return candidate;
+      await access(workerPath);
+      return workerPath;
     } catch {
       continue;
     }
@@ -130,19 +121,13 @@ async function runIsolatedGrader(
   },
   timeoutMs: number,
 ): Promise<unknown> {
-  const { workerPath, packageRoot } = await resolveWorkerPath();
-  // Allow read-only access only to the run snapshot, grader bundle, and package/workspace node_modules.
-  const workspaceRoot = resolve(packageRoot, "../..");
-  const allowRead = [
-    payload.runDir,
-    payload.graderDir,
-    packageRoot,
-    join(workspaceRoot, "node_modules"),
-  ];
+  const workerPath = await resolveWorkerPath();
+  // Grant read-only access ONLY to the worker script, the run snapshot directory, and the grader bundle directory.
+  const allowRead = [workerPath, payload.runDir, payload.graderDir];
 
   const args = [
     "--permission",
-    ...allowRead.map((dir) => `--allow-fs-read=${dir}`),
+    ...allowRead.map((p) => `--allow-fs-read=${p}`),
     workerPath,
   ];
 
@@ -159,7 +144,10 @@ async function runIsolatedGrader(
 
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
+    let outputExceeded: string | null = null;
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -167,9 +155,25 @@ async function runIsolatedGrader(
     }, timeoutMs);
 
     child.stdout.on("data", (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_GRADER_STDOUT_BYTES) {
+        if (!outputExceeded) {
+          outputExceeded = `Grader stdout exceeded ${String(MAX_GRADER_STDOUT_BYTES)} bytes.`;
+          child.kill("SIGKILL");
+        }
+        return;
+      }
       stdoutChunks.push(chunk);
     });
     child.stderr.on("data", (chunk: Buffer) => {
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_GRADER_STDERR_BYTES) {
+        if (!outputExceeded) {
+          outputExceeded = `Grader stderr exceeded ${String(MAX_GRADER_STDERR_BYTES)} bytes.`;
+          child.kill("SIGKILL");
+        }
+        return;
+      }
       stderrChunks.push(chunk);
     });
     child.on("error", (error) => {
@@ -184,6 +188,16 @@ async function runIsolatedGrader(
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      if (outputExceeded) {
+        rejectPromise(
+          new EvalError(
+            "GRADER_OUTPUT_LIMIT_EXCEEDED",
+            outputExceeded,
+            EXIT_EXECUTION,
+          ),
+        );
+        return;
+      }
       if (timedOut) {
         rejectPromise(
           new EvalError(
@@ -240,9 +254,15 @@ function matchesDeclaredType(
   decl: DimensionDeclaration,
   value: DimensionValue,
 ): boolean {
+  if (value === null) return decl.nullable;
   if (decl.type === "boolean") return typeof value === "boolean";
   if (decl.type === "number") return typeof value === "number";
-  return value === "pass" || value === "partial" || value === "fail";
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 5
+  );
 }
 
 export function validateAndNormalizeDimensions(
@@ -336,6 +356,96 @@ export function validateAndNormalizeDimensions(
   return { dimensions: [...returned], vector };
 }
 
+async function collectReviewEvidence(
+  transcript: readonly TranscriptEvent[],
+  snapshotDir: string,
+): Promise<{
+  transcriptSummary: {
+    eventCount: number;
+    commands: string[];
+    finalReplies: Array<{
+      turnId: string;
+      role: TranscriptEvent["role"];
+      text: string;
+    }>;
+  };
+  ledgerSummary: string[];
+}> {
+  const commands = transcript
+    .filter((ev) => ev.kind === "tool_call")
+    .map((ev) => ev.text)
+    .slice(0, 50);
+  const finalReplies = transcript
+    .filter((ev) => ev.kind === "final")
+    .map((ev) => ({
+      turnId: ev.turnId,
+      role: ev.role,
+      text: ev.text,
+    }));
+
+  const ledgerSummary: string[] = [];
+  const ledgerCandidates = [
+    join(
+      snapshotDir,
+      "root",
+      ".pmo",
+      "projects",
+      "trial-cli",
+      "events",
+      "current.jsonl",
+    ),
+  ];
+  for (const candidate of ledgerCandidates) {
+    try {
+      const raw = await readFile(candidate, "utf8");
+      for (const line of raw.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const ev = JSON.parse(trimmed) as {
+            seq?: number;
+            type?: string;
+            actor?: string;
+            payload?: Record<string, unknown>;
+          };
+          if (ev.type === "work_item.created" && ev.payload) {
+            const rawId = ev.payload.id ?? ev.payload.workItemId;
+            const id =
+              typeof rawId === "number" || typeof rawId === "string"
+                ? String(rawId)
+                : "?";
+            const title =
+              typeof ev.payload.title === "string" ? ev.payload.title : "";
+            const kind =
+              typeof ev.payload.kind === "string" ? ev.payload.kind : "";
+            ledgerSummary.push(
+              `seq ${String(ev.seq ?? "?")}: work_item.created #${id} (${kind}) — ${title}`,
+            );
+          } else if (ev.type) {
+            ledgerSummary.push(
+              `seq ${String(ev.seq ?? "?")}: ${ev.type} by ${String(ev.actor ?? "?")}`,
+            );
+          }
+        } catch {
+          // ignore malformed line in review summary
+        }
+      }
+      break;
+    } catch {
+      continue;
+    }
+  }
+
+  return {
+    transcriptSummary: {
+      eventCount: transcript.length,
+      commands,
+      finalReplies,
+    },
+    ledgerSummary,
+  };
+}
+
 export async function executeScore(
   options: ScoreCommandOptions,
 ): Promise<ScoreCommandResult> {
@@ -383,20 +493,10 @@ export async function executeScore(
 
   const hardGatesOk = parsed.data.hardGates.every((g) => g.passed);
   const gatedDimensions = dimensions.filter((d) => d.gate);
-  const gatedDimensionsOk = gatedDimensions.every((d) =>
-    d.type === "boolean"
-      ? d.value === true
-      : d.type === "rating"
-        ? d.value === "pass"
-        : d.passed !== false,
-  );
+  const gatedDimensionsOk = gatedDimensions.every((d) => d.value === true);
   const verdict = hardGatesOk && gatedDimensionsOk ? "PASS" : "FAIL";
-  const dimensionPassCount = gatedDimensions.filter((d) =>
-    d.type === "boolean"
-      ? d.value === true
-      : d.type === "rating"
-        ? d.value === "pass"
-        : d.passed === true,
+  const dimensionPassCount = gatedDimensions.filter(
+    (d) => d.value === true,
   ).length;
 
   const mergedTelemetry: Record<string, number | null> = {
@@ -443,8 +543,9 @@ export async function executeScore(
     notes: parsed.data.notes,
   };
 
-  const reviewPacket = buildReviewPacket(manifest);
-  const reportMd = renderScoreReportMarkdown(manifest);
+  const reviewEvidence = await collectReviewEvidence(transcript, snapshotDir);
+  const reviewPacket = buildReviewPacket(manifest, reviewEvidence);
+  const reportMd = renderScoreReportMarkdown(manifest, reviewPacket);
 
   const files = new Map<string, Uint8Array | string>();
   files.set(

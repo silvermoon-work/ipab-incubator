@@ -102,7 +102,7 @@ export const ScenarioManifestSchema = z.object({
 });
 export type ScenarioManifest = z.infer<typeof ScenarioManifestSchema>;
 
-export const RatingValueSchema = z.enum(["pass", "partial", "fail"]);
+export const RatingValueSchema = z.number().int().min(1).max(5);
 export type RatingValue = z.infer<typeof RatingValueSchema>;
 
 export const DimensionDirectionSchema = z.enum([
@@ -122,15 +122,9 @@ export const GraderDimensionSpecSchema = z
     unit: z.string().optional(),
     nullable: z.boolean().default(false),
   })
-  .refine(
-    (dim) =>
-      !dim.gate ||
-      ((dim.type === "boolean" || dim.type === "rating") && !dim.nullable),
-    {
-      message:
-        "Regression gates must be non-nullable boolean or rating dimensions.",
-    },
-  );
+  .refine((dim) => !dim.gate || (dim.type === "boolean" && !dim.nullable), {
+    message: "Regression gates must be non-nullable boolean dimensions.",
+  });
 export type GraderDimensionSpec = z.infer<typeof GraderDimensionSpecSchema>;
 export type DimensionDeclaration = GraderDimensionSpec;
 
@@ -291,7 +285,7 @@ export const ScoreManifestSchema = z.object({
   scenario: ProvenanceRefSchema,
   overlays: z.array(ProvenanceRefSchema),
   vector: z.record(z.string(), DimensionValueSchema),
-  hardGates: z.array(HardGateResultSchema),
+  hardGates: z.array(HardGateResultSchema).min(1),
   dimensions: z.array(DimensionResultSchema).min(1),
   telemetry: z.record(z.string(), z.number().finite().nullable()),
   notes: z.array(z.string()).default([]),

@@ -199,12 +199,14 @@ describe(
       ).toBe(true);
       expect(
         events.some(
-          (e) => e.type === "stage.approved" && e.payload["stage"] === "qa",
+          (e) =>
+            e.type === "stage.approved" && e.payload["stage"] === "deployment",
         ),
       ).toBe(true);
       expect(
         events.some(
-          (e) => e.type === "stage.proposed" && e.payload["stage"] === "qa",
+          (e) =>
+            e.type === "stage.proposed" && e.payload["stage"] === "deployment",
         ),
       ).toBe(true);
     });

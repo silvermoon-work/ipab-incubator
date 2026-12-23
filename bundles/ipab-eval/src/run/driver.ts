@@ -33,6 +33,7 @@ export interface RunCommandOptions {
   outDir: string;
   customAdapter?: RunAdapter;
   doctorCommandRunner?: DoctorCommandRunner;
+  doctorNodeVersion?: string;
   dockerExecutor?: DockerCommandExecutor;
   env?: Readonly<Record<string, string | undefined>>;
 }
@@ -60,6 +61,9 @@ export async function executeRun(
       ...(options.env ? { env: options.env } : {}),
       ...(options.doctorCommandRunner
         ? { runCommand: options.doctorCommandRunner }
+        : {}),
+      ...(options.doctorNodeVersion
+        ? { nodeVersion: options.doctorNodeVersion }
         : {}),
     });
     if (!doctor.ok) {

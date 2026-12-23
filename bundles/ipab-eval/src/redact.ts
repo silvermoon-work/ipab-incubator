@@ -191,12 +191,25 @@ export function redactBytes(
   return { bytes: out, count, rejectedBinarySecret: false };
 }
 
+export function redactPath(
+  relPath: string,
+  explicitSecrets: readonly string[] = [],
+): { path: string; count: number } {
+  const res = redactText(relPath, explicitSecrets);
+  return { path: res.text, count: res.count };
+}
+
 export function findSecretsInFiles(
   files: ReadonlyMap<string, Uint8Array>,
   explicitSecrets: readonly string[] = [],
 ): string[] {
   const contaminated: string[] = [];
   for (const [relPath, bytes] of files) {
+    const pathCheck = redactText(relPath, explicitSecrets);
+    if (pathCheck.count > 0) {
+      contaminated.push(relPath);
+      continue;
+    }
     const text = Buffer.from(bytes).toString("latin1");
     const { count } = redactText(text, explicitSecrets);
     if (count > 0) {

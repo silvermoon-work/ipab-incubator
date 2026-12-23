@@ -224,35 +224,23 @@ export class CopilotAdapter implements RunAdapter {
             "--allow-all-tools",
           );
 
-          const turnRes = this.executor.exec(execArgs, {
-            timeoutMs: turnBudgetMs,
-            env: turnEnv,
-          });
-
-          if (turnRes.timedOut) {
-            status = "timeout";
-            exitCode = 124;
-            failureReason = `Turn ${turn.id} timed out.`;
-            transcript.push({
-              seq: seq++,
-              ts: new Date().toISOString(),
-              turnId: turn.id,
-              role: "system",
-              kind: "system",
-              text: failureReason,
-            });
-            break;
-          }
-
           let sawFinal = false;
-          for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
+          let postFinalError: string | null = null;
+          let malformedError: string | null = null;
+
+          const processLine = (rawLine: string): boolean => {
             const trimmed = rawLine.trim();
-            if (!trimmed) continue;
+            if (!trimmed) return false;
+            if (sawFinal) {
+              postFinalError = `Copilot turn ${turn.id} emitted output after final event boundary.`;
+              return true;
+            }
             let parsed: Record<string, unknown>;
             try {
               parsed = JSON.parse(trimmed) as Record<string, unknown>;
-            } catch {
-              continue;
+            } catch (err) {
+              malformedError = `Copilot turn ${turn.id} emitted malformed JSONL: ${err instanceof Error ? err.message : String(err)}`;
+              return true;
             }
             const evType = asText(parsed.type ?? parsed.kind ?? "");
             const agentId =
@@ -362,7 +350,6 @@ export class CopilotAdapter implements RunAdapter {
               evType === "assistant.message" ||
               evType === "assistant_message"
             ) {
-              if (evType === "final") sawFinal = true;
               const textRed = redactText(
                 asText(parsed.text ?? parsed.content ?? ""),
                 input.secrets,
@@ -378,16 +365,80 @@ export class CopilotAdapter implements RunAdapter {
                 kind: evType === "final" ? "final" : "assistant_message",
                 text: textRed.text,
               });
+              if (evType === "final") {
+                sawFinal = true;
+                return true;
+              }
+            }
+            return false;
+          };
+
+          let turnTimedOut = false;
+          let turnExitStatus: number | null = 0;
+          let turnStderr = "";
+
+          if (this.executor.execStream) {
+            const streamRes = await this.executor.execStream(execArgs, {
+              timeoutMs: turnBudgetMs,
+              env: turnEnv,
+              onLine: processLine,
+            });
+            turnTimedOut = streamRes.timedOut;
+            turnExitStatus = streamRes.stoppedEarly ? 0 : streamRes.status;
+            turnStderr = streamRes.stderr;
+          } else {
+            const turnRes = this.executor.exec(execArgs, {
+              timeoutMs: turnBudgetMs,
+              env: turnEnv,
+            });
+            turnTimedOut = turnRes.timedOut;
+            turnExitStatus = turnRes.status;
+            turnStderr = turnRes.stderr;
+            if (!turnTimedOut) {
+              for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
+                processLine(rawLine);
+                if (
+                  (malformedError as string | null) !== null ||
+                  (postFinalError as string | null) !== null
+                ) {
+                  break;
+                }
+              }
             }
           }
 
-          if (turnRes.status !== 0 || !sawFinal) {
+          if (turnTimedOut) {
+            status = "timeout";
+            exitCode = 124;
+            failureReason = `Turn ${turn.id} timed out.`;
+            transcript.push({
+              seq: seq++,
+              ts: new Date().toISOString(),
+              turnId: turn.id,
+              role: "system",
+              kind: "system",
+              text: failureReason,
+            });
+            break;
+          }
+
+          const finalMalformed = malformedError as string | null;
+          const finalPost = postFinalError as string | null;
+          const finalSaw = sawFinal as boolean;
+          if (
+            turnExitStatus !== 0 ||
+            finalMalformed !== null ||
+            finalPost !== null ||
+            !finalSaw
+          ) {
             status = "failed";
-            exitCode = turnRes.status !== 0 ? (turnRes.status ?? 1) : 4;
+            exitCode = turnExitStatus !== 0 ? (turnExitStatus ?? 1) : 4;
             failureReason =
-              turnRes.status !== 0
-                ? `Copilot turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`
-                : `Copilot turn ${turn.id} produced no structured final termination event.`;
+              turnExitStatus !== 0
+                ? `Copilot turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnStderr, input.secrets).text}`
+                : (finalMalformed ??
+                  finalPost ??
+                  `Copilot turn ${turn.id} produced no structured final termination event.`);
             break;
           }
           completedTurns += 1;

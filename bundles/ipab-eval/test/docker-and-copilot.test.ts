@@ -212,8 +212,8 @@ describe(
       expect(res.transcript.some((e) => e.text.includes("[REDACTED]"))).toBe(
         true,
       );
-      // Container frozen (stopped) and removed
-      expect(calls.some((c) => c[0] === "stop")).toBe(true);
+      // Container frozen (killed immediately) and removed
+      expect(calls.some((c) => c[0] === "kill")).toBe(true);
       expect(calls.some((c) => c[0] === "rm" && c[1] === "-f")).toBe(true);
     });
 

@@ -82,6 +82,7 @@ describe("overlay layering precedence (T08)", { tags: ["unit"] }, () => {
       adapter: "mock",
       outDir: join(workDir, "run-ab"),
       doctorCommandRunner: okDoctorCommandRunner,
+      doctorNodeVersion: "v26.15.1",
       dockerExecutor: docker.executor,
     });
     expect(runAB.manifest.overlays).toHaveLength(2);
@@ -115,6 +116,7 @@ describe("overlay layering precedence (T08)", { tags: ["unit"] }, () => {
       adapter: "mock",
       outDir: join(workDir, "run-ba"),
       doctorCommandRunner: okDoctorCommandRunner,
+      doctorNodeVersion: "v26.15.1",
       dockerExecutor: docker.executor,
     });
     const scoreBA = await executeScore({
@@ -206,6 +208,7 @@ describe(
           adapter: "mock",
           outDir: join(workDir, `run-${tc.mode}`),
           doctorCommandRunner: okDoctorCommandRunner,
+          doctorNodeVersion: "v26.15.1",
           dockerExecutor: docker.executor,
         });
         expect(runRes.manifest.telemetry.turns_total).toBe(2);
@@ -246,6 +249,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-regrade"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor: docker.executor,
       });
 

@@ -7,5 +7,5 @@ export interface InspectedBundle {
 
 export interface AppContext {
   inspectBundle(cid: string): Promise<InspectedBundle>;
-  readFile(cid: string, path: string): Promise<Uint8Array>;
+  readFile(cid: string, path: string): Promise<ReadableStream<Uint8Array>>;
 }

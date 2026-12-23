@@ -17,7 +17,7 @@ export type DoctorCommandRunner = (
 ) => DoctorCommandResult;
 
 export interface DoctorOptions {
-  adapter?: "copilot" | "mock";
+  adapter?: "copilot" | "mock" | "all";
   nodeVersion?: string;
   expectedNodeVersion?: string;
   env?: Readonly<Record<string, string | undefined>>;
@@ -122,9 +122,9 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
     checks.push({
       id: "node.version",
       label: "Node.js runtime",
-      status: "warn",
-      blocking: false,
-      detail: `Node.js v${nodeVersion} satisfies >=24.14.0 but differs from pinned .node-version (${pinnedNode}).`,
+      status: "fail",
+      blocking: true,
+      detail: `Node.js v${nodeVersion} does not match pinned .node-version (${pinnedNode}). Switch to Node v${pinnedNode}.`,
     });
   } else {
     checks.push({
@@ -240,16 +240,17 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
     });
   }
 
-  if (mode === "mock") {
+  if (mode === "mock" || mode === "all") {
     checks.push({
       id: "adapter.mock",
       label: "Mock adapter",
       status: "pass",
       blocking: false,
       detail:
-        "Offline Docker-sandboxed mock adapter selected; no GH_TOKEN required.",
+        "Offline Docker-sandboxed mock adapter available; no GH_TOKEN required.",
     });
-  } else {
+  }
+  if (mode === "copilot" || mode === "all") {
     const hasGhToken = Boolean(env.GH_TOKEN && env.GH_TOKEN.trim().length > 0);
     const authBlocking = mode === "copilot";
     checks.push({

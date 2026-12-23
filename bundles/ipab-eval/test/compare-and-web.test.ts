@@ -92,6 +92,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-base"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor,
       });
       const runGood = await executeRun({
@@ -101,6 +102,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-good"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor,
       });
       const runBad = await executeRun({
@@ -110,6 +112,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-bad"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor,
       });
 
@@ -178,7 +181,14 @@ describe(
       expect(viewerJs).not.toMatch(/https?:\/\//i);
       expect(viewerCss).not.toMatch(/https?:\/\//i);
 
-      // Opener verifies CID + schemaCid, materializes offline bundle, and launches browser (T21, #12)
+      // Opener verifies CID + schemaCid, materializes offline bundle, and launches browser (T21, #12/#15)
+      const bytesToStream = (bytes: Uint8Array): ReadableStream<Uint8Array> =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        });
       const compareSchemaCid = (
         await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
       ).cid.toString();
@@ -193,7 +203,9 @@ describe(
               files: ["compare.json", "index.html", "viewer.js", "viewer.css"],
             }),
           readFile: async (_cid, filePath) =>
-            new Uint8Array(await readFile(join(relocatedDir, filePath))),
+            bytesToStream(
+              new Uint8Array(await readFile(join(relocatedDir, filePath))),
+            ),
         },
         cmpReg.cid,
         {
@@ -221,7 +233,7 @@ describe(
                 entry: BUNDLE_ENTRIES.compare,
                 files: ["compare.json"],
               }),
-            readFile: () => Promise.resolve(new Uint8Array()),
+            readFile: () => Promise.resolve(bytesToStream(new Uint8Array())),
           },
           cmpReg.cid,
         ),
@@ -260,7 +272,7 @@ describe(
                   id: "D2",
                   label: "Dim 2",
                   type: "rating",
-                  scale: [0, 1, 2],
+                  scale: [1, 2, 3, 4, 5],
                   gate: false,
                   regression_gate: false,
                 },
@@ -269,7 +281,7 @@ describe(
           ],
           [
             "grade.mjs",
-            `export function grade() { return { hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }], dimensions: [{ id: "D1", label: "Dim 1", type: "boolean", gate: true, passed: true, value: true, reason: "ok" }, { id: "D2", label: "Dim 2", type: "rating", gate: false, passed: true, value: "pass", reason: "ok" }], notes: [] }; }\n`,
+            `export function grade() { return { hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }], dimensions: [{ id: "D1", label: "Dim 1", type: "boolean", gate: true, passed: true, value: true, reason: "ok" }, { id: "D2", label: "Dim 2", type: "rating", gate: false, passed: true, value: 4, reason: "ok" }], notes: [] }; }\n`,
           ],
         ]),
       );
@@ -317,10 +329,9 @@ describe(
               entrypoint: "grade.mjs",
               dimensions: [
                 {
-                  id: "R_GATE",
-                  label: "Gated rating",
-                  type: "rating",
-                  scale: [0, 1, 2],
+                  id: "B_GATE",
+                  label: "Gated boolean",
+                  type: "boolean",
                   gate: true,
                   regression_gate: true,
                 },
@@ -328,7 +339,7 @@ describe(
                   id: "R_INFO",
                   label: "Non-gated rating",
                   type: "rating",
-                  scale: [0, 1, 2],
+                  scale: [1, 2, 3, 4, 5],
                   gate: false,
                   regression_gate: false,
                 },
@@ -342,8 +353,8 @@ describe(
             return {
               hardGates: [{ id: "G1", label: "G1", passed: true, reason: "ok" }],
               dimensions: [
-                { id: "R_GATE", label: "Gated rating", type: "rating", gate: true, passed: true, value: "pass", reason: "ok" },
-                { id: "R_INFO", label: "Non-gated rating", type: "rating", gate: false, passed: !isLowInfo, value: isLowInfo ? "fail" : "pass", reason: isLowInfo ? "dropped" : "ok" },
+                { id: "B_GATE", label: "Gated boolean", type: "boolean", gate: true, passed: true, value: true, reason: "ok" },
+                { id: "R_INFO", label: "Non-gated rating", type: "rating", gate: false, passed: !isLowInfo, value: isLowInfo ? 2 : 5, reason: isLowInfo ? "dropped" : "ok" },
               ],
               notes: [],
             };
@@ -361,6 +372,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-rating-base"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor,
       });
       const rCand = await executeRun({
@@ -370,6 +382,7 @@ describe(
         adapter: "mock",
         outDir: join(workDir, "run-rating-cand"),
         doctorCommandRunner: okDoctorCommandRunner,
+        doctorNodeVersion: "v26.15.1",
         dockerExecutor,
       });
       const sBase = await executeScore({
@@ -387,7 +400,7 @@ describe(
         candidateDirs: [sCand.dir],
         outDir: join(workDir, "cmp-rating"),
       });
-      // Non-gated rating drop must NOT trip the regression gate (#10)
+      // Non-gated 1-5 rating drop must NOT trip the regression gate (#10)
       expect(cmp.exitCode).toBe(EXIT_OK);
       expect(cmp.manifest.regressionGatePassed).toBe(true);
       const infoDiff = cmp.manifest.candidates[0]?.dimensionDiffs.find(
@@ -395,9 +408,10 @@ describe(
       );
       expect(infoDiff?.type).toBe("rating");
       expect(infoDiff?.gate).toBe(false);
-      expect(infoDiff?.baseline).toBe("pass");
-      expect(infoDiff?.candidate).toBe("fail");
-      expect(infoDiff?.transition).toBe("pass->fail");
+      expect(infoDiff?.baseline).toBe(5);
+      expect(infoDiff?.candidate).toBe(2);
+      expect(infoDiff?.delta).toBe(-3);
+      expect(infoDiff?.transition).toBe("5->2 (-3)");
       expect(infoDiff?.regressed).toBe(false);
     });
 
