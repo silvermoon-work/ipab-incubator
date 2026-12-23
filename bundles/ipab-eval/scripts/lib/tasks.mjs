@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -127,6 +129,29 @@ export async function buildApp() {
       replace: true,
       supportedTypes: [COMPARE_BUNDLE_TYPE],
     });
+
+    const packagedViewerPath = join(
+      root,
+      "dist",
+      "prepared-app",
+      "resources",
+      "web",
+      "viewer.js",
+    );
+    if (!existsSync(packagedViewerPath)) {
+      throw new Error(
+        `Prepared app is missing required interactive viewer asset: ${packagedViewerPath}`,
+      );
+    }
+    const packagedViewer = readFileSync(packagedViewerPath, "utf8");
+    if (
+      !packagedViewer.includes("Source Axis Matrix") ||
+      !packagedViewer.includes("data-focus-key")
+    ) {
+      throw new Error(
+        "Prepared app viewer.js does not contain the full interactive Compare viewer bundle.",
+      );
+    }
 
     const cli = join(
       dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),

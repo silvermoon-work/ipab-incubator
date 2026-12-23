@@ -16,6 +16,7 @@ import {
   EXIT_TIMEOUT,
   EXIT_USAGE,
 } from "./errors.js";
+import { redactText } from "./redact.js";
 import type { DockerCommandExecutor } from "./run/docker.js";
 import { executeRun } from "./run/driver.js";
 import { executeScore } from "./score/host.js";
@@ -93,6 +94,8 @@ export async function runCli(
     return EXIT_OK;
   }
 
+  const jsonRequested = rest.includes("--json");
+
   try {
     if (command === "doctor") {
       let adapter: "copilot" | "mock" | "all" | undefined;
@@ -120,10 +123,13 @@ export async function runCli(
           : {}),
         ...(io.doctorNodeVersion ? { nodeVersion: io.doctorNodeVersion } : {}),
       });
+      const exitCode = report.ok ? EXIT_OK : EXIT_PREFLIGHT;
       io.stdout(
-        json ? JSON.stringify(report, null, 2) : formatDoctorReportText(report),
+        json
+          ? JSON.stringify({ command: "doctor", exitCode, ...report }, null, 2)
+          : formatDoctorReportText(report),
       );
-      return report.ok ? EXIT_OK : EXIT_PREFLIGHT;
+      return exitCode;
     }
 
     if (command === "run") {
@@ -186,25 +192,30 @@ export async function runCli(
         ...(io.dockerExecutor ? { dockerExecutor: io.dockerExecutor } : {}),
       });
 
+      const exitCode =
+        result.manifest.status === "timeout"
+          ? EXIT_TIMEOUT
+          : result.manifest.status !== "completed" ||
+              result.manifest.exitCode !== 0 ||
+              !result.manifest.captureComplete ||
+              !result.manifest.cleanupVerified
+            ? EXIT_EXECUTION
+            : EXIT_OK;
+
       if (json) {
-        io.stdout(JSON.stringify(result, null, 2));
+        io.stdout(
+          JSON.stringify(
+            { ok: exitCode === EXIT_OK, command: "run", exitCode, ...result },
+            null,
+            2,
+          ),
+        );
       } else {
         io.stdout(
           `Run Snapshot Bundle published: ${result.dir} (CID: ${result.cid}, status: ${result.manifest.status})`,
         );
       }
-      if (result.manifest.status === "timeout") {
-        return EXIT_TIMEOUT;
-      }
-      if (
-        result.manifest.status !== "completed" ||
-        result.manifest.exitCode !== 0 ||
-        !result.manifest.captureComplete ||
-        !result.manifest.cleanupVerified
-      ) {
-        return EXIT_EXECUTION;
-      }
-      return EXIT_OK;
+      return exitCode;
     }
 
     if (command === "score") {
@@ -255,14 +266,22 @@ export async function runCli(
         outDir: outDir ?? defaultOutDir("scores"),
       });
 
+      const exitCode =
+        result.manifest.verdict === "PASS" ? EXIT_OK : EXIT_REGRESSION;
       if (json) {
-        io.stdout(JSON.stringify(result, null, 2));
+        io.stdout(
+          JSON.stringify(
+            { ok: exitCode === EXIT_OK, command: "score", exitCode, ...result },
+            null,
+            2,
+          ),
+        );
       } else {
         io.stdout(
           `Score Bundle published: ${result.dir} (CID: ${result.cid}, verdict: ${result.manifest.verdict})`,
         );
       }
-      return result.manifest.verdict === "PASS" ? EXIT_OK : EXIT_REGRESSION;
+      return exitCode;
     }
 
     if (command === "compare") {
@@ -305,7 +324,17 @@ export async function runCli(
       });
 
       if (json) {
-        io.stdout(JSON.stringify(result, null, 2));
+        io.stdout(
+          JSON.stringify(
+            {
+              ok: result.exitCode === EXIT_OK,
+              command: "compare",
+              ...result,
+            },
+            null,
+            2,
+          ),
+        );
       } else {
         io.stdout(
           `Compare Bundle published: ${result.dir} (CID: ${result.cid}, regressionGatePassed: ${String(result.manifest.regressionGatePassed)})`,
@@ -321,10 +350,51 @@ export async function runCli(
     );
   } catch (error) {
     if (error instanceof EvalError) {
-      io.stderr(`[${error.code}] ${error.message}`);
+      const safeMessage = redactText(error.message).text;
+      if (jsonRequested) {
+        io.stdout(
+          JSON.stringify(
+            {
+              ok: false,
+              command,
+              exitCode: error.exitCode,
+              error: {
+                code: error.code,
+                message: safeMessage,
+                ...(error.details !== undefined
+                  ? { details: error.details }
+                  : {}),
+              },
+            },
+            null,
+            2,
+          ),
+        );
+      }
+      io.stderr(`[${error.code}] ${safeMessage}`);
       return error.exitCode;
     }
-    io.stderr(error instanceof Error ? error.message : String(error));
+    const safeMessage = redactText(
+      error instanceof Error ? error.message : String(error),
+    ).text;
+    if (jsonRequested) {
+      io.stdout(
+        JSON.stringify(
+          {
+            ok: false,
+            command,
+            exitCode: EXIT_EXECUTION,
+            error: {
+              code: "INTERNAL_ERROR",
+              message: safeMessage,
+            },
+          },
+          null,
+          2,
+        ),
+      );
+    }
+    io.stderr(safeMessage);
     return EXIT_EXECUTION;
   }
 }

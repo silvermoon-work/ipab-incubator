@@ -23,6 +23,12 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
+function setAttr(node: HTMLElement, name: string, value: string): void {
+  if (typeof node.setAttribute === "function") {
+    node.setAttribute(name, value);
+  }
+}
+
 function transitionClass(transition: StatusTransition): string {
   if (transition === "PASS->FAIL") return "tr-regressed";
   if (transition === "FAIL->PASS") return "tr-improved";
@@ -197,9 +203,11 @@ function renderSummaryCard(manifest: CompareManifest): HTMLElement {
 }
 
 function renderDrilldownPanel(
+  scopeId: string,
   drilldown: PackagedScoreDrilldown | undefined,
   activeTab: DrilldownTab,
-  onSelectTab: (tab: DrilldownTab) => void,
+  focusables: Map<string, HTMLButtonElement>,
+  onSelectTab: (tab: DrilldownTab, focusKey: string) => void,
 ): HTMLElement {
   const container = el("div", "drilldown");
   const toolbar = el("div", "toolbar");
@@ -209,14 +217,18 @@ function renderDrilldownPanel(
     { id: "review", label: "Review Packet" },
   ];
   for (const tab of tabs) {
+    const focusKey = `tab:${scopeId}:${tab.id}`;
     const btn = el(
       "button",
       activeTab === tab.id ? "active" : undefined,
       tab.label,
     );
     btn.type = "button";
+    setAttr(btn, "data-focus-key", focusKey);
+    setAttr(btn, "aria-pressed", activeTab === tab.id ? "true" : "false");
+    focusables.set(focusKey, btn);
     btn.addEventListener("click", () => {
-      onSelectTab(tab.id);
+      onSelectTab(tab.id, focusKey);
     });
     toolbar.appendChild(btn);
   }
@@ -240,7 +252,8 @@ function renderCandidateCard(
   cand: CandidateComparison,
   drilldown: PackagedScoreDrilldown | undefined,
   activeTab: DrilldownTab,
-  onSelectTab: (tab: DrilldownTab) => void,
+  focusables: Map<string, HTMLButtonElement>,
+  onSelectTab: (tab: DrilldownTab, focusKey: string) => void,
 ): HTMLElement {
   const card = el("section", "card");
   card.appendChild(
@@ -337,7 +350,15 @@ function renderCandidateCard(
   }
 
   card.appendChild(el("h3", undefined, "Artifacts"));
-  card.appendChild(renderDrilldownPanel(drilldown, activeTab, onSelectTab));
+  card.appendChild(
+    renderDrilldownPanel(
+      cand.id,
+      drilldown,
+      activeTab,
+      focusables,
+      onSelectTab,
+    ),
+  );
 
   return card;
 }
@@ -351,7 +372,17 @@ export function mountCompareViewer(
   let baselineTab: DrilldownTab = "report";
   const candidateTabs = new Map<string, DrilldownTab>();
 
-  const render = (): void => {
+  const render = (explicitFocusKey?: string): void => {
+    const activeEl =
+      typeof document !== "undefined" ? (document.activeElement ?? null) : null;
+    const inheritedFocusKey =
+      activeEl !== null &&
+      typeof (activeEl as Partial<HTMLElement>).getAttribute === "function"
+        ? (activeEl as HTMLElement).getAttribute("data-focus-key")
+        : null;
+    const targetFocusKey = explicitFocusKey ?? inheritedFocusKey;
+    const focusables = new Map<string, HTMLButtonElement>();
+
     root.replaceChildren();
     if (manifest.warnings.length > 0) {
       root.appendChild(renderWarningsCard(manifest.warnings));
@@ -364,10 +395,16 @@ export function mountCompareViewer(
       el("h2", undefined, `Baseline Artifacts — ${manifest.baseline.label}`),
     );
     baselineCard.appendChild(
-      renderDrilldownPanel(drilldowns.baseline, baselineTab, (tab) => {
-        baselineTab = tab;
-        render();
-      }),
+      renderDrilldownPanel(
+        "baseline",
+        drilldowns.baseline,
+        baselineTab,
+        focusables,
+        (tab, focusKey) => {
+          baselineTab = tab;
+          render(focusKey);
+        },
+      ),
     );
     root.appendChild(baselineCard);
 
@@ -379,15 +416,19 @@ export function mountCompareViewer(
       { id: "unchanged", label: "Unchanged" },
     ];
     for (const f of filters) {
+      const focusKey = `filter:${f.id}`;
       const btn = el(
         "button",
         activeFilter === f.id ? "active" : undefined,
         f.label,
       );
       btn.type = "button";
+      setAttr(btn, "data-focus-key", focusKey);
+      setAttr(btn, "aria-pressed", activeFilter === f.id ? "true" : "false");
+      focusables.set(focusKey, btn);
       btn.addEventListener("click", () => {
         activeFilter = f.id;
-        render();
+        render(focusKey);
       });
       toolbar.appendChild(btn);
     }
@@ -402,16 +443,29 @@ export function mountCompareViewer(
         el("p", "meta", "No candidates match the selected filter."),
       );
       root.appendChild(empty);
-      return;
+    } else {
+      for (const cand of visible) {
+        const tab = candidateTabs.get(cand.id) ?? "report";
+        root.appendChild(
+          renderCandidateCard(
+            cand,
+            drilldowns[cand.id],
+            tab,
+            focusables,
+            (nextTab, focusKey) => {
+              candidateTabs.set(cand.id, nextTab);
+              render(focusKey);
+            },
+          ),
+        );
+      }
     }
-    for (const cand of visible) {
-      const tab = candidateTabs.get(cand.id) ?? "report";
-      root.appendChild(
-        renderCandidateCard(cand, drilldowns[cand.id], tab, (nextTab) => {
-          candidateTabs.set(cand.id, nextTab);
-          render();
-        }),
-      );
+
+    if (targetFocusKey) {
+      const nextFocused = focusables.get(targetFocusKey);
+      if (nextFocused && typeof nextFocused.focus === "function") {
+        nextFocused.focus();
+      }
     }
   };
 

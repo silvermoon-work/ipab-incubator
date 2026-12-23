@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { encodeSchema } from "@ipab/bundle";
+import { JSDOM } from "jsdom";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   formatBundleManifestYaml,
@@ -8,7 +9,7 @@ import {
   loadBundle,
   writeBundleFiles,
 } from "../src/bundle.js";
-import { executeCompare } from "../src/compare/pack.js";
+import { executeCompare, resolveViewerScript } from "../src/compare/pack.js";
 import { EXIT_OK, EXIT_REGRESSION, EXIT_USAGE } from "../src/errors.js";
 import { openCompareBundle } from "../src/opener/opener.js";
 import { executeRun } from "../src/run/driver.js";
@@ -699,6 +700,153 @@ describe(
         (globalThis as unknown as { document: unknown }).document =
           prevDocument;
       }
+    });
+
+    it("preserves keyboard focus on activated filter and drilldown controls across re-renders (Bug #17)", () => {
+      const dom = new JSDOM(
+        '<!doctype html><html><body><div id="app"></div></body></html>',
+      );
+      const prevDocument = globalThis.document;
+      try {
+        (globalThis as unknown as { document: Document }).document =
+          dom.window.document;
+        const appEl = dom.window.document.getElementById("app");
+        expect(appEl).not.toBeNull();
+        if (!appEl) return;
+
+        const manifest: CompareManifest = {
+          schema: "ipab-eval/compare@1",
+          grader: { name: "g", cid: "bafygrader" },
+          scenario: { name: "sc", cid: "bafysc" },
+          regressionGatePassed: false,
+          warnings: [],
+          baseline: {
+            id: "baseline",
+            label: "baseline",
+            scoreCid: "bafybase",
+            runCid: "bafyrunbase",
+            adapter: "mock",
+            image: { name: "img", cid: "bafyimg1" },
+            imageDigest: "sha256:img1",
+            scenario: { name: "sc", cid: "bafysc" },
+            verdict: "PASS",
+            dimensionPassCount: 1,
+            dimensionTotalCount: 1,
+            overlays: [],
+            packagedPath: "scores/baseline/score.json",
+            reportPath: "scores/baseline/report.md",
+            reviewPacketPath: "scores/baseline/review-packet.json",
+          },
+          candidates: [
+            {
+              id: "candidate-1",
+              label: "candidate-1",
+              scoreCid: "bafycand1",
+              runCid: "bafyrunc1",
+              adapter: "mock",
+              image: { name: "img", cid: "bafyimg1" },
+              imageDigest: "sha256:img1",
+              scenario: { name: "sc", cid: "bafysc" },
+              verdict: "FAIL",
+              verdictTransition: "PASS->FAIL",
+              regressed: true,
+              improved: false,
+              status: "regressed",
+              dimensionPassCount: 0,
+              dimensionTotalCount: 1,
+              packagedPath: "scores/candidate-1/score.json",
+              reportPath: "scores/candidate-1/report.md",
+              reviewPacketPath: "scores/candidate-1/review-packet.json",
+              axisDiff: {
+                imageChanged: false,
+                imageDigestChanged: false,
+                scenarioChanged: false,
+                adapterChanged: false,
+                overlaysChanged: false,
+                changedAxes: [],
+              },
+              warnings: [],
+              regressions: ["A1: PASS->FAIL"],
+              hardGateDiffs: [],
+              dimensionDiffs: [],
+              telemetryDeltas: [],
+              overlays: [],
+            },
+          ],
+        };
+
+        const payload: CompareViewerPayload = {
+          manifest,
+          drilldowns: {
+            baseline: {
+              id: "baseline",
+              scoreCid: "bafybase",
+              scoreJson: '{"verdict":"PASS"}',
+              reportMd: "# Base",
+              reviewPacketJson: '{"ok":true}',
+            },
+            "candidate-1": {
+              id: "candidate-1",
+              scoreCid: "bafycand1",
+              scoreJson: '{"verdict":"FAIL"}',
+              reportMd: "# Cand",
+              reviewPacketJson: '{"ok":false}',
+            },
+          },
+        };
+
+        mountCompareViewer(appEl, payload);
+
+        // Activate "Regressed" filter button -> focus must stay on filter:regressed, not BODY
+        const regressedBtn = appEl.querySelector<HTMLButtonElement>(
+          'button[data-focus-key="filter:regressed"]',
+        );
+        expect(regressedBtn).not.toBeNull();
+        regressedBtn?.focus();
+        regressedBtn?.click();
+        expect(dom.window.document.activeElement?.tagName).toBe("BUTTON");
+        expect(
+          dom.window.document.activeElement?.getAttribute("data-focus-key"),
+        ).toBe("filter:regressed");
+
+        // Activate "Unchanged" (empty candidate state) -> focus must stay on filter:unchanged
+        const unchangedBtn = appEl.querySelector<HTMLButtonElement>(
+          'button[data-focus-key="filter:unchanged"]',
+        );
+        unchangedBtn?.focus();
+        unchangedBtn?.click();
+        expect(
+          dom.window.document.activeElement?.getAttribute("data-focus-key"),
+        ).toBe("filter:unchanged");
+
+        // Switch back to All and activate a drilldown tab -> focus must stay on tab button
+        const allBtn = appEl.querySelector<HTMLButtonElement>(
+          'button[data-focus-key="filter:all"]',
+        );
+        allBtn?.focus();
+        allBtn?.click();
+        const candReviewBtn = appEl.querySelector<HTMLButtonElement>(
+          'button[data-focus-key="tab:candidate-1:review"]',
+        );
+        candReviewBtn?.focus();
+        candReviewBtn?.click();
+        expect(
+          dom.window.document.activeElement?.getAttribute("data-focus-key"),
+        ).toBe("tab:candidate-1:review");
+      } finally {
+        (globalThis as unknown as { document: unknown }).document =
+          prevDocument;
+      }
+    });
+
+    it("declares web/viewer.js in ipab.yaml resources and resolves full interactive viewer script (Bug #18)", async () => {
+      const ipabYaml = await readFile(join(ROOT, "ipab.yaml"), "utf8");
+      expect(ipabYaml).toContain("web/viewer.js");
+
+      const script = await resolveViewerScript();
+      expect(script).toContain("Source Axis Matrix");
+      expect(script).toContain("data-focus-key");
+      expect(script.length).toBeGreaterThan(1000);
     });
   },
 );

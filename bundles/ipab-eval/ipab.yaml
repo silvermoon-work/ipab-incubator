@@ -1,6 +1,7 @@
 entry: app.cjs
 resources:
   - ipab-discovery.v1.json
+  - web/viewer.js
 build:
   includeSource: true
   strategy: ipab-prebuild

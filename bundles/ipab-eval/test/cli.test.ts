@@ -94,7 +94,97 @@ describe(
           doctorCommandRunner: okDoctorCommandRunner,
         }),
       ).toBe(EXIT_OK);
-      expect(allDoctor.out.join("\n")).toContain('"adapter": "all"');
+      expect(JSON.parse(allDoctor.out.join("\n"))).toMatchObject({
+        command: "doctor",
+        exitCode: EXIT_OK,
+        ok: true,
+        adapter: "all",
+      });
+    });
+
+    it("emits structured JSON error envelopes on stdout when --json is passed (Bug #16)", async () => {
+      // Validation / usage error (exit 2)
+      const cmpErr = captureIo();
+      expect(await runCli(["compare", "only-one", "--json"], cmpErr.io)).toBe(
+        EXIT_USAGE,
+      );
+      expect(cmpErr.out.length).toBeGreaterThan(0);
+      expect(JSON.parse(cmpErr.out.join("\n"))).toMatchObject({
+        ok: false,
+        command: "compare",
+        exitCode: EXIT_USAGE,
+        error: {
+          code: "MISSING_REQUIRED_ARGS",
+        },
+      });
+
+      // Unknown command with --json (exit 2)
+      const unkErr = captureIo();
+      expect(await runCli(["bogus-cmd", "--json"], unkErr.io)).toBe(EXIT_USAGE);
+      expect(JSON.parse(unkErr.out.join("\n"))).toMatchObject({
+        ok: false,
+        command: "bogus-cmd",
+        exitCode: EXIT_USAGE,
+        error: {
+          code: "UNKNOWN_COMMAND",
+        },
+      });
+
+      // Preflight error on run --json (exit 3)
+      const preflightErr = captureIo();
+      expect(
+        await runCli(
+          [
+            "run",
+            "--image",
+            IMAGE_DIR,
+            "--scenario",
+            SCENARIO_DIR,
+            "--adapter",
+            "mock",
+            "--out",
+            join(workDir, "never-created-preflight"),
+            "--json",
+          ],
+          {
+            ...preflightErr.io,
+            env: {},
+            doctorCommandRunner: () => ({
+              status: 1,
+              stdout: "",
+              stderr: "daemon down",
+            }),
+          },
+        ),
+      ).toBe(EXIT_PREFLIGHT);
+      expect(JSON.parse(preflightErr.out.join("\n"))).toMatchObject({
+        ok: false,
+        command: "run",
+        exitCode: EXIT_PREFLIGHT,
+        error: {
+          code: "PREFLIGHT_BLOCKED",
+        },
+      });
+
+      // Unexpected non-EvalError with --json (exit 4)
+      const internalErr = captureIo();
+      expect(
+        await runCli(["doctor", "--json"], {
+          ...internalErr.io,
+          doctorCommandRunner: () => {
+            throw new Error("boom");
+          },
+        }),
+      ).toBe(EXIT_EXECUTION);
+      expect(JSON.parse(internalErr.out.join("\n"))).toMatchObject({
+        ok: false,
+        command: "doctor",
+        exitCode: EXIT_EXECUTION,
+        error: {
+          code: "INTERNAL_ERROR",
+          message: "boom",
+        },
+      });
     });
 
     it("runs doctor with mock requiring Docker (#6) and copilot without auth (exit 3)", async () => {
@@ -112,6 +202,11 @@ describe(
         },
       );
       expect(mockBlockedCode).toBe(EXIT_PREFLIGHT);
+      expect(JSON.parse(mockBlocked.out.join("\n"))).toMatchObject({
+        command: "doctor",
+        exitCode: EXIT_PREFLIGHT,
+        ok: false,
+      });
 
       const mockRes = captureIo();
       const mockCode = await runCli(["doctor", "--adapter", "mock", "--json"], {
@@ -120,7 +215,11 @@ describe(
         doctorCommandRunner: okDoctorCommandRunner,
       });
       expect(mockCode).toBe(EXIT_OK);
-      expect(JSON.parse(mockRes.out.join("\n"))).toMatchObject({ ok: true });
+      expect(JSON.parse(mockRes.out.join("\n"))).toMatchObject({
+        command: "doctor",
+        exitCode: EXIT_OK,
+        ok: true,
+      });
 
       const copRes = captureIo();
       const copCode = await runCli(["doctor", "--adapter", "copilot"], {
