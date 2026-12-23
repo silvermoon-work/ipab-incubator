@@ -73,6 +73,28 @@ describe(
       expect(await runCli(["compare", "only-one"], missingCompare.io)).toBe(
         EXIT_USAGE,
       );
+
+      const badDoctorAdapter = captureIo();
+      expect(
+        await runCli(["doctor", "--adapter", "invalid"], badDoctorAdapter.io),
+      ).toBe(EXIT_USAGE);
+      expect(badDoctorAdapter.err.join("\n")).toContain("INVALID_ADAPTER");
+
+      const badRunAdapter = captureIo();
+      expect(await runCli(["run", "--adapter", "all"], badRunAdapter.io)).toBe(
+        EXIT_USAGE,
+      );
+      expect(badRunAdapter.err.join("\n")).toContain("INVALID_ADAPTER");
+
+      const allDoctor = captureIo();
+      expect(
+        await runCli(["doctor", "--adapter", "all", "--json"], {
+          ...allDoctor.io,
+          env: {},
+          doctorCommandRunner: okDoctorCommandRunner,
+        }),
+      ).toBe(EXIT_OK);
+      expect(allDoctor.out.join("\n")).toContain('"adapter": "all"');
     });
 
     it("runs doctor with mock requiring Docker (#6) and copilot without auth (exit 3)", async () => {

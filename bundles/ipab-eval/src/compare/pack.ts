@@ -55,7 +55,10 @@ const FALLBACK_VIEWER_JS = `(() => {
 
 export async function resolveViewerScript(override?: string): Promise<string> {
   if (override !== undefined) return override;
-  const here = dirname(fileURLToPath(import.meta.url));
+  const here =
+    typeof __dirname === "string"
+      ? __dirname
+      : dirname(fileURLToPath(import.meta.url));
   const candidates = [
     resolve(here, "web/viewer.js"),
     resolve(here, "../web/viewer.js"),

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,9 +75,6 @@ export async function buildCli() {
     target: "node22.20",
     bundle: true,
     packages: "external",
-    banner: {
-      js: "#!/usr/bin/env node",
-    },
   });
   await buildEsbuild({
     entryPoints: [join(root, "src", "score", "worker.mjs")],
@@ -93,6 +96,13 @@ export async function prebuild() {
     join(output, "ipab-discovery.v1.json"),
     `${JSON.stringify(DISCOVERY_METADATA)}\n`,
     "utf8",
+  );
+
+  await buildViewer();
+  mkdirSync(join(output, "web"), { recursive: true });
+  copyFileSync(
+    join(root, "dist", "web", "viewer.js"),
+    join(output, "web", "viewer.js"),
   );
 
   await buildEsbuild({

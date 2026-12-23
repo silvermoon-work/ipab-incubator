@@ -39,7 +39,7 @@ const DEFAULT_IO: CliIo = {
 };
 
 const HELP_TEXT = `Usage:
-  ipab-eval doctor [--adapter copilot|mock] [--json]
+  ipab-eval doctor [--adapter copilot|mock|all] [--json]
   ipab-eval run --image <dir> [--overlay <dir>...] --scenario <dir> [--adapter copilot|mock] [--out <dir>] [--json]
   ipab-eval score <run-snapshot-dir> --grader <grader-dir> [--out <dir>] [--json]
   ipab-eval compare <baseline-score-dir> <candidate-1> [<candidate-2>...] [--out <dir>] [--json]`;
@@ -69,6 +69,15 @@ function parseAdapter(raw: string): "copilot" | "mock" {
   );
 }
 
+function parseDoctorAdapter(raw: string): "copilot" | "mock" | "all" {
+  if (raw === "copilot" || raw === "mock" || raw === "all") return raw;
+  throw new EvalError(
+    "INVALID_ADAPTER",
+    `Unsupported adapter "${raw}". Expected "copilot", "mock", or "all".`,
+    EXIT_USAGE,
+  );
+}
+
 function defaultOutDir(prefix: "runs" | "scores" | "compares"): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   return resolve(prefix, `${stamp}-${randomBytes(3).toString("hex")}`);
@@ -86,12 +95,12 @@ export async function runCli(
 
   try {
     if (command === "doctor") {
-      let adapter: "copilot" | "mock" | undefined;
+      let adapter: "copilot" | "mock" | "all" | undefined;
       let json = false;
       for (let i = 0; i < rest.length; i += 1) {
         const arg = rest[i];
         if (arg === "--adapter") {
-          adapter = parseAdapter(requireValue(rest, i, "--adapter"));
+          adapter = parseDoctorAdapter(requireValue(rest, i, "--adapter"));
           i += 1;
         } else if (arg === "--json") {
           json = true;
@@ -323,7 +332,10 @@ export async function runCli(
 /* c8 ignore start */
 const isDirectMain =
   process.argv[1] !== undefined &&
-  (process.argv[1].endsWith("cli.js") || process.argv[1].endsWith("cli.ts"));
+  (process.argv[1].endsWith("cli.mjs") ||
+    process.argv[1].endsWith("cli.js") ||
+    process.argv[1].endsWith("cli.ts") ||
+    process.argv[1].endsWith("ipab-eval"));
 
 if (isDirectMain) {
   void runCli(process.argv.slice(2)).then((code) => {
