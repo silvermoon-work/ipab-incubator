@@ -7,6 +7,12 @@ import {
 
 declare const ipab: AppContext;
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
 export async function runOpenerMain(
   ctx: AppContext,
   argv: readonly string[],
@@ -15,10 +21,11 @@ export async function runOpenerMain(
   },
   options?: OpenCompareOptions,
 ): Promise<OpenedCompareResult> {
-  const cid = argv[2];
-  if (!cid) {
+  const businessArgv = stripIpabHostMarkers(argv.slice(2));
+  if (businessArgv.length !== 1 || !businessArgv[0]) {
     throw new Error("Usage: ipab-eval-opener <compare-bundle-cid>");
   }
+  const cid = businessArgv[0];
   const opened = await openCompareBundle(ctx, cid, options);
   writeStdout(`${opened.entryPath}\n`);
   return opened;

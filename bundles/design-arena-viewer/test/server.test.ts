@@ -8,8 +8,36 @@ import {
   getRoundDetailsQuery,
   readProposalQuery,
 } from "../src/server/app.js";
+import { stripIpabHostMarkers } from "../src/server/app.js";
 import { getProposalDocument, loadArenaBundle } from "../src/server/load.js";
 import { makeMockBundleReader, sampleArenaData } from "./fixtures.js";
+
+describe(
+  "design-arena L1 host launch marker filtering",
+  { tags: ["unit"] },
+  () => {
+    it("strips --ipab-* host markers while preserving business args and invalid flags", () => {
+      expect(
+        stripIpabHostMarkers([
+          "--app-cid",
+          "bafyapp",
+          "bafybundle",
+          "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+          "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+          "--ipab-future",
+        ]),
+      ).toEqual(["--app-cid", "bafyapp", "bafybundle"]);
+      expect(
+        stripIpabHostMarkers([
+          "bafybundle",
+          "--unknown",
+          "--ipab-",
+          "--ipab-=1",
+        ]),
+      ).toEqual(["bafybundle", "--unknown", "--ipab-", "--ipab-=1"]);
+    });
+  },
+);
 
 describe("design-arena server & MCP queries", { tags: ["unit"] }, () => {
   const ctx = {

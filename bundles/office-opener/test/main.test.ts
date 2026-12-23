@@ -11,7 +11,11 @@ import {
   normalizeEntryPath,
   type AppContext,
 } from "../src/context.js";
-import { createOfficeOpenerApp, LOCAL_COPY_NOTICE } from "../src/main.js";
+import {
+  createOfficeOpenerApp,
+  LOCAL_COPY_NOTICE,
+  stripIpabHostMarkers,
+} from "../src/main.js";
 
 const VALID_CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
 const OTHER_CID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
@@ -51,6 +55,52 @@ function makeCtx(
 }
 
 describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
+  it("ignores L1 --ipab-* host launch markers while preserving strict CID validation", async () => {
+    const fakeContext = {} as AppContext;
+    const exportDocument = vi.fn().mockResolvedValue("local-document.docx");
+    const openDocument = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const app = createOfficeOpenerApp({
+      createContext: () => fakeContext,
+      exportDocument,
+      openDocument,
+      platform: "linux",
+    });
+
+    const okRes = decodeRes(
+      await app.request(
+        makeCtx([
+          VALID_CID,
+          "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+          "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+        ]),
+        encodeReq({ op: "office.open" }),
+      ),
+    );
+    expect(okRes.ok).toBe(true);
+    expect(exportDocument).toHaveBeenCalledTimes(1);
+    expect(exportDocument.mock.calls[0]?.[0]).toBe(fakeContext);
+    expect(exportDocument.mock.calls[0]?.[1]).toBe(VALID_CID);
+
+    expect(
+      stripIpabHostMarkers(["--ipab-future", VALID_CID, "--unknown"]),
+    ).toEqual([VALID_CID, "--unknown"]);
+
+    const badApp = createOfficeOpenerApp({
+      createContext: () => fakeContext,
+      exportDocument,
+      openDocument,
+      platform: "linux",
+    });
+    await expect(
+      badApp.request(
+        makeCtx([VALID_CID, "--unknown"]),
+        encodeReq({ op: "office.open" }),
+      ),
+    ).rejects.toThrow("Office Opener requires one exact content Bundle CID.");
+  });
+
   it("exports, logs notice, launches once, and reuses result on retry", async () => {
     const fakeContext = {} as AppContext;
     const exportDocument = vi.fn().mockResolvedValue("local-document.docx");

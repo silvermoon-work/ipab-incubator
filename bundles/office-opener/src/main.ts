@@ -93,11 +93,18 @@ function parseRequestPayload(payload: Payload): ParsedRequest {
   return { ok: true };
 }
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
 function resolveTargetCid(ctx: KernelAppContext): string {
-  if (ctx.argv.length !== 1 || !ctx.argv[0]) {
+  const businessArgv = stripIpabHostMarkers(ctx.argv);
+  if (businessArgv.length !== 1 || !businessArgv[0]) {
     throw new Error("Office Opener requires one exact content Bundle CID.");
   }
-  return parseCanonicalCid(ctx.argv[0]);
+  return parseCanonicalCid(businessArgv[0]);
 }
 
 function createAbortError(reason?: unknown): Error {

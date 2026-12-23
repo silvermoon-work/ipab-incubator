@@ -77,12 +77,18 @@ function validateControlRequest(payload: Payload): Payload | null {
   return null;
 }
 
+const IPAB_HOST_MARKER_PATTERN = /^--ipab-[a-z0-9][a-z0-9-]*(?:=.*)?$/;
+
+export function stripIpabHostMarkers(argv: readonly string[]): string[] {
+  return argv.filter((arg) => !IPAB_HOST_MARKER_PATTERN.test(arg));
+}
+
 async function prepareCraftWebOptions(
   context: CraftHostContext,
   argv: readonly string[],
   signal: AbortSignal,
 ): Promise<CreateWebKernelAppOptions> {
-  const args = argv.filter((arg) => arg !== "--no-open");
+  const args = stripIpabHostMarkers(argv).filter((arg) => arg !== "--no-open");
   if (args.length !== 1) {
     throw new Error("Expected exactly one Craft Bundle reference or CID");
   }

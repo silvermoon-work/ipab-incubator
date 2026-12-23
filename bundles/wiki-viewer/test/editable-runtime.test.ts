@@ -14,9 +14,53 @@ import {
   createEditableViewerSession,
   createKernelEditableStorage,
   defineEditableViewer,
+  parseEditableViewerInput,
+  stripIpabHostMarkers,
   type EditableViewerDefinition,
   type EditableViewerStorage,
 } from "../src/server/editable-runtime.js";
+
+const SAMPLE_BUNDLE_CID =
+  "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+const SAMPLE_APP_CID =
+  "bafybeihkoviema7g3gxyt6la7vd5ho32ictqbilu3wnlo3rs7ewhnp7lly";
+
+describe(
+  "parseEditableViewerInput L1 host launch markers",
+  { tags: ["unit"] },
+  () => {
+    it("ignores --ipab-* host markers while parsing bundle CID", () => {
+      expect(
+        parseEditableViewerInput([
+          "--app-cid",
+          SAMPLE_APP_CID,
+          SAMPLE_BUNDLE_CID,
+          "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+          "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+        ]),
+      ).toEqual({ bundleCid: SAMPLE_BUNDLE_CID });
+      expect(
+        stripIpabHostMarkers([
+          "--ipab-future-flag",
+          SAMPLE_BUNDLE_CID,
+          "--unknown",
+        ]),
+      ).toEqual([SAMPLE_BUNDLE_CID, "--unknown"]);
+    });
+
+    it("still rejects unknown flags, malformed markers, and extra args", () => {
+      expect(() =>
+        parseEditableViewerInput([SAMPLE_BUNDLE_CID, "--unknown"]),
+      ).toThrow(/Expected exactly one content Bundle CID/);
+      expect(() =>
+        parseEditableViewerInput([SAMPLE_BUNDLE_CID, "--ipab-"]),
+      ).toThrow(/Expected exactly one content Bundle CID/);
+      expect(() =>
+        parseEditableViewerInput([SAMPLE_BUNDLE_CID, SAMPLE_APP_CID]),
+      ).toThrow(/Expected exactly one content Bundle CID/);
+    });
+  },
+);
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 

@@ -339,7 +339,13 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
     };
     const opened = await runOpenerMain(
       okCtx,
-      ["node", "main.js", validCid],
+      [
+        "node",
+        "main.js",
+        validCid,
+        "--ipab-run-id=11111111-1111-4111-8111-111111111111",
+        "--ipab-activity-id=22222222-2222-4222-8222-222222222222",
+      ],
       (s) => {
         mainOut += s;
       },
@@ -348,6 +354,9 @@ describe("redaction, opener, and worker edge cases", { tags: ["unit"] }, () => {
         launchBrowser: () => Promise.resolve(),
       },
     );
+    await expect(
+      runOpenerMain(okCtx, ["node", "main.js", validCid, "--unknown"]),
+    ).rejects.toThrow(/Usage:/);
     expect(opened.cid).toBe(validCid);
     expect(mainOut).toContain("index.html");
   });
