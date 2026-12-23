@@ -1,0 +1,6 @@
+title: PMO Acceptance Bug Filing v1 Grader
+description:
+  Pure offline deterministic grader implementing Hard Gates HG1-HG5 and rubric
+  dimensions A1-A6.
+entry: grader.json
+type: .bundle-type.yaml

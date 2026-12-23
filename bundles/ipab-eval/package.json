@@ -1,0 +1,38 @@
+{
+  "name": "@ipab/ipab-eval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Docker-sandboxed Skill RSI evaluation harness, offline grader host, and self-contained Compare Bundle Web App.",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "bin": {
+    "ipab-eval": "./dist/cli.mjs"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "ipab-prebuild": "node scripts/ipab-prebuild.mjs",
+    "typecheck": "node scripts/typecheck.mjs",
+    "test": "node scripts/test.mjs",
+    "test-ci": "node scripts/test-ci.mjs",
+    "test-coverage": "node scripts/test-coverage.mjs"
+  },
+  "dependencies": {
+    "@ipab/bundle": "catalog:",
+    "@ipab/bundle-builder": "catalog:",
+    "ipfs-unixfs-importer": "17.1.1",
+    "multiformats": "catalog:",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@ipab/cli": "catalog:",
+    "@types/jsdom": "catalog:",
+    "@types/node": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "esbuild": "catalog:",
+    "jsdom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

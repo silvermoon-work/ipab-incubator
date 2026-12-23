@@ -1,0 +1,20 @@
+[
+  {
+    "id": 1,
+    "category": "sales",
+    "description": "Widget, deluxe",
+    "amount": 100
+  },
+  {
+    "id": 2,
+    "category": "refund",
+    "description": "Customer refund",
+    "amount": -25
+  },
+  {
+    "id": 3,
+    "category": "adjustment",
+    "description": "Zero balance check",
+    "amount": 0
+  }
+]

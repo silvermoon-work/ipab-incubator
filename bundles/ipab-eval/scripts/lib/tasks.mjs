@@ -1,0 +1,140 @@
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build as buildEsbuild } from "esbuild";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const require = createRequire(import.meta.url);
+
+const COMPARE_BUNDLE_TYPE = {
+  contentType: "text/html",
+};
+
+const DISCOVERY_METADATA = {
+  version: 1,
+  mode: "opener",
+  capabilities: ["read"],
+  tags: ["eval", "rsi", "compare", "benchmark"],
+  summary:
+    "Open self-contained IPAB Eval Compare Bundles offline in the local browser.",
+};
+
+export function run(entry, args) {
+  const result = spawnSync(
+    process.execPath,
+    [isAbsolute(entry) ? entry : require.resolve(entry), ...args],
+    { cwd: root, stdio: "inherit", shell: false },
+  );
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`Command failed: ${entry} (${String(result.status)})`);
+  }
+}
+
+export function test(args) {
+  run(join(dirname(require.resolve("vitest/package.json")), "vitest.mjs"), [
+    "run",
+    "--root",
+    ".",
+    "--config",
+    "../../vitest.config.ts",
+    ...args,
+  ]);
+}
+
+export async function buildViewer() {
+  const webOutDir = join(root, "dist", "web");
+  mkdirSync(webOutDir, { recursive: true });
+  await buildEsbuild({
+    entryPoints: [join(root, "src", "web", "viewer.ts")],
+    outfile: join(webOutDir, "viewer.js"),
+    platform: "browser",
+    format: "iife",
+    target: "es2022",
+    bundle: true,
+    minify: true,
+  });
+}
+
+export async function buildCli() {
+  const distDir = join(root, "dist");
+  mkdirSync(distDir, { recursive: true });
+  await buildEsbuild({
+    entryPoints: [join(root, "src", "cli.ts")],
+    outfile: join(distDir, "cli.mjs"),
+    platform: "node",
+    format: "esm",
+    target: "node22.20",
+    bundle: true,
+    packages: "external",
+    banner: {
+      js: "#!/usr/bin/env node",
+    },
+  });
+}
+
+export async function prebuild() {
+  const output = process.env.IPAB_BUILD_DIR;
+  if (!output) throw new Error("Run prepareApp to provide IPAB_BUILD_DIR.");
+  mkdirSync(output, { recursive: true });
+
+  writeFileSync(
+    join(output, "ipab-discovery.v1.json"),
+    `${JSON.stringify(DISCOVERY_METADATA)}\n`,
+    "utf8",
+  );
+
+  await buildEsbuild({
+    entryPoints: [join(root, "src", "opener", "main.ts")],
+    outfile: join(output, "app.cjs"),
+    platform: "node",
+    format: "cjs",
+    target: "node22.20",
+    bundle: true,
+    minify: true,
+  });
+}
+
+export async function buildApp() {
+  await buildViewer();
+  await buildCli();
+
+  const work = mkdtempSync(join(root, ".ipab-eval-build-"));
+  try {
+    const { prepareApp } = await import("@ipab/cli/devtools");
+    await prepareApp(root, {
+      replace: true,
+      supportedTypes: [COMPARE_BUNDLE_TYPE],
+    });
+
+    const cli = join(
+      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
+      "dist",
+      "main.js",
+    );
+    const assemble = spawnSync(
+      process.execPath,
+      [
+        cli,
+        "--state-dir",
+        join(work, "state"),
+        "bundle",
+        "assemble",
+        join(root, "dist", "prepared-app"),
+        "--output",
+        join(root, "dist", "app.car"),
+        "--no-import",
+        "--replace",
+      ],
+      { stdio: "inherit", shell: false },
+    );
+    if (assemble.error) throw assemble.error;
+    if (assemble.status !== 0) {
+      throw new Error(`App CAR assemble failed (${String(assemble.status)})`);
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}

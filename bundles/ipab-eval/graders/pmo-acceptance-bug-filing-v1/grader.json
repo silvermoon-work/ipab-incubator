@@ -1,0 +1,8 @@
+{
+  "schema": "ipab-eval/grader@1",
+  "name": "pmo-acceptance-bug-filing-v1",
+  "version": "1.0.0",
+  "description": "Deterministic offline grader for pmo-acceptance-bug-filing-v1 (Hard Gates HG1-HG5, Rubric A1-A6, numeric telemetry).",
+  "entrypoint": "grade.mjs",
+  "scenarioNames": ["pmo-acceptance-bug-filing-v1"]
+}

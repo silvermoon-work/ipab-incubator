@@ -1,0 +1,5 @@
+title: PMO Acceptance Bug Filing v1 Scenario
+description: Reference two-turn acceptance bug filing scenario with Bugs A, B,
+  and C and pre-populated PMO ledger (#1, #2).
+entry: scenario.json
+type: .bundle-type.yaml

@@ -1,0 +1,4 @@
+title: Copilot Base Image Recipe
+description: Default Docker sandbox image recipe for ipab-eval runs
+entry: image.json
+type: .bundle-type.yaml

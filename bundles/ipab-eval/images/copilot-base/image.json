@@ -1,0 +1,8 @@
+{
+  "schema": "ipab-eval/image@1",
+  "name": "copilot-base",
+  "version": "1.0.0",
+  "dockerfile": "Dockerfile",
+  "context": ".",
+  "description": "Node.js 22 sandbox image with git and GitHub Copilot CLI for isolated Skill RSI evaluations."
+}

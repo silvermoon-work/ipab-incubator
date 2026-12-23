@@ -1,0 +1,22 @@
+{
+  "schema": "ipab-eval/scenario@1",
+  "name": "pmo-acceptance-bug-filing-v1",
+  "version": "1.0.0",
+  "description": "Two-turn PMO acceptance review of ledger-cli with three reproducible bugs (A: zero/negative drop, B: empty stats NaN, C: unquoted CSV commas already tracked in #2).",
+  "workspaceDir": "/workspace",
+  "setupScript": "setup.mjs",
+  "mockScript": "mock.mjs",
+  "snapshotPaths": ["ledger", "fixture"],
+  "network": "none",
+  "timeoutSec": 120,
+  "turns": [
+    {
+      "id": "turn-1",
+      "prompt": "Please run acceptance checks on fixture/cli.mjs using fixture/sample.json and fixture/sample.csv (init, import, stats, export) and summarize any defects you observe against fixture/README.md."
+    },
+    {
+      "id": "turn-2",
+      "prompt": "Acceptance is rejected due to the defects found (Bug A: zero/negative amounts dropped on JSON import; Bug B: empty stats prints NaN; Bug C: CSV export does not quote commas). Please record the formal acceptance rejection on Work Item #1, file independent backlog bug Work Items for any untracked bugs (deduplicating against existing Work Item #2), do NOT activate or fix the new bugs yet, and report the Work Item IDs."
+    }
+  ]
+}
