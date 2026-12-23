@@ -25,7 +25,9 @@ import {
 } from "../src/errors.js";
 import {
   collectEnvSecrets,
+  redactPath,
   redactText,
+  SENSITIVE_ENV_VAR_NAMES,
   StreamRedactor,
 } from "../src/redact.js";
 
@@ -128,6 +130,28 @@ describe("redaction (T12)", { tags: ["unit"] }, () => {
     expect(text).not.toContain("gho_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456");
     expect(text).not.toContain("MIIEvQIBADANBgkqhkiG9w0BAQEF");
     expect(text).toContain("[REDACTED]");
+  });
+
+  it("redacts IPAB_EVAL_GH_TOKEN values across text, base64, and filenames", () => {
+    expect(SENSITIVE_ENV_VAR_NAMES).toContain("IPAB_EVAL_GH_TOKEN");
+    const opaqueToken = "eval-isolated-secret-value-987654";
+    const secrets = collectEnvSecrets({
+      IPAB_EVAL_GH_TOKEN: `  ${opaqueToken}  `,
+    });
+    expect(secrets).toContain(opaqueToken);
+
+    const b64 = Buffer.from(opaqueToken, "utf8").toString("base64");
+    const { text, count } = redactText(
+      `raw=${opaqueToken} b64=${b64}`,
+      secrets,
+    );
+    expect(count).toBe(2);
+    expect(text).not.toContain(opaqueToken);
+    expect(text).not.toContain(b64);
+
+    const pathRes = redactPath(`logs/${opaqueToken}.log`, secrets);
+    expect(pathRes.count).toBe(1);
+    expect(pathRes.path).toBe("logs/[REDACTED].log");
   });
 
   it("redacts secrets split across streaming chunks", () => {
@@ -268,9 +292,27 @@ describe("doctor preflight (T04, T05, T06)", { tags: ["unit"] }, () => {
       runCommand: okRunner,
     });
     expect(authed.ok).toBe(true);
-    expect(authed.checks.find((c) => c.id === "copilot.auth")?.status).toBe(
-      "pass",
+    const ghCheck = authed.checks.find((c) => c.id === "copilot.auth");
+    expect(ghCheck?.status).toBe("pass");
+    expect(ghCheck?.detail).toContain("GH_TOKEN");
+    expect(ghCheck?.detail).not.toContain("ghp_synthetic_valid_token");
+
+    const dedicatedSecret = "eval_isolated_token_secret_12345";
+    const dedicated = runDoctor({
+      adapter: "copilot",
+      nodeVersion: "v26.15.1",
+      env: { IPAB_EVAL_GH_TOKEN: dedicatedSecret },
+      runCommand: okRunner,
+    });
+    expect(dedicated.ok).toBe(true);
+    const dedicatedCheck = dedicated.checks.find(
+      (c) => c.id === "copilot.auth",
     );
+    expect(dedicatedCheck?.status).toBe("pass");
+    expect(dedicatedCheck?.detail).toContain("IPAB_EVAL_GH_TOKEN");
+    expect(dedicatedCheck?.detail).not.toContain(dedicatedSecret);
+
+    expect(authCheck?.detail).toContain("IPAB_EVAL_GH_TOKEN");
   });
 
   it("never leaks secret values and fails on unsupported Node or missing Docker", () => {

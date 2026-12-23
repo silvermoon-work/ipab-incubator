@@ -217,6 +217,111 @@ describe(
       expect(calls.some((c) => c[0] === "rm" && c[1] === "-f")).toBe(true);
     });
 
+    it("maps IPAB_EVAL_GH_TOKEN into container GH_TOKEN only on Copilot turns, never setup, and redacts its value", async () => {
+      const image = await loadBundle(IMAGE_DIR, "image");
+      const scenario = await loadBundle(SCENARIO_DIR, "scenario");
+      const dedicatedToken = "eval-isolated-opaque-token-123456";
+      const fallbackToken = "host-gh-token-should-not-win-999";
+      const recorded: {
+        args: string[];
+        env?: Readonly<Record<string, string | undefined>>;
+      }[] = [];
+
+      const adapter = new CopilotAdapter({
+        env: {
+          IPAB_EVAL_GH_TOKEN: `  ${dedicatedToken}  `,
+          GH_TOKEN: fallbackToken,
+        },
+        executor: {
+          exec(args, opts) {
+            recorded.push({
+              args: [...args],
+              ...(opts?.env ? { env: { ...opts.env } } : {}),
+            });
+            if (args[0] === "image" && args[1] === "inspect") {
+              return {
+                status: 0,
+                stdout: "sha256:abcdef\n",
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "inspect") {
+              return {
+                status: 1,
+                stdout: "",
+                stderr: "No such object",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "exec" && args.includes("copilot")) {
+              return {
+                status: 0,
+                stdout: `${JSON.stringify({
+                  type: "final",
+                  text: `Leaked token: ${dedicatedToken}`,
+                })}\n`,
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            return {
+              status: 0,
+              stdout: "ok",
+              stderr: "",
+              timedOut: false,
+            };
+          },
+        },
+      });
+
+      const ws = join(workDir, "ws-dedicated-token");
+      await mkdir(ws, { recursive: true });
+      const res = await adapter.execute({
+        runId: "run-dedicated-token",
+        workDir: ws,
+        image,
+        overlays: [],
+        scenario,
+        secrets: [],
+      });
+
+      expect(res.telemetry.turns_total).toBe(2);
+      expect(res.cleanupVerified).toBe(true);
+      // Setup exec must NOT receive GH_TOKEN or IPAB_EVAL_GH_TOKEN.
+      const setupCall = recorded.find(
+        (r) =>
+          r.args[0] === "exec" &&
+          r.args.includes("/opt/eval/harness/setup.mjs"),
+      );
+      expect(setupCall).toBeDefined();
+      expect(setupCall?.env?.GH_TOKEN).toBeUndefined();
+      expect(setupCall?.env?.IPAB_EVAL_GH_TOKEN).toBeUndefined();
+
+      // Copilot turn execs must receive resolved IPAB_EVAL_GH_TOKEN mapped to GH_TOKEN, never IPAB_EVAL_GH_TOKEN.
+      const copilotCalls = recorded.filter(
+        (r) => r.args[0] === "exec" && r.args.includes("copilot"),
+      );
+      expect(copilotCalls).toHaveLength(2);
+      for (const call of copilotCalls) {
+        expect(call.args).toContain("-e");
+        expect(call.args).toContain("GH_TOKEN");
+        expect(call.args).toContain("--secret-env-vars=GH_TOKEN");
+        expect(call.args).not.toContain("IPAB_EVAL_GH_TOKEN");
+        expect(call.args.every((a) => !a.includes(dedicatedToken))).toBe(true);
+        expect(call.env?.GH_TOKEN).toBe(dedicatedToken);
+        expect(call.env?.IPAB_EVAL_GH_TOKEN).toBeUndefined();
+      }
+
+      // Dedicated token must be redacted from captured transcript even when input.secrets was empty.
+      expect(
+        res.transcript.every((e) => !e.text.includes(dedicatedToken)),
+      ).toBe(true);
+      expect(res.transcript.some((e) => e.text.includes("[REDACTED]"))).toBe(
+        true,
+      );
+    });
+
     it("handles container start failure cleanly", async () => {
       const image = await loadBundle(IMAGE_DIR, "image");
       const scenario = await loadBundle(SCENARIO_DIR, "scenario");

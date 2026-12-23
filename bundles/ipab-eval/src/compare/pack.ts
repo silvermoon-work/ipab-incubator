@@ -14,7 +14,7 @@ import {
 } from "../bundle.js";
 import { computeBundleCidFromFiles } from "../cid.js";
 import { EvalError, EXIT_OK, EXIT_REGRESSION, EXIT_USAGE } from "../errors.js";
-import { redactPath, redactText } from "../redact.js";
+import { collectEnvSecrets, redactPath, redactText } from "../redact.js";
 import {
   BUNDLE_CONTENT_TYPES,
   BUNDLE_ENTRIES,
@@ -33,6 +33,7 @@ export interface CompareCommandOptions {
   candidateDirs: readonly string[];
   outDir: string;
   viewerScriptOverride?: string;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export interface CompareCommandResult {
@@ -85,6 +86,7 @@ const ALLOWED_PACKAGED_SCORE_FILES = new Set([
 async function validateAndSanitizeScoreBundle(
   label: string,
   bundle: LoadedBundle<ScoreManifest>,
+  secrets: readonly string[],
 ): Promise<{
   bundle: LoadedBundle<ScoreManifest>;
   files: Map<string, string>;
@@ -103,7 +105,7 @@ async function validateAndSanitizeScoreBundle(
         EXIT_USAGE,
       );
     }
-    if (redactPath(safeRel).count > 0) {
+    if (redactPath(safeRel, secrets).count > 0) {
       throw new EvalError(
         "SENSITIVE_SCORE_FILENAME",
         `Score bundle "${label}" contains a sensitive filename.`,
@@ -111,7 +113,7 @@ async function validateAndSanitizeScoreBundle(
       );
     }
     const decoded = new TextDecoder().decode(bytes);
-    const red = redactText(decoded);
+    const red = redactText(decoded, secrets);
     if (red.count > 0) modified = true;
     sanitized.set(safeRel, red.text);
     sanitizedBytes.set(safeRel, encoder.encode(red.text));
@@ -185,13 +187,19 @@ export async function executeCompare(
 
   // Validate and redact every Score Bundle BEFORE computing compare.json or index.html
   // so no secret in any Score reason/report/packet can leak into compare outputs.
+  const secrets = collectEnvSecrets(options.env ?? process.env);
   const sanitizedBaseline = await validateAndSanitizeScoreBundle(
     "baseline",
     rawBaseline,
+    secrets,
   );
   const sanitizedCandidates = await Promise.all(
     rawCandidates.map((cand, i) =>
-      validateAndSanitizeScoreBundle(`candidate-${String(i + 1)}`, cand),
+      validateAndSanitizeScoreBundle(
+        `candidate-${String(i + 1)}`,
+        cand,
+        secrets,
+      ),
     ),
   );
 

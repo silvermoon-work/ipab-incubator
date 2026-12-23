@@ -8,9 +8,9 @@ Docker-sandboxed Skill RSI evaluation harness and reference
 - `ipab-eval doctor [--adapter copilot|mock|all] [--json]` — Read-only,
   secret-safe preflight check for Node.js (exact `.node-version` pin), Docker
   CLI/daemon (required for both `copilot` and `mock`), and Copilot
-  authentication (`COPILOT_GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_TOKEN`, or
-  verified Copilot CLI credentials — plain `gh auth status` alone is not
-  sufficient).
+  authentication (`IPAB_EVAL_GH_TOKEN` recommended to stay isolated from host
+  Copilot CLI / `gh` CLI auth, with `GH_TOKEN` as fallback for per-command
+  injection).
 - `ipab-eval run --image <bundle> [--overlay <bundle>...] --scenario <bundle> [--adapter copilot|mock] [--out <dir>] [--json]`
   — Builds/resolves the Docker image with verified `ipab-eval.image_cid` label
   and recorded `imageDigest` provenance, executes the scripted scenario inside
@@ -37,6 +37,23 @@ Docker-sandboxed Skill RSI evaluation harness and reference
   packaging, and emits a self-contained offline pure-frontend `Compare` Bundle
   Web App (`index.html`, `viewer.js`, `viewer.css`, `compare.json`, Source Axis
   Matrix, and inline Score / Report / Review-Packet drilldown).
+
+## Copilot Authentication
+
+For `--adapter copilot`, `ipab-eval` resolves the authentication token in strict
+priority order:
+
+1. `IPAB_EVAL_GH_TOKEN` (**recommended**) — dedicated variable isolated from the
+   host's own Copilot CLI and `gh` CLI authentication.
+2. `GH_TOKEN` — fallback for per-command injection when `IPAB_EVAL_GH_TOKEN` is
+   unset.
+
+The resolved token is injected only into real Copilot turns inside the Docker
+container as `GH_TOKEN` (`docker exec -e GH_TOKEN` +
+`--secret-env-vars=GH_TOKEN`), never passed in CLI arguments, never exposed
+during container setup, never persisted to disk, and always redacted from logs,
+snapshots, filenames, and Compare bundles. `--adapter mock` runs completely
+offline in Docker and requires no token.
 
 ## Exit Codes
 

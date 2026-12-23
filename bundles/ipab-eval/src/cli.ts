@@ -16,7 +16,7 @@ import {
   EXIT_TIMEOUT,
   EXIT_USAGE,
 } from "./errors.js";
-import { redactText } from "./redact.js";
+import { collectEnvSecrets, redactText } from "./redact.js";
 import type { DockerCommandExecutor } from "./run/docker.js";
 import { executeRun } from "./run/driver.js";
 import { executeScore } from "./score/host.js";
@@ -321,6 +321,7 @@ export async function runCli(
         baselineDir,
         candidateDirs,
         outDir: outDir ?? defaultOutDir("compares"),
+        ...(io.env ? { env: io.env } : {}),
       });
 
       if (json) {
@@ -349,8 +350,9 @@ export async function runCli(
       EXIT_USAGE,
     );
   } catch (error) {
+    const envSecrets = collectEnvSecrets(io.env ?? process.env);
     if (error instanceof EvalError) {
-      const safeMessage = redactText(error.message).text;
+      const safeMessage = redactText(error.message, envSecrets).text;
       if (jsonRequested) {
         io.stdout(
           JSON.stringify(
@@ -376,6 +378,7 @@ export async function runCli(
     }
     const safeMessage = redactText(
       error instanceof Error ? error.message : String(error),
+      envSecrets,
     ).text;
     if (jsonRequested) {
       io.stdout(

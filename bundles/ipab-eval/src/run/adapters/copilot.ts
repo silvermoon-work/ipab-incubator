@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { normalizeSafeRelPath } from "../../archive.js";
+import { resolveCopilotAuthToken } from "../../doctor.js";
 import { EvalError, EXIT_EXECUTION } from "../../errors.js";
 import { redactText } from "../../redact.js";
 import type { TranscriptEvent, TranscriptRole } from "../../types.js";
@@ -60,7 +61,11 @@ export class CopilotAdapter implements RunAdapter {
     const startMs = Date.now();
     const totalDeadlineMs = startMs + input.scenario.data.timeoutSec * 1000;
     const cleanEnv = buildCleanDockerEnv(this.env);
-    const ghToken = this.env.GH_TOKEN?.trim();
+    const resolvedToken = resolveCopilotAuthToken(this.env);
+    const ghToken = resolvedToken?.value;
+    const secrets = ghToken
+      ? [...new Set([...input.secrets, ghToken])]
+      : input.secrets;
 
     const dockerfilePath = join(
       input.image.dir,
@@ -81,7 +86,7 @@ export class CopilotAdapter implements RunAdapter {
       ...(input.image.data.buildArgs
         ? { buildArgs: input.image.data.buildArgs }
         : {}),
-      secrets: input.secrets,
+      secrets,
       env: cleanEnv,
       timeoutMs: Math.max(10_000, totalDeadlineMs - Date.now()),
     });
@@ -103,7 +108,7 @@ export class CopilotAdapter implements RunAdapter {
     if (created.status !== 0) {
       throw new EvalError(
         "DOCKER_CREATE_FAILED",
-        `Failed to create sandbox container: ${redactText(created.stderr || created.stdout, input.secrets).text}`,
+        `Failed to create sandbox container: ${redactText(created.stderr || created.stdout, secrets).text}`,
         EXIT_EXECUTION,
       );
     }
@@ -135,7 +140,7 @@ export class CopilotAdapter implements RunAdapter {
       if (started.status !== 0) {
         throw new EvalError(
           "DOCKER_START_FAILED",
-          `Failed to start sandbox container: ${redactText(started.stderr || started.stdout, input.secrets).text}`,
+          `Failed to start sandbox container: ${redactText(started.stderr || started.stdout, secrets).text}`,
           EXIT_EXECUTION,
         );
       }
@@ -146,7 +151,7 @@ export class CopilotAdapter implements RunAdapter {
         scenario: input.scenario,
         overlays: input.overlays,
         includeMock: false,
-        secrets: input.secrets,
+        secrets,
         env: cleanEnv,
       });
 
@@ -164,7 +169,7 @@ export class CopilotAdapter implements RunAdapter {
         } else if (setupExec.status !== 0) {
           status = "failed";
           exitCode = setupExec.status ?? 1;
-          failureReason = `Container setup failed: ${redactText(setupExec.stderr || setupExec.stdout, input.secrets).text}`;
+          failureReason = `Container setup failed: ${redactText(setupExec.stderr || setupExec.stdout, secrets).text}`;
         }
       }
 
@@ -194,7 +199,7 @@ export class CopilotAdapter implements RunAdapter {
             (turn.timeoutSec ?? input.scenario.data.turnTimeoutSec) * 1000,
           );
 
-          const promptRed = redactText(turn.prompt, input.secrets);
+          const promptRed = redactText(turn.prompt, secrets);
           redactionCount += promptRed.count;
           transcript.push({
             seq: seq++,
@@ -259,7 +264,7 @@ export class CopilotAdapter implements RunAdapter {
               if (agentId) roleMap.set(agentId, dispatchedRole);
               const textRed = redactText(
                 asText(parsed.text ?? parsed.prompt ?? ""),
-                input.secrets,
+                secrets,
               );
               redactionCount += textRed.count;
               transcript.push({
@@ -280,7 +285,7 @@ export class CopilotAdapter implements RunAdapter {
             ) {
               const textRed = redactText(
                 asText(parsed.text ?? parsed.result ?? ""),
-                input.secrets,
+                secrets,
               );
               redactionCount += textRed.count;
               transcript.push({
@@ -298,7 +303,7 @@ export class CopilotAdapter implements RunAdapter {
               toolCallsTotal += 1;
               const textRed = redactText(
                 asText(parsed.command ?? parsed.text ?? parsed.tool ?? ""),
-                input.secrets,
+                secrets,
               );
               redactionCount += textRed.count;
               transcript.push({
@@ -320,7 +325,7 @@ export class CopilotAdapter implements RunAdapter {
               if (!ok) toolCallsFailed += 1;
               const textRed = redactText(
                 asText(parsed.output ?? parsed.text ?? ""),
-                input.secrets,
+                secrets,
               );
               redactionCount += textRed.count;
               transcript.push({
@@ -367,7 +372,7 @@ export class CopilotAdapter implements RunAdapter {
               }
               const textRed = redactText(
                 asText(parsed.text ?? parsed.content ?? ""),
-                input.secrets,
+                secrets,
               );
               redactionCount += textRed.count;
               transcript.push({
@@ -452,7 +457,7 @@ export class CopilotAdapter implements RunAdapter {
             exitCode = turnExitStatus !== 0 ? (turnExitStatus ?? 1) : 4;
             failureReason =
               turnExitStatus !== 0
-                ? `Copilot turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnStderr, input.secrets).text}`
+                ? `Copilot turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnStderr, secrets).text}`
                 : (finalMalformed ??
                   finalPost ??
                   `Copilot turn ${turn.id} produced no structured final termination event.`);
@@ -467,7 +472,7 @@ export class CopilotAdapter implements RunAdapter {
         workDir: input.workDir,
         workspaceDir: input.scenario.data.workspaceDir,
         snapshotPaths: input.scenario.data.snapshotPaths,
-        secrets: input.secrets,
+        secrets,
         env: cleanEnv,
       });
       redactionCount += frozen.redactionCount;

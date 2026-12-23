@@ -10,6 +10,17 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /([a-z][a-z0-9+.-]*:\/\/[^/\s:@]+):([^/\s@]+)@/gi,
 ];
 
+export const SENSITIVE_ENV_VAR_NAMES = [
+  "IPAB_EVAL_GH_TOKEN",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "COPILOT_GITHUB_TOKEN",
+] as const;
+
+const SENSITIVE_ENV_VAR_SET: ReadonlySet<string> = new Set(
+  SENSITIVE_ENV_VAR_NAMES,
+);
+
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -22,11 +33,15 @@ export function collectEnvSecrets(
     /(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|AUTH|CREDENTIAL|PRIVATE_KEY)/i;
   for (const [key, value] of Object.entries(env)) {
     if (!value || value.length < 8) continue;
-    if (sensitiveKeyRe.test(key)) {
+    if (SENSITIVE_ENV_VAR_SET.has(key) || sensitiveKeyRe.test(key)) {
       candidates.add(value);
-      const b64 = Buffer.from(value, "utf8").toString("base64");
+      const trimmed = value.trim();
+      if (trimmed.length >= 8 && trimmed !== value) {
+        candidates.add(trimmed);
+      }
+      const b64 = Buffer.from(trimmed || value, "utf8").toString("base64");
       if (b64.length >= 12) candidates.add(b64);
-      const uri = encodeURIComponent(value);
+      const uri = encodeURIComponent(trimmed || value);
       if (uri !== value && uri.length >= 8) candidates.add(uri);
     }
   }

@@ -16,6 +16,25 @@ export type DoctorCommandRunner = (
   env?: Readonly<Record<string, string | undefined>>,
 ) => DoctorCommandResult;
 
+export interface ResolvedCopilotAuthToken {
+  envVar: "IPAB_EVAL_GH_TOKEN" | "GH_TOKEN";
+  value: string;
+}
+
+export function resolveCopilotAuthToken(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): ResolvedCopilotAuthToken | null {
+  const dedicated = env.IPAB_EVAL_GH_TOKEN?.trim();
+  if (dedicated) {
+    return { envVar: "IPAB_EVAL_GH_TOKEN", value: dedicated };
+  }
+  const fallback = env.GH_TOKEN?.trim();
+  if (fallback) {
+    return { envVar: "GH_TOKEN", value: fallback };
+  }
+  return null;
+}
+
 export interface DoctorOptions {
   adapter?: "copilot" | "mock" | "all";
   nodeVersion?: string;
@@ -247,22 +266,25 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
       status: "pass",
       blocking: false,
       detail:
-        "Offline Docker-sandboxed mock adapter available; no GH_TOKEN required.",
+        "Offline Docker-sandboxed mock adapter available; no Copilot auth token required.",
     });
   }
   if (mode === "copilot" || mode === "all") {
-    const hasGhToken = Boolean(env.GH_TOKEN && env.GH_TOKEN.trim().length > 0);
+    const resolvedToken = resolveCopilotAuthToken(env);
     const authBlocking = mode === "copilot";
+    const detail = resolvedToken
+      ? resolvedToken.envVar === "IPAB_EVAL_GH_TOKEN"
+        ? "IPAB_EVAL_GH_TOKEN environment variable is set (value redacted; isolated from host Copilot CLI)."
+        : "GH_TOKEN environment variable is set (value redacted; consider IPAB_EVAL_GH_TOKEN to isolate from host Copilot CLI)."
+      : authBlocking
+        ? "Copilot auth token is required for --adapter copilot. Set IPAB_EVAL_GH_TOKEN (recommended, isolated from host Copilot CLI) or GH_TOKEN, or use --adapter mock."
+        : "Neither IPAB_EVAL_GH_TOKEN nor GH_TOKEN is set; copilot runs are unavailable (set IPAB_EVAL_GH_TOKEN to isolate from host Copilot CLI, or use --adapter mock for offline runs).";
     checks.push({
       id: "copilot.auth",
-      label: "Copilot GH_TOKEN",
-      status: hasGhToken ? "pass" : authBlocking ? "fail" : "warn",
+      label: "Copilot auth token",
+      status: resolvedToken ? "pass" : authBlocking ? "fail" : "warn",
       blocking: authBlocking,
-      detail: hasGhToken
-        ? "GH_TOKEN environment variable is set (value redacted)."
-        : authBlocking
-          ? "GH_TOKEN is required for --adapter copilot. Set GH_TOKEN or use --adapter mock."
-          : "GH_TOKEN is not set; copilot runs are unavailable, use --adapter mock for offline runs.",
+      detail,
     });
   }
 
