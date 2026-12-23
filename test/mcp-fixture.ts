@@ -69,6 +69,19 @@ export interface McpResourceResult {
   }>;
 }
 
+export interface KernelRawSession {
+  readonly sessionId: string;
+  readonly appCid: string;
+  requestJson(message: unknown, timeoutMilliseconds?: number): Promise<unknown>;
+  requestRaw(
+    bytes: Uint8Array,
+    timeoutMilliseconds?: number,
+  ): Promise<Uint8Array>;
+  inspect(): Promise<Snapshot>;
+  stop(): Promise<Snapshot>;
+  waitForExit(timeoutMs?: number): Promise<Snapshot>;
+}
+
 export interface KernelMcpSession {
   readonly sessionId: string;
   readonly appCid: string;
@@ -224,7 +237,10 @@ function stripNonUnixFsCarBlocks(carBytes: Uint8Array): Uint8Array {
   return Buffer.concat(chunks);
 }
 
-export async function mcpFixture(cli?: string) {
+export async function mcpFixture(
+  cli?: string,
+  options?: { env?: NodeJS.ProcessEnv },
+) {
   const root = await realpath(
     await mkdtemp(join(tmpdir(), "ipab-kernel-test-")),
   );
@@ -249,7 +265,10 @@ export async function mcpFixture(cli?: string) {
       "--node-bin",
       process.execPath,
     ],
-    { stdio: ["ignore", "pipe", "pipe"] },
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(options?.env ? { env: options.env } : {}),
+    },
   );
 
   let diagnostic = "";
@@ -430,18 +449,31 @@ export async function mcpFixture(cli?: string) {
     };
 
     const appCarCache = new Map<string, string>();
-    const importAppCar = async (carPath: string): Promise<string> => {
-      const cached = appCarCache.get(carPath);
+    const importAppCar = async (
+      carPath: string,
+      importOptions?: { env?: Record<string, string> },
+    ): Promise<string> => {
+      const envEntries = importOptions?.env
+        ? Object.entries(importOptions.env).sort(([a], [b]) =>
+            a.localeCompare(b),
+          )
+        : [];
+      const cacheKey =
+        envEntries.length > 0
+          ? `${carPath}\0${JSON.stringify(envEntries)}`
+          : carPath;
+      const cached = appCarCache.get(cacheKey);
       if (cached) return cached;
       const rawCid = await importCar(carPath);
       const inspected = await client.content.inspect({
         target: { root: rawCid, path: "/" },
       });
       if (
+        envEntries.length === 0 &&
         inspected.node.kind === "bundle" &&
         inspected.node.manifest.entry.endsWith(".mjs")
       ) {
-        appCarCache.set(carPath, rawCid);
+        appCarCache.set(cacheKey, rawCid);
         return rawCid;
       }
 
@@ -452,6 +484,10 @@ export async function mcpFixture(cli?: string) {
         entry?: string;
       };
       const entryPath = appJson.entry ?? "resources/app.cjs";
+      const envBootstrap =
+        envEntries.length > 0
+          ? `Object.assign(process.env, ${JSON.stringify(Object.fromEntries(envEntries))});\n`
+          : "";
       const files = new Map<string, Uint8Array>([
         [
           ".bundle.yaml",
@@ -470,7 +506,7 @@ export async function mcpFixture(cli?: string) {
         [
           "index.mjs",
           Buffer.from(
-            `import { createRequire } from "node:module";\ncreateRequire(import.meta.url)(${JSON.stringify(`./${entryPath}`)});\n`,
+            `${envBootstrap}import { createRequire } from "node:module";\ncreateRequire(import.meta.url)(${JSON.stringify(`./${entryPath}`)});\n`,
             "utf8",
           ),
         ],
@@ -487,7 +523,7 @@ export async function mcpFixture(cli?: string) {
           `Expected wrapped app bundle, got ${bundleNode.node.kind}`,
         );
       }
-      appCarCache.set(carPath, cid);
+      appCarCache.set(cacheKey, cid);
       return cid;
     };
 
@@ -703,6 +739,77 @@ export async function mcpFixture(cli?: string) {
       };
     };
 
+    const startRawSession = async (
+      appCarOrCid: string,
+      argv: string[] = [],
+      sessionOptions?: { injectAppCid?: boolean },
+    ): Promise<KernelRawSession> => {
+      const appCid = appCarOrCid.endsWith(".car")
+        ? await importAppCar(appCarOrCid)
+        : appCarOrCid;
+      await approveApp(appCid);
+      const effectiveArgv =
+        sessionOptions?.injectAppCid &&
+        !argv.some((arg) => arg === "--app-cid" || arg.startsWith("--app-cid="))
+          ? ["--app-cid", appCid, ...argv]
+          : [...argv];
+      const started = await client.session.start({
+        appCid,
+        argv: effectiveArgv,
+      });
+      const { sessionId } = started.process;
+      activeSessions.add(sessionId);
+
+      return {
+        sessionId,
+        appCid,
+        async requestJson(message: unknown, timeoutMilliseconds = 30_000) {
+          const response = await client.session.request({
+            sessionId,
+            payload: {
+              data: Buffer.from(JSON.stringify(message), "utf8").toString(
+                "base64url",
+              ),
+            },
+            timeoutMilliseconds,
+          });
+          return decodeJsonRpcPayload(response);
+        },
+        async requestRaw(bytes: Uint8Array, timeoutMilliseconds = 30_000) {
+          const response = await client.session.request({
+            sessionId,
+            payload: {
+              data: Buffer.from(bytes).toString("base64url"),
+            },
+            timeoutMilliseconds,
+          });
+          return Buffer.from(response.data, "base64url");
+        },
+        async inspect() {
+          return client.session.inspect({ sessionId });
+        },
+        async stop() {
+          return client.session.stop({ sessionId });
+        },
+        async waitForExit(timeoutMs = 10_000) {
+          const waitDeadline = Date.now() + timeoutMs;
+          for (;;) {
+            const snap = await client.session.inspect({ sessionId });
+            if (snap.process.state.kind === "exited") {
+              activeSessions.delete(sessionId);
+              return snap;
+            }
+            if (Date.now() >= waitDeadline) {
+              throw new Error(
+                `Session ${sessionId} did not exit within ${String(timeoutMs)}ms`,
+              );
+            }
+            await delay(50);
+          }
+        },
+      };
+    };
+
     return {
       root,
       stateDir,
@@ -714,6 +821,7 @@ export async function mcpFixture(cli?: string) {
       readBundleFile,
       bindPath,
       startMcpSession,
+      startRawSession,
       close,
       command: runCli,
     };

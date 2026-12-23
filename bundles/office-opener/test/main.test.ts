@@ -6,8 +6,15 @@ import {
 } from "@ipab/app-sdk";
 import type { KernelClient } from "@ipab/kernel-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createKernelAppContext, type AppContext } from "../src/context.js";
+import {
+  createKernelAppContext,
+  normalizeEntryPath,
+  type AppContext,
+} from "../src/context.js";
 import { createOfficeOpenerApp, LOCAL_COPY_NOTICE } from "../src/main.js";
+
+const VALID_CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
+const OTHER_CID = "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -20,137 +27,164 @@ function encodeReq(value: unknown) {
 function decodeRes(payload: ReturnType<typeof encodePayloadBytes>): {
   ok: boolean;
   file?: string;
-  notice?: string;
+  warning?: string;
   error?: { code: string; message: string };
 } {
   return JSON.parse(new TextDecoder().decode(decodePayloadBytes(payload))) as {
     ok: boolean;
     file?: string;
-    notice?: string;
+    warning?: string;
     error?: { code: string; message: string };
   };
 }
 
 function makeCtx(
   argv: string[],
-  client = {} as KernelClient,
+  options: { client?: KernelClient; signal?: AbortSignal } = {},
 ): KernelAppContext {
   return {
-    client,
+    client: options.client ?? ({} as KernelClient),
     argv,
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
     emit: () => Promise.resolve(),
   };
 }
 
 describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
-  it("exports, logs notice, and launches the local copy via argv", async () => {
+  it("exports, logs notice, launches once, and reuses result on retry", async () => {
     const fakeContext = {} as AppContext;
     const exportDocument = vi.fn().mockResolvedValue("local-document.docx");
     const openDocument = vi.fn().mockResolvedValue(undefined);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const controller = new AbortController();
 
     const app = createOfficeOpenerApp({
       createContext: () => fakeContext,
       exportDocument,
       openDocument,
+      platform: "linux",
     });
-    const res = decodeRes(
-      await app.request(
-        makeCtx(["content-cid"]),
-        encodeReq({ op: "office.open" }),
-      ),
+    const ctx = makeCtx([VALID_CID], { signal: controller.signal });
+    const first = decodeRes(
+      await app.request(ctx, encodeReq({ op: "office.open" })),
+    );
+    const second = decodeRes(
+      await app.request(ctx, encodeReq({ op: "office.open" })),
     );
 
-    expect(res).toEqual({
+    expect(first).toEqual({
       ok: true,
       file: "local-document.docx",
-      notice: LOCAL_COPY_NOTICE,
+      warning: LOCAL_COPY_NOTICE,
     });
-    expect(exportDocument).toHaveBeenCalledWith(fakeContext, "content-cid");
+    expect(second).toEqual(first);
+    expect(exportDocument).toHaveBeenCalledTimes(1);
+    expect(exportDocument).toHaveBeenCalledWith(fakeContext, VALID_CID, {
+      signal: controller.signal,
+    });
+    expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith(LOCAL_COPY_NOTICE);
-    expect(openDocument).toHaveBeenCalledWith("local-document.docx");
+    expect(openDocument).toHaveBeenCalledTimes(1);
+    expect(openDocument).toHaveBeenCalledWith("local-document.docx", "linux", {
+      signal: controller.signal,
+    });
   });
 
-  it("accepts explicit cid in request payload or empty payload", async () => {
-    const exportDocument = vi.fn().mockResolvedValue("doc.xlsx");
-    const openDocument = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
+  it("rejects empty, malformed, non-object, extra-field, and unsupported payloads with structured errors", async () => {
+    const exportDocument = vi.fn();
+    const openDocument = vi.fn();
     const app = createOfficeOpenerApp({ exportDocument, openDocument });
-    const res = decodeRes(
-      await app.request(
-        makeCtx([]),
-        encodeReq({ op: "office.open", cid: "bafy-explicit" }),
-      ),
+    const ctx = makeCtx([VALID_CID]);
+
+    const emptyRes = decodeRes(
+      await app.request(ctx, encodePayloadBytes(new Uint8Array())),
     );
-    expect(res.ok).toBe(true);
-    expect(exportDocument).toHaveBeenCalledWith(
-      expect.anything(),
-      "bafy-explicit",
-    );
+    expect(emptyRes.ok).toBe(false);
+    expect(emptyRes.error?.code).toBe("BAD_REQUEST");
 
     const whitespaceRes = decodeRes(
       await app.request(
-        makeCtx(["bafy-argv"]),
+        ctx,
         encodePayloadBytes(new TextEncoder().encode("   ")),
       ),
     );
-    expect(whitespaceRes.ok).toBe(true);
+    expect(whitespaceRes.ok).toBe(false);
+    expect(whitespaceRes.error?.code).toBe("BAD_REQUEST");
 
-    const arrayPayloadRes = decodeRes(
+    const badJsonRes = decodeRes(
       await app.request(
-        makeCtx(["bafy-argv"]),
+        ctx,
+        encodePayloadBytes(new TextEncoder().encode("{bad")),
+      ),
+    );
+    expect(badJsonRes.ok).toBe(false);
+    expect(badJsonRes.error?.code).toBe("BAD_REQUEST");
+
+    const arrayRes = decodeRes(
+      await app.request(
+        ctx,
         encodePayloadBytes(new TextEncoder().encode("[]")),
       ),
     );
-    expect(arrayPayloadRes.ok).toBe(true);
-  });
+    expect(arrayRes.ok).toBe(false);
+    expect(arrayRes.error?.code).toBe("BAD_REQUEST");
 
-  it.each([[], [""], ["one", "two"]])(
-    "rejects invalid arguments %j",
-    async (...args) => {
-      const exportDocument = vi.fn();
-      const openDocument = vi.fn();
-      const app = createOfficeOpenerApp({ exportDocument, openDocument });
-      const res = decodeRes(
-        await app.request(makeCtx(args), encodeReq({ op: "office.open" })),
-      );
-      expect(res.ok).toBe(false);
-      expect(res.error).toEqual({
-        code: "OPEN_FAILED",
-        message: "Office Opener requires one exact content Bundle CID.",
-      });
-      expect(exportDocument).not.toHaveBeenCalled();
-    },
-  );
+    const missingOpRes = decodeRes(await app.request(ctx, encodeReq({})));
+    expect(missingOpRes.ok).toBe(false);
+    expect(missingOpRes.error?.code).toBe("BAD_REQUEST");
 
-  it("rejects empty cid in payload and unsupported ops", async () => {
-    const app = createOfficeOpenerApp({
-      exportDocument: vi.fn(),
-      openDocument: vi.fn(),
-    });
-    const emptyCid = decodeRes(
-      await app.request(makeCtx([]), encodeReq({ op: "office.open", cid: "" })),
+    const nonStringOpRes = decodeRes(
+      await app.request(ctx, encodeReq({ op: 42 })),
     );
-    expect(emptyCid.ok).toBe(false);
-    expect(emptyCid.error?.code).toBe("OPEN_FAILED");
+    expect(nonStringOpRes.ok).toBe(false);
+    expect(nonStringOpRes.error?.code).toBe("BAD_REQUEST");
+
+    const reqCidBypass = decodeRes(
+      await app.request(
+        makeCtx([]),
+        encodeReq({ op: "office.open", cid: VALID_CID }),
+      ),
+    );
+    expect(reqCidBypass.ok).toBe(false);
+    expect(reqCidBypass.error?.code).toBe("BAD_REQUEST");
 
     const badOp = decodeRes(
-      await app.request(makeCtx(["cid"]), encodeReq({ op: "unknown.op" })),
+      await app.request(ctx, encodeReq({ op: "unknown.op" })),
     );
     expect(badOp.ok).toBe(false);
     expect(badOp.error?.code).toBe("UNSUPPORTED_OP");
 
-    const nonStringOp = decodeRes(
-      await app.request(makeCtx(["cid"]), encodeReq({ op: 42 })),
-    );
-    expect(nonStringOp.ok).toBe(false);
-    expect(nonStringOp.error?.code).toBe("UNSUPPORTED_OP");
+    expect(exportDocument).not.toHaveBeenCalled();
+    expect(openDocument).not.toHaveBeenCalled();
   });
 
-  it("returns failure when exporting or launching fails", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  it.each([
+    [[]],
+    [[""]],
+    [[VALID_CID, OTHER_CID]],
+    [["/docs/report.docx"]],
+    [["ipab://local/docs/report"]],
+    [["my-alias"]],
+    [[` ${VALID_CID} `]],
+  ])("writes stderr and throws (exit 1) for invalid argv %j", async (args) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const exportDocument = vi.fn();
+    const openDocument = vi.fn();
+    const app = createOfficeOpenerApp({ exportDocument, openDocument });
+
+    await expect(
+      app.request(makeCtx(args), encodeReq({ op: "office.open" })),
+    ).rejects.toThrow("Office Opener requires one exact content Bundle CID.");
+
+    expect(errorSpy).toHaveBeenCalledWith(
+      "Office Opener requires one exact content Bundle CID.",
+    );
+    expect(exportDocument).not.toHaveBeenCalled();
+    expect(openDocument).not.toHaveBeenCalled();
+  });
+
+  it("writes stderr and throws when exporting or launching fails", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const openDocument = vi.fn();
     const app = createOfficeOpenerApp({
       exportDocument: vi
@@ -158,45 +192,81 @@ describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
         .mockRejectedValue(new Error("Content unavailable")),
       openDocument,
     });
-    const res = decodeRes(
-      await app.request(
-        makeCtx(["content-cid"]),
-        encodeReq({ op: "office.open" }),
-      ),
-    );
-    expect(res.ok).toBe(false);
-    expect(res.error?.message).toBe("Content unavailable");
+    await expect(
+      app.request(makeCtx([VALID_CID]), encodeReq({ op: "office.open" })),
+    ).rejects.toThrow("Content unavailable");
+    expect(errorSpy).toHaveBeenCalledWith("Content unavailable");
     expect(openDocument).not.toHaveBeenCalled();
 
     const app2 = createOfficeOpenerApp({
       exportDocument: vi.fn().mockResolvedValue("local-document.docx"),
       openDocument: vi.fn().mockRejectedValue("Launch failed"),
     });
-    const res2 = decodeRes(
-      await app2.request(
-        makeCtx(["content-cid"]),
-        encodeReq({ op: "office.open" }),
-      ),
-    );
-    expect(res2.ok).toBe(false);
-    expect(res2.error?.message).toBe("Launch failed");
+    await expect(
+      app2.request(makeCtx([VALID_CID]), encodeReq({ op: "office.open" })),
+    ).rejects.toBe("Launch failed");
+    expect(errorSpy).toHaveBeenCalledWith("Launch failed");
   });
 
-  it("createKernelAppContext adapts KernelClient content.inspect and downloadFile", async () => {
+  it("does not launch external app and does not log business error when aborted after export", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const controller = new AbortController();
+    const openDocument = vi.fn();
+    const exportDocument = vi.fn(() => {
+      controller.abort(new Error("Kernel app stopping"));
+      return Promise.resolve("local-document.docx");
+    });
+    const app = createOfficeOpenerApp({ exportDocument, openDocument });
+
+    await expect(
+      app.request(
+        makeCtx([VALID_CID], { signal: controller.signal }),
+        encodeReq({ op: "office.open" }),
+      ),
+    ).rejects.toThrow("Kernel app stopping");
+
+    expect(openDocument).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    const controller2 = new AbortController();
+    const app2 = createOfficeOpenerApp({
+      exportDocument: vi.fn(() => {
+        controller2.abort("stop-reason");
+        return Promise.resolve("local-document.docx");
+      }),
+      openDocument,
+    });
+    await expect(
+      app2.request(
+        makeCtx([VALID_CID], { signal: controller2.signal }),
+        encodeReq({ op: "office.open" }),
+      ),
+    ).rejects.toThrow("Operation aborted.");
+    expect(openDocument).not.toHaveBeenCalled();
+  });
+
+  it("createKernelAppContext verifies rootCid/cid, bundle kind, and entry path", async () => {
     const fakeClient = {
       content: {
         inspect: vi.fn(
           ({ target }: { target: { root: string | null; path: string } }) => {
-            if (target.root === "bafy-file") {
+            if (target.root === OTHER_CID) {
               return Promise.resolve({
-                rootCid: "bafy-file",
-                cid: "bafy-file",
+                rootCid: OTHER_CID,
+                cid: OTHER_CID,
                 node: { kind: "file", size: "4" },
               });
             }
+            if (target.root === "mismatch-root") {
+              return Promise.resolve({
+                rootCid: VALID_CID,
+                cid: "mismatch-root",
+                node: { kind: "bundle" },
+              });
+            }
             return Promise.resolve({
-              rootCid: "bafy-doc",
-              cid: "bafy-doc",
+              rootCid: VALID_CID,
+              cid: VALID_CID,
               node: {
                 kind: "bundle",
                 entries: "1",
@@ -217,7 +287,7 @@ describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
       downloadFile: vi.fn(() =>
         Promise.resolve({
           status: 200,
-          rootCid: "bafy-doc",
+          rootCid: VALID_CID,
           nodeCid: "bafy-entry",
           etag: '"1"',
           acceptRanges: "bytes",
@@ -229,25 +299,23 @@ describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
     } as unknown as KernelClient;
 
     const ctx = createKernelAppContext(fakeClient);
-    const inspected = await ctx.inspectBundle("bafy-doc");
-    expect(inspected.cid).toBe("bafy-doc");
-    expect(inspected.entry).toBe("report.docx");
-    expect(inspected.schemaCid).toBe("bafkrei-schema");
-
-    const fromSwarm = await ctx.inspectBundle("ipab://local/docs/report");
-    expect(fromSwarm.cid).toBe("bafy-doc");
-
     const controller = new AbortController();
-    const fromRootPath = await ctx.inspectBundle("/", {
+    const inspected = await ctx.inspectBundle(VALID_CID, {
       signal: controller.signal,
     });
-    expect(fromRootPath.cid).toBe("bafy-doc");
+    expect(inspected.rootCid).toBe(VALID_CID);
+    expect(inspected.cid).toBe(VALID_CID);
+    expect(inspected.entry).toBe("/report.docx");
+    expect(inspected.schemaCid).toBe("bafkrei-schema");
 
-    await expect(ctx.inspectBundle("bafy-file")).rejects.toThrow(
-      "Expected a Bundle at bafy-file, got file.",
+    await expect(ctx.inspectBundle(OTHER_CID)).rejects.toThrow(
+      `Expected a Bundle at ${OTHER_CID}, got file.`,
+    );
+    await expect(ctx.inspectBundle("mismatch-root")).rejects.toThrow(
+      "Office Opener requires one exact content Bundle CID.",
     );
 
-    const stream = await ctx.readFile("bafy-doc", "/report.docx", {
+    const stream = await ctx.readFile(VALID_CID, "/report.docx", {
       signal: controller.signal,
     });
     const chunks: Uint8Array[] = [];
@@ -255,5 +323,14 @@ describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
       chunks.push(chunk as Uint8Array);
     }
     expect(Buffer.concat(chunks).toString("utf8")).toBe("docx");
+
+    expect(() => normalizeEntryPath("")).toThrow("Invalid bundle entry path");
+    expect(() => normalizeEntryPath("/")).toThrow("Invalid bundle entry path");
+    expect(() => normalizeEntryPath("../escape.docx")).toThrow(
+      "Invalid bundle entry path",
+    );
+    expect(() => normalizeEntryPath("a\\b.docx")).toThrow(
+      "Invalid bundle entry path",
+    );
   });
 });

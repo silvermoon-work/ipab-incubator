@@ -2,12 +2,24 @@
 
 ## MCP migration status: BLOCKED
 
-Craft retains its existing Web App SDK implementation, SSR and native browser
-ESM viewer loading. Its MCP Apps migration is deferred until core Daemon CSP and
-resource delivery support native ESM without narrowing the viewer contract.
-There is no reduced renderer or automatic fallback. CLI `0.1.0-rc.21` builds the
-prepared App with `bundle assemble`; this upgrade does not migrate Craft to MCP
-Apps.
+Craft retains its Web App SDK (`@ipab/web-app-sdk`, Kernel ABI 1.0.0)
+implementation, SSR and native browser ESM viewer loading. Its MCP Apps
+migration is deferred until core host CSP and resource delivery support native
+ESM without narrowing the viewer contract. There is no reduced renderer or
+automatic fallback.
+
+### Kernel ABI 1.0.0 lifecycle
+
+Craft starts via `@ipab/app-sdk` + `@ipab/web-app-sdk`:
+
+- The host launches the session with `argv = [<craft-bundle-cid>]` and sends
+  `{ "op": "web.start" }` to initialize the Craft workspace from Kernel VFS and
+  bind the local loopback HTTP server
+  (`{ "ok": true, "url": "http://127.0.0.1:<port>" }`).
+- Invalid or unsupported requests return structured `BAD_REQUEST` /
+  `UNSUPPORTED_OP` responses without starting the HTTP server.
+- Calling `stop` aborts in-flight initialization, awaits any active server
+  startup/teardown, and closes the listening port cleanly before exit.
 
 通用分层造物（**Craft &
 Blueprint**）协议校验、Merkle 层壳自底向上状态推导与宿主可视化 Web App。

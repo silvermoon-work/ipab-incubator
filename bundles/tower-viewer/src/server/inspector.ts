@@ -76,20 +76,39 @@ async function readBoundedStream(
   return out;
 }
 
-/* c8 ignore start */
+export function normalizeVfsPath(relPath?: string): string {
+  if (relPath === undefined || relPath === "" || relPath === "/") {
+    return "/";
+  }
+  if (relPath.includes("\0") || relPath.includes("\\")) {
+    throw new Error(`Invalid VFS path: ${relPath}`);
+  }
+  const trimmed = relPath.replace(/^\/+|\/+$/g, "");
+  if (trimmed.length === 0) {
+    return "/";
+  }
+  const segments = trimmed.split("/");
+  for (const segment of segments) {
+    if (segment.length === 0 || segment === "." || segment === "..") {
+      throw new Error(`Invalid VFS path: ${relPath}`);
+    }
+  }
+  return `/${segments.join("/")}`;
+}
+
 export function createKernelVfsSource(client: KernelClient): VfsSource {
   return {
     async get(target, relPath, options) {
       const signal = options?.signal;
       signal?.throwIfAborted();
-      const cleanPath = (relPath ?? "").replace(/^\/+|\/+$/g, "");
+      const vfsPath = normalizeVfsPath(relPath);
       const inspection = await client.content.inspect(
-        { target: { root: target, path: cleanPath } },
+        { target: { root: target, path: vfsPath } },
         signal ? { signal } : undefined,
       );
       if (inspection.node.kind === "file" || inspection.node.kind === "block") {
         const downloaded = await client.downloadFile({
-          target: { root: target, path: cleanPath },
+          target: { root: target, path: vfsPath },
           ...(signal ? { signal } : {}),
         });
         return {
@@ -102,12 +121,13 @@ export function createKernelVfsSource(client: KernelClient): VfsSource {
         };
       }
       const entries: DirEntry[] = [];
+      const seenCursors = new Set<string>();
       let after: string | null = null;
       for (;;) {
         signal?.throwIfAborted();
         const page = await client.content.list(
           {
-            target: { root: target, path: cleanPath },
+            target: { root: target, path: vfsPath },
             after,
             limit: 256,
           },
@@ -124,6 +144,16 @@ export function createKernelVfsSource(client: KernelClient): VfsSource {
           });
         }
         if (page.next === null) break;
+        if (
+          page.entries.length === 0 ||
+          page.next === after ||
+          seenCursors.has(page.next)
+        ) {
+          throw new Error(
+            `Directory listing for ${target}:${vfsPath} made no pagination progress (cursor: ${page.next}).`,
+          );
+        }
+        seenCursors.add(page.next);
         after = page.next;
       }
       return {
@@ -134,7 +164,6 @@ export function createKernelVfsSource(client: KernelClient): VfsSource {
     },
   };
 }
-/* c8 ignore stop */
 
 export const MAX_BUNDLE_MANIFEST_BYTES = 64 * 1024;
 export const MAX_BUNDLE_TYPE_BYTES = 256 * 1024;

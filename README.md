@@ -15,6 +15,8 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
 - [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)
 - [Wiki Viewer](bundles/wiki-viewer/README.md) (`@ipab/wiki-viewer`)
+- [Markdown Viewer](bundles/markdown-viewer/README.md) (`@ipab/markdown-viewer`,
+  read-only plain Markdown Bundles with embedded MCP Apps)
 
 ## Design Proposals
 
@@ -37,13 +39,16 @@ The workspace catalog pins the Kernel ABI 1.0.0 core packages: `@ipab/kernel`
 `0.3.0`, `@ipab/bundle` `0.2.0`, `@ipab/bundle-builder` `0.2.0`, and `@ipab/cli`
 `0.1.0`.
 
-All App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` + `KernelClient`).
-Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`, `template-viewer`,
-`wiki-viewer`, `tower-viewer`, `uml-viewer`, `design-arena-viewer`) and
-`@ipab/uml-core` use `@ipab/viewer-sdk` + `@ipab/mcp-apps-sdk` over Kernel
-session request/event transport. Browser views are strictly read-only
-(`bootViewer` + `mountViewerSelection`), displaying session status (`revision`,
-`dirty`, `confirmedCid`) and bidirectional `[1]` / `[2]` Citation selection
+The migrated App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` +
+`KernelClient`). Markdown Viewer separately pins published Viewer SDK `0.2.1`
+and MCP Apps SDK `0.1.0` to run on the currently installed CLI `0.2.0` App
+protocol; it does not require upgrading the local daemon. Viewer SDK bundles
+(`bug-viewer`, `weekly-draft-viewer`, `template-viewer`, `wiki-viewer`,
+`tower-viewer`, `uml-viewer`, `design-arena-viewer`) and `@ipab/uml-core` use
+`@ipab/viewer-sdk` + `@ipab/mcp-apps-sdk` over Kernel session request/event
+transport. Browser views are strictly read-only (`bootViewer` +
+`mountViewerSelection`), displaying session status (`revision`, `dirty`,
+`confirmedCid`) and bidirectional `[1]` / `[2]` Citation selection
 (`data-ipab-target` + Agent `set_citations`). Write `operators`, `save`,
 `load_bundle` (with `force?: boolean`), and `set_citations` are Agent-only
 (`visibility: ["model"]`). Editable viewers persist saves natively via

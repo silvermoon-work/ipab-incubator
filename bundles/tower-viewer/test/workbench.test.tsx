@@ -1015,15 +1015,15 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
     expect(container.textContent).toContain(
       "ipab open deliverable-1 --app app-note",
     );
+    expect(container.textContent).not.toContain("IPAB_SESSION_EMBED_ALLOWLIST");
     const writeText = vi.fn(() => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    click(button("复制配置"));
     click(button("复制命令"));
     await flush();
-    expect(writeText.mock.calls).toHaveLength(2);
+    expect(writeText.mock.calls).toHaveLength(1);
     expect(container.textContent).toContain("已复制");
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,

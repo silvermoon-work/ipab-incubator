@@ -350,7 +350,11 @@ describe(
           bundleCid: saved.bundleCid,
         });
         await session.stop();
-        await session.waitForExit();
+        const firstExit = await session.waitForExit();
+        expect(firstExit.process.state).toMatchObject({
+          kind: "exited",
+          exit: { kind: "code", code: 0 },
+        });
 
         // Reopen saved CID to verify end-to-end persistence
         const reopened = await work.startMcpSession(appCar, [saved.bundleCid]);
@@ -365,7 +369,10 @@ describe(
         await reopened.callTool("close", {}, { caller: "app" });
         await reopened.stop();
         const exitedReopened = await reopened.waitForExit();
-        expect(exitedReopened.process.state.kind).toBe("exited");
+        expect(exitedReopened.process.state).toMatchObject({
+          kind: "exited",
+          exit: { kind: "code", code: 0 },
+        });
       } finally {
         await work.close();
       }

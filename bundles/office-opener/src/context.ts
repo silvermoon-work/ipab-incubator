@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import type { KernelClient } from "@ipab/kernel-client";
 
 export interface BundleInspection {
+  rootCid: string;
   targetCid: string;
   cid: string;
   title: string;
@@ -15,8 +16,8 @@ export interface BundleInspection {
 
 export interface AppContext {
   inspectBundle(
-    reference: string,
-    options?: { signal?: AbortSignal; swarm?: string },
+    cid: string,
+    options?: { signal?: AbortSignal },
   ): Promise<BundleInspection>;
   readFile(
     cid: string,
@@ -25,50 +26,58 @@ export interface AppContext {
   ): Promise<ReadableStream<Uint8Array>>;
 }
 
-function normalizeKernelPath(path: string): string {
-  const trimmed = path.replace(/^\/+/, "");
-  return trimmed.length === 0 ? "/" : `/${trimmed}`;
+export function normalizeEntryPath(entry: string): string {
+  if (entry.length === 0 || entry.includes("\0") || entry.includes("\\")) {
+    throw new Error(`Invalid bundle entry path: ${entry}`);
+  }
+  const trimmed = entry.replace(/^\/+/, "");
+  if (trimmed.length === 0) {
+    throw new Error(`Invalid bundle entry path: ${entry}`);
+  }
+  const segments = trimmed.split("/");
+  if (
+    segments.some(
+      (segment) => segment.length === 0 || segment === "." || segment === "..",
+    )
+  ) {
+    throw new Error(`Invalid bundle entry path: ${entry}`);
+  }
+  return `/${segments.join("/")}`;
 }
 
 export function createKernelAppContext(client: KernelClient): AppContext {
   return {
-    async inspectBundle(reference, options) {
-      const isSwarmPath =
-        reference.startsWith("ipab://") || reference.startsWith("/");
-      const target = isSwarmPath
-        ? {
-            root: null,
-            path: normalizeKernelPath(
-              reference.startsWith("ipab://")
-                ? reference.slice("ipab://".length).replace(/^[^/]*\//, "")
-                : reference,
-            ),
-          }
-        : { root: reference, path: "/" };
+    async inspectBundle(cid, options) {
       const inspected = await client.content.inspect(
-        { target },
+        { target: { root: cid, path: "/" } },
         options?.signal ? { signal: options.signal } : undefined,
       );
+      if (inspected.rootCid !== cid || inspected.cid !== cid) {
+        throw new Error("Office Opener requires one exact content Bundle CID.");
+      }
       if (inspected.node.kind !== "bundle") {
         throw new Error(
-          `Expected a Bundle at ${reference}, got ${inspected.node.kind}.`,
+          `Expected a Bundle at ${cid}, got ${inspected.node.kind}.`,
         );
       }
       const { manifest, tid } = inspected.node;
+      const entry = normalizeEntryPath(manifest.entry);
       return {
+        rootCid: inspected.rootCid,
         targetCid: inspected.cid,
         cid: inspected.cid,
         title: manifest.title,
         description: manifest.description,
-        entry: manifest.entry,
+        entry,
         contentType: manifest.type,
         schemaCid: tid,
-        files: [manifest.entry],
+        files: [entry],
       };
     },
     async readFile(cid, path, options) {
+      const normalizedPath = normalizeEntryPath(path);
       const download = await client.downloadFile({
-        target: { root: cid, path: normalizeKernelPath(path) },
+        target: { root: cid, path: normalizedPath },
         ...(options?.signal ? { signal: options.signal } : {}),
       });
       return Readable.toWeb(download.stream) as ReadableStream<Uint8Array>;

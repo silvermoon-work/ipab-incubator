@@ -26,6 +26,34 @@ not install applications or change file associations. Only open trusted
 documents: an external application can process active content and IPAB is not a
 sandbox.
 
+## Kernel ABI 1.0.0 invocation protocol
+
+Office Opener runs on `@ipab/app-sdk` (Kernel ABI 1.0.0). Because Kernel apps do
+not have an automatic `main()` callback, the host starts the session with
+`argv = [<canonical-content-bundle-cid>]` and explicitly sends a single request:
+
+```json
+{ "op": "office.open" }
+```
+
+- **Target CID**: must be passed as the sole canonical CID in `argv`. Paths,
+  `ipab://` URIs, aliases, extra arguments, or a `cid` field in the request
+  payload are rejected.
+- **Idempotency**: the first valid `office.open` request locks a single
+  export-and-launch execution; subsequent retries reuse that result without
+  re-opening the external application.
+- **Success response**:
+  `{ "ok": true, "file": "<local-path>", "warning": "<local-copy-notice>" }`.
+  After receiving the response, the host calls `stop`.
+- **Invalid operations**: malformed JSON, empty payloads, missing/extra fields,
+  or unsupported `op` values return a structured error payload (`BAD_REQUEST` or
+  `UNSUPPORTED_OP`) without terminating the session.
+- **Business failures**: invalid `argv`, `rootCid`/`cid` mismatch, unsupported
+  Bundle type, export errors, or launcher failures are written to `stderr` and
+  thrown so the runner terminates the session with exit code `1`. Normal `stop`
+  cancellation aborts in-flight export/launcher waiting without treating it as a
+  business failure and never launches the external application after abort.
+
 ## Build and validate
 
 From the repository root:

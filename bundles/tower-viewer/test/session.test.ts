@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { encodeSchema } from "@ipab/bundle";
+import type { KernelClient } from "@ipab/kernel-client";
 import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -29,6 +31,8 @@ import {
 import { createTowerCodec } from "../src/server/format.js";
 import {
   createBundleInspector,
+  createKernelVfsSource,
+  normalizeVfsPath,
   type VfsNode,
   type VfsSource,
 } from "../src/server/inspector.js";
@@ -376,7 +380,7 @@ describe(
       expect(bridge.getActiveEmbedIds()).toEqual([]);
     });
 
-    it("degrades with IPAB_SESSION_EMBED_ALLOWLIST instruction when capability is absent or CHANNEL_FORBIDDEN, and cleans up active embeds on shutdown", async () => {
+    it("degrades with host-unsupported message when capability is absent or CHANNEL_FORBIDDEN, and cleans up active embeds on shutdown", async () => {
       const noCapCtx = makeMockAppContext({
         appCid: "bafybei-tower-v3-cid",
         capabilities: [],
@@ -393,9 +397,8 @@ describe(
         appCid: "bafybei-tower-v3-cid",
       });
       if (!res1.available) {
-        expect(res1.message).toContain(
-          "IPAB_SESSION_EMBED_ALLOWLIST=bafybei-tower-v3-cid",
-        );
+        expect(res1.message).toContain("当前宿主不支持 session.embed");
+        expect(res1.message).not.toContain("IPAB_SESSION_EMBED_ALLOWLIST");
       }
 
       const forbiddenCtx = makeMockAppContext({
@@ -458,6 +461,116 @@ describe(
       await createTowerShutdownHandler(activeBridge)({ graceMs: 1200 });
       expect(detachCalls.sort()).toEqual(["embed-a", "embed-b"]);
       expect(activeBridge.getActiveEmbedIds()).toEqual([]);
+    });
+
+    it("normalizes VFS paths with leading slash and rejects non-progress pagination in createKernelVfsSource", async () => {
+      expect(normalizeVfsPath(undefined)).toBe("/");
+      expect(normalizeVfsPath("")).toBe("/");
+      expect(normalizeVfsPath("/")).toBe("/");
+      expect(normalizeVfsPath("///")).toBe("/");
+      expect(normalizeVfsPath("a/b")).toBe("/a/b");
+      expect(normalizeVfsPath("/a/b/")).toBe("/a/b");
+      expect(() => normalizeVfsPath("../escape")).toThrow("Invalid VFS path");
+      expect(() => normalizeVfsPath("a/./b")).toThrow("Invalid VFS path");
+      expect(() => normalizeVfsPath("a//b")).toThrow("Invalid VFS path");
+      expect(() => normalizeVfsPath("a\\b")).toThrow("Invalid VFS path");
+      expect(() => normalizeVfsPath("a\0b")).toThrow("Invalid VFS path");
+
+      const inspect = vi.fn(
+        ({ target }: { target: { root: string | null; path: string } }) => {
+          if (target.path === "/doc.yaml") {
+            return Promise.resolve({
+              rootCid: "bafy-root",
+              cid: "bafy-file",
+              node: { kind: "file", size: "5" },
+            });
+          }
+          return Promise.resolve({
+            rootCid: "bafy-root",
+            cid: "bafy-dir",
+            node: { kind: "directory", entries: "2" },
+          });
+        },
+      );
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce({
+          entries: [{ name: "a.yaml", cid: "bafy-a", kind: "file" }],
+          next: "cursor-1",
+        })
+        .mockResolvedValueOnce({
+          entries: [{ name: "sub", cid: "bafy-sub", kind: "bundle" }],
+          next: null,
+        });
+      const downloadFile = vi.fn(() =>
+        Promise.resolve({
+          status: 200,
+          rootCid: "bafy-root",
+          nodeCid: "bafy-file",
+          etag: '"1"',
+          acceptRanges: "bytes",
+          contentLength: 5,
+          contentRange: null,
+          stream: Readable.from([Buffer.from("hello")]),
+        }),
+      );
+      const client = {
+        content: { inspect, list },
+        downloadFile,
+      } as unknown as KernelClient;
+      const source = createKernelVfsSource(client);
+
+      const dirNode = await source.get("bafy-root");
+      expect(inspect).toHaveBeenCalledWith(
+        { target: { root: "bafy-root", path: "/" } },
+        undefined,
+      );
+      expect(list).toHaveBeenNthCalledWith(
+        1,
+        { target: { root: "bafy-root", path: "/" }, after: null, limit: 256 },
+        undefined,
+      );
+      expect(dirNode).toEqual({
+        type: "directory",
+        cid: "bafy-dir",
+        entries: [
+          { name: "a.yaml", cid: "bafy-a", type: "file" },
+          { name: "sub", cid: "bafy-sub", type: "directory" },
+        ],
+      });
+
+      const controller = new AbortController();
+      const fileNode = await source.get("bafy-root", "doc.yaml", {
+        signal: controller.signal,
+      });
+      expect(downloadFile).toHaveBeenCalledWith({
+        target: { root: "bafy-root", path: "/doc.yaml" },
+        signal: controller.signal,
+      });
+      expect(fileNode.type).toBe("file");
+
+      // Repeating cursor must reject instead of looping forever
+      list
+        .mockResolvedValueOnce({
+          entries: [{ name: "a.yaml", cid: "bafy-a", kind: "file" }],
+          next: "same-cursor",
+        })
+        .mockResolvedValueOnce({
+          entries: [{ name: "b.yaml", cid: "bafy-b", kind: "file" }],
+          next: "same-cursor",
+        });
+      await expect(source.get("bafy-root", "/")).rejects.toThrow(
+        "made no pagination progress",
+      );
+
+      // Empty page with non-null cursor must reject
+      list.mockResolvedValueOnce({
+        entries: [],
+        next: "empty-cursor",
+      });
+      await expect(source.get("bafy-root", "/")).rejects.toThrow(
+        "made no pagination progress",
+      );
     });
   },
 );

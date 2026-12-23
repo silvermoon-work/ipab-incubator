@@ -386,6 +386,9 @@ importers:
       '@ipab/kernel-client':
         specifier: 'catalog:'
         version: 0.3.0
+      multiformats:
+        specifier: 'catalog:'
+        version: 14.0.5
     devDependencies:
       '@ipab/bundle-builder':
         specifier: 'catalog:'

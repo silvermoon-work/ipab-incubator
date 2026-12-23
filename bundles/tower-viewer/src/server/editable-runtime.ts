@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { runKernelApp, type KernelApp } from "@ipab/app-sdk";
+import {
+  encodeSchema,
+  parseBundleManifest,
+  parseBundleType,
+} from "@ipab/bundle";
 import type { KernelClient } from "@ipab/kernel-client";
 import {
   createMcpAppServer,
@@ -9,7 +15,6 @@ import {
   type ReadAppAsset,
 } from "@ipab/mcp-apps-sdk";
 import {
-  createKernelBundleLoader,
   parseViewerInput,
   pathsConflict,
   readViewerFile,
@@ -29,6 +34,7 @@ import {
 } from "@ipab/viewer-sdk";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CID } from "multiformats/cid";
 import { z } from "zod";
 
 export { pathsConflict };
@@ -246,10 +252,182 @@ function updateManifestPreviewYaml(
   return new TextEncoder().encode(lines.join("\n"));
 }
 
+const MAX_TRAVERSAL_DEPTH = 16;
+const MAX_TRAVERSAL_ENTRIES = 4096;
+const LIST_PAGE_LIMIT = 512;
+const MAX_MANIFEST_BYTES = 256 * 1024;
+const MAX_TYPE_BYTES = 512 * 1024;
+
+function normalizeSafeBundlePath(raw: string): string {
+  const trimmed = raw.replace(/^\/+/, "");
+  if (
+    trimmed.length === 0 ||
+    trimmed.includes("\\") ||
+    trimmed.includes("\0") ||
+    trimmed.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+  ) {
+    throw new Error(`Invalid bundle relative path: "${raw}"`);
+  }
+  return trimmed;
+}
+
+function assertCanonicalCid(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed !== raw || trimmed.length === 0) {
+    throw new Error(`Invalid bundle CID: "${raw}"`);
+  }
+  const parsed = CID.parse(trimmed);
+  if (parsed.toString() !== trimmed) {
+    throw new Error(`Non-canonical bundle CID: "${raw}"`);
+  }
+  return trimmed;
+}
+
+async function listTowerBundleFiles(
+  client: KernelClient,
+  cid: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const files: string[] = [];
+  let visitedEntries = 0;
+  async function walk(
+    dirPath: string | undefined,
+    depth: number,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    if (depth > MAX_TRAVERSAL_DEPTH) {
+      throw new Error(
+        `Bundle directory depth exceeds limit of ${String(MAX_TRAVERSAL_DEPTH)}`,
+      );
+    }
+    const targetPath = dirPath === undefined ? "/" : `/${dirPath}`;
+    let after: string | null = null;
+    const seenCursors = new Set<string>();
+    for (;;) {
+      signal?.throwIfAborted();
+      const page = await client.content.list(
+        {
+          target: { root: cid, path: targetPath },
+          after,
+          limit: LIST_PAGE_LIMIT,
+        },
+        signal ? { signal } : undefined,
+      );
+      for (const entry of page.entries) {
+        signal?.throwIfAborted();
+        visitedEntries++;
+        if (visitedEntries > MAX_TRAVERSAL_ENTRIES) {
+          throw new Error(
+            `Bundle directory traversal exceeds limit of ${String(MAX_TRAVERSAL_ENTRIES)} entries`,
+          );
+        }
+        const relativePath =
+          dirPath === undefined ? entry.name : `${dirPath}/${entry.name}`;
+        const validatedPath = normalizeSafeBundlePath(relativePath);
+        if (entry.kind === "file") {
+          files.push(validatedPath);
+        } else if (entry.kind === "directory" || entry.kind === "bundle") {
+          await walk(validatedPath, depth + 1);
+        } else {
+          throw new Error(
+            `Unsupported bundle entry kind "${String(entry.kind)}" at "${validatedPath}"`,
+          );
+        }
+      }
+      if (page.next === null) {
+        break;
+      }
+      if (
+        page.entries.length === 0 ||
+        page.next === after ||
+        seenCursors.has(page.next)
+      ) {
+        throw new Error(
+          `Non-progressing content.list pagination cursor "${page.next}" at "${targetPath}"`,
+        );
+      }
+      seenCursors.add(page.next);
+      after = page.next;
+    }
+  }
+  await walk(undefined, 0);
+  files.sort();
+  return files;
+}
+
+function createTowerKernelBundleLoader(
+  client: KernelClient,
+): ViewerBundleLoader {
+  return {
+    async open(cid, options = {}): Promise<ViewerBundleReader> {
+      const normalizedCid = assertCanonicalCid(cid);
+      options.signal?.throwIfAborted();
+      const inspection = await client.content.inspect(
+        { target: { root: normalizedCid, path: "/" } },
+        options.signal ? { signal: options.signal } : undefined,
+      );
+      if (inspection.node.kind !== "bundle") {
+        throw new Error(
+          `Expected a bundle at ${normalizedCid}, got ${inspection.node.kind}`,
+        );
+      }
+      const files = await listTowerBundleFiles(
+        client,
+        normalizedCid,
+        options.signal,
+      );
+      const fileSet = new Set(files);
+      const readFile: ViewerBundleReader["readFile"] = async (
+        path,
+        readOptions = {},
+      ) => {
+        readOptions.signal?.throwIfAborted();
+        const validated = normalizeSafeBundlePath(path);
+        if (!fileSet.has(validated)) {
+          throw new Error(`Bundle file "${validated}" not found`);
+        }
+        const download = await client.downloadFile({
+          target: { root: normalizedCid, path: `/${validated}` },
+          ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+        });
+        return Readable.toWeb(download.stream) as ReadableStream<Uint8Array>;
+      };
+      const manifest = parseBundleManifest(
+        await readViewerFile(
+          await readFile(".bundle.yaml", options),
+          MAX_MANIFEST_BYTES,
+          options.signal,
+        ),
+      );
+      const type = parseBundleType(
+        await readViewerFile(
+          await readFile(manifest.type, options),
+          MAX_TYPE_BYTES,
+          options.signal,
+        ),
+      );
+      const typeCid = (await encodeSchema(type)).cid.toString();
+      if (typeCid !== inspection.node.tid) {
+        throw new Error(
+          `Bundle type CID mismatch: schema evaluated to ${typeCid} but kernel reported ${inspection.node.tid}`,
+        );
+      }
+      return {
+        cid: normalizedCid,
+        manifest,
+        type,
+        typeCid,
+        files: Object.freeze([...files]),
+        readFile,
+      };
+    },
+  };
+}
+
 export function createKernelEditableStorage(
   client: KernelClient,
 ): EditableViewerStorage {
-  const loader = createKernelBundleLoader(client);
+  const loader = createTowerKernelBundleLoader(client);
   return {
     open(cid, options) {
       return loader.open(cid, options);
@@ -946,7 +1124,13 @@ export function createEditableViewerKernelApp<Model>(
         storage,
         signal: ctx.kernel.signal,
       });
-      return createEditableViewerMcpServer(viewer, session);
+      return createEditableViewerMcpServer(
+        viewer,
+        session,
+        ctx.readAppAsset !== undefined
+          ? { readAppAsset: ctx.readAppAsset }
+          : {},
+      );
     },
   });
 }

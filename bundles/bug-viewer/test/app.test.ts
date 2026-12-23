@@ -154,7 +154,11 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
           .parse(await uiCall("close"));
         expect(closed.bundleCid).toBe(saved.bundleCid);
         await session.stop();
-        await session.waitForExit();
+        const firstExit = await session.waitForExit();
+        expect(firstExit.process.state).toMatchObject({
+          kind: "exited",
+          exit: { kind: "code", code: 0 },
+        });
 
         expect(await work.readBundleFile(closed.bundleCid, path)).toEqual(
           Buffer.from([1, 2, 3]),
@@ -188,7 +192,10 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
         });
         await second.stop();
         const exited = await second.waitForExit();
-        expect(exited.process.state.kind).toBe("exited");
+        expect(exited.process.state).toMatchObject({
+          kind: "exited",
+          exit: { kind: "code", code: 0 },
+        });
       } finally {
         await work.close();
       }

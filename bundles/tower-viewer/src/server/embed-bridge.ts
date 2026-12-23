@@ -125,10 +125,10 @@ function extractRpcErrorCode(errorObj: Record<string, unknown>): string {
 }
 
 export function buildCapabilityNotGrantedMessage(
-  appCid: string | null,
+  appCid: string | null = null,
 ): string {
-  const cidPlaceholder = appCid ?? "<TOWER_VIEWER_CID>";
-  return `当前 Daemon 未向本 Tower Viewer 授予 session.embed 嵌入能力。如需启用原生嵌入式 App 渲染，请配置环境变量 IPAB_SESSION_EMBED_ALLOWLIST=${cidPlaceholder} 后重启 IPAB Daemon。`;
+  void appCid;
+  return "当前宿主不支持 session.embed 嵌入式子会话能力，已自动降级为结构化预览与只读摘要视图。可使用下方独立命令打开目标，或继续通过悬浮胶囊巡塔。";
 }
 
 export function createTowerShutdownHandler(

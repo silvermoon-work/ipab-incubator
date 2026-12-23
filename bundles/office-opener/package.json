@@ -19,7 +19,8 @@
   "dependencies": {
     "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
-    "@ipab/kernel-client": "catalog:"
+    "@ipab/kernel-client": "catalog:",
+    "multiformats": "catalog:"
   },
   "devDependencies": {
     "@ipab/bundle-builder": "catalog:",

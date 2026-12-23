@@ -114,7 +114,11 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
           .parse(await call("close", {}, true)),
       ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
       await session.stop();
-      await session.waitForExit();
+      const firstExit = await session.waitForExit();
+      expect(firstExit.process.state).toMatchObject({
+        kind: "exited",
+        exit: { kind: "code", code: 0 },
+      });
 
       const reopened = await work.startMcpSession(appCar, [saved.bundleCid]);
       const loaded = await reopened.callTool(
@@ -133,7 +137,11 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
           .parse(closed.structuredContent),
       ).toMatchObject({ status: "closed", bundleCid: saved.bundleCid });
       await reopened.stop();
-      await reopened.waitForExit();
+      const secondExit = await reopened.waitForExit();
+      expect(secondExit.process.state).toMatchObject({
+        kind: "exited",
+        exit: { kind: "code", code: 0 },
+      });
     } finally {
       await work.close();
     }

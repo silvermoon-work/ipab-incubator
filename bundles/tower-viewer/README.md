@@ -1,6 +1,7 @@
 # Tower Viewer (`@ipab/tower-viewer`)
 
-基于 `@ipab/viewer-sdk@0.2.0` 的共识之塔工作台。浏览器只读浏览，
+基于 `@ipab/viewer-sdk@0.3.0-rc.0` 与 Kernel ABI
+1.0.0 的共识之塔工作台。浏览器只读浏览，
 Agent 通过 MCP 修改、保存和加载 Bundle；内容级 Citation 点选由内嵌子 Viewer 负责。
 
 ## 数据与后端能力
@@ -47,10 +48,9 @@ Agent 通过 MCP 修改、保存和加载 Bundle；内容级 Citation 点选由�
   内嵌子 Viewer（Blueprint / Wiki / UML / Weekly Draft 等）承担，避免双层
   Citation FAB 冲突。
 
-嵌入依赖 `session.embed` 能力与 Daemon 的
-`IPAB_SESSION_EMBED_ALLOWLIST=<TOWER_VIEWER_CID>` 配置。未授权或加载降级时，
-保留安全 Card Preview、Schema CID、文件清单、Blueprint 只读摘要及独立打开命令；
-不因此启用任何前端写能力。关闭/退出仍回收子会话。
+当前 Kernel ABI 1.0.0 宿主暂不提供 `session.embed` 嵌入式子会话通道，
+Tower Viewer 自动降级为安全 Card Preview、Schema CID、文件清单、
+Blueprint 只读摘要及独立打开命令；不因此启用任何前端写能力，关闭/退出仍回收子会话。
 
 ## 构建与验证
 

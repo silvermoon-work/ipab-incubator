@@ -57,7 +57,6 @@ type FallbackInfo =
       readonly kind: "capability_not_granted";
       readonly title: string;
       readonly detail: string;
-      readonly allowlistCmd: string;
     }
   | {
       readonly kind: "degraded";
@@ -254,9 +253,7 @@ export function EmbeddedSessionFrame({
     "opening" | "mounting" | "ready" | "fallback"
   >("opening");
   const [fallback, setFallback] = useState<FallbackInfo | null>(null);
-  const [copiedTarget, setCopiedTarget] = useState<
-    "allowlist" | "openCmd" | null
-  >(null);
+  const [copiedTarget, setCopiedTarget] = useState<"openCmd" | null>(null);
 
   const effectivePreview =
     previewCard ?? deliverableInspection?.preview ?? null;
@@ -303,17 +300,15 @@ export function EmbeddedSessionFrame({
     void cleanupActive();
 
     if (!embedAvailable) {
-      const appPlaceholder = towerViewerCid ?? "<TOWER_VIEWER_CID>";
       setPhase("fallback");
       setFallback({
         kind: "capability_not_granted",
         title:
           targetKind === "blueprint"
-            ? "未授予 session.embed 嵌入能力（Blueprint 只读摘要视图）"
-            : "未授予 session.embed 嵌入能力（降级展示 Card Preview）",
+            ? "当前宿主不支持 session.embed 嵌入能力（Blueprint 只读摘要视图）"
+            : "当前宿主不支持 session.embed 嵌入能力（降级展示 Card Preview）",
         detail:
-          "当前 IPAB Daemon 未将此 Tower Viewer 加入嵌入式会话白名单，已切换为结构化只读视图，不影响悬浮胶囊控塔。",
-        allowlistCmd: `IPAB_SESSION_EMBED_ALLOWLIST=${appPlaceholder}`,
+          "当前宿主未提供 session.embed 嵌入式子会话通道，已自动切换为结构化预览与只读摘要视图，不影响悬浮胶囊控塔或独立打开。",
       });
       return () => {
         void cleanupActive();
@@ -470,17 +465,14 @@ export function EmbeddedSessionFrame({
           return;
         }
         if (!res.available) {
-          const appPlaceholder =
-            res.appCid ?? towerViewerCid ?? "<TOWER_VIEWER_CID>";
           setPhase("fallback");
           setFallback({
             kind: "capability_not_granted",
             title:
               targetKind === "blueprint"
-                ? "未授予 session.embed 嵌入能力（Blueprint 只读摘要视图）"
-                : "未授予 session.embed 嵌入能力（降级展示 Card Preview）",
+                ? "当前宿主不支持 session.embed 嵌入能力（Blueprint 只读摘要视图）"
+                : "当前宿主不支持 session.embed 嵌入能力（降级展示 Card Preview）",
             detail: res.message,
-            allowlistCmd: `IPAB_SESSION_EMBED_ALLOWLIST=${appPlaceholder}`,
           });
           return;
         }
@@ -526,7 +518,7 @@ export function EmbeddedSessionFrame({
     createHostBridge,
   ]);
 
-  const copyText = (text: string, which: "allowlist" | "openCmd") => {
+  const copyText = (text: string, which: "openCmd") => {
     setCopiedTarget(which);
     const clipboard =
       typeof navigator !== "undefined"
@@ -609,26 +601,6 @@ export function EmbeddedSessionFrame({
                 <strong>{fallback.title}</strong>
               </div>
               <p>{fallback.detail}</p>
-              {fallback.kind === "capability_not_granted" ? (
-                <div className="copy-code-row">
-                  <pre
-                    className="copy-code-block"
-                    data-testid="allowlist-instruction"
-                  >
-                    {fallback.allowlistCmd}
-                  </pre>
-                  <button
-                    type="button"
-                    className="mini-btn"
-                    data-testid="copy-allowlist-btn"
-                    onClick={() => {
-                      copyText(fallback.allowlistCmd, "allowlist");
-                    }}
-                  >
-                    {copiedTarget === "allowlist" ? "已复制" : "复制配置"}
-                  </button>
-                </div>
-              ) : null}
               {fallback.kind === "degraded" && fallback.webUrl ? (
                 <p className="fallback-web-url">
                   Web 地址：<code>{fallback.webUrl}</code>
