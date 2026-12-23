@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { DoctorCheck, DoctorReport } from "./types.js";
 
 export interface DoctorCommandResult {
@@ -11,21 +13,47 @@ export interface DoctorCommandResult {
 export type DoctorCommandRunner = (
   command: string,
   args: readonly string[],
+  env?: Readonly<Record<string, string | undefined>>,
 ) => DoctorCommandResult;
 
 export interface DoctorOptions {
-  adapter: "copilot" | "mock";
-  explicitAdapter?: boolean;
+  adapter?: "copilot" | "mock";
   nodeVersion?: string;
+  expectedNodeVersion?: string;
   env?: Readonly<Record<string, string | undefined>>;
   runCommand?: DoctorCommandRunner;
 }
 
-const DEFAULT_COMMAND_RUNNER: DoctorCommandRunner = (command, args) => {
+function buildCleanDockerEnv(
+  baseEnv: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  const allow = [
+    "PATH",
+    "Path",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "COMSPEC",
+    "ComSpec",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "HOME",
+  ];
+  for (const key of allow) {
+    const val = baseEnv[key];
+    if (val !== undefined) clean[key] = val;
+  }
+  return clean;
+}
+
+const DEFAULT_COMMAND_RUNNER: DoctorCommandRunner = (command, args, env) => {
   const res = spawnSync(command, args, {
     encoding: "utf8",
     shell: false,
     timeout: 10_000,
+    ...(env ? { env } : {}),
   });
   return {
     status: res.status,
@@ -34,6 +62,25 @@ const DEFAULT_COMMAND_RUNNER: DoctorCommandRunner = (command, args) => {
     ...(res.error ? { error: res.error } : {}),
   };
 };
+
+export function readPinnedNodeVersion(startDir = process.cwd()): string | null {
+  let current = resolve(startDir);
+  for (let i = 0; i < 8; i += 1) {
+    const candidate = join(current, ".node-version");
+    if (existsSync(candidate)) {
+      const content = readFileSync(candidate, "utf8").trim();
+      if (content) return content.replace(/^v/, "");
+    }
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function normalizeNodeVersion(raw: string): string {
+  return raw.trim().replace(/^v/, "");
+}
 
 function parseNodeVersion(raw: string): [number, number, number] | null {
   const match = /^v?(\d+)\.(\d+)\.(\d+)/.exec(raw.trim());
@@ -45,118 +92,183 @@ function parseNodeVersion(raw: string): [number, number, number] | null {
   ];
 }
 
-function isNodeSupported(version: [number, number, number]): boolean {
-  const [major, minor] = version;
-  return major > 22 || (major === 22 && minor >= 20);
-}
-
-export function runDoctor(options: DoctorOptions): DoctorReport {
-  const adapter = options.adapter;
-  const nodeVersion = options.nodeVersion ?? process.version;
+export function runDoctor(options: DoctorOptions = {}): DoctorReport {
+  const mode = options.adapter ?? "all";
+  const nodeVersion = normalizeNodeVersion(
+    options.nodeVersion ?? process.versions.node,
+  );
+  const pinnedNode =
+    options.expectedNodeVersion !== undefined
+      ? normalizeNodeVersion(options.expectedNodeVersion)
+      : readPinnedNodeVersion();
   const env = options.env ?? process.env;
   const runCommand = options.runCommand ?? DEFAULT_COMMAND_RUNNER;
+  const cleanDockerEnv = buildCleanDockerEnv(env);
   const checks: DoctorCheck[] = [];
 
-  const parsedNode = parseNodeVersion(nodeVersion);
-  if (parsedNode && isNodeSupported(parsedNode)) {
-    checks.push({
-      id: "node.version",
-      label: "Node.js runtime",
-      status: "pass",
-      blocking: true,
-      detail: `Node.js ${nodeVersion} satisfies >=22.20.0.`,
-    });
-  } else {
+  const parsed = parseNodeVersion(nodeVersion);
+  const meetsMinimum =
+    parsed !== null &&
+    (parsed[0] > 24 || (parsed[0] === 24 && parsed[1] >= 14));
+  if (!meetsMinimum) {
     checks.push({
       id: "node.version",
       label: "Node.js runtime",
       status: "fail",
       blocking: true,
-      detail: `Node.js ${nodeVersion} does not satisfy >=22.20.0.`,
+      detail: `Node.js v${nodeVersion} does not satisfy >=24.14.0${pinnedNode ? ` (pinned .node-version: ${pinnedNode})` : ""}.`,
+    });
+  } else if (pinnedNode && nodeVersion !== pinnedNode) {
+    checks.push({
+      id: "node.version",
+      label: "Node.js runtime",
+      status: "warn",
+      blocking: false,
+      detail: `Node.js v${nodeVersion} satisfies >=24.14.0 but differs from pinned .node-version (${pinnedNode}).`,
+    });
+  } else {
+    checks.push({
+      id: "node.version",
+      label: "Node.js runtime",
+      status: "pass",
+      blocking: true,
+      detail: pinnedNode
+        ? `Node.js v${nodeVersion} matches pinned .node-version (${pinnedNode}).`
+        : `Node.js v${nodeVersion} satisfies >=24.14.0.`,
     });
   }
 
-  const dockerCli = runCommand("docker", ["--version"]);
+  // Reject implicit remote DOCKER_HOST / DOCKER_CONTEXT overrides.
+  const remoteHost = env.DOCKER_HOST?.trim();
+  const remoteContext = env.DOCKER_CONTEXT?.trim();
+  const isRemoteHost =
+    Boolean(remoteHost) && !/^(unix:\/\/|npipe:\/\/)/i.test(remoteHost ?? "");
+  if (isRemoteHost || (remoteContext && remoteContext !== "default")) {
+    checks.push({
+      id: "docker.local",
+      label: "Docker local endpoint",
+      status: "fail",
+      blocking: true,
+      detail:
+        "Implicit remote DOCKER_HOST or non-default DOCKER_CONTEXT is unsupported; use local Docker daemon.",
+    });
+  }
+
+  // Both mock and copilot require local Linux Docker + read-only permission probe.
+  const dockerCli = runCommand("docker", ["--version"], cleanDockerEnv);
   const dockerCliOk = !dockerCli.error && dockerCli.status === 0;
   checks.push({
     id: "docker.cli",
     label: "Docker CLI",
-    status: dockerCliOk ? "pass" : adapter === "copilot" ? "fail" : "warn",
-    blocking: adapter === "copilot",
+    status: dockerCliOk ? "pass" : "fail",
+    blocking: true,
     detail: dockerCliOk
       ? dockerCli.stdout.trim() || "Docker CLI available."
-      : "Docker CLI not found on PATH.",
+      : "Docker CLI not found on PATH. Install Docker to run sandboxed evaluations.",
   });
 
+  let linuxDaemonOk = false;
   if (dockerCliOk) {
-    const dockerInfo = runCommand("docker", [
-      "info",
-      "--format",
-      "{{.ServerVersion}}",
-    ]);
-    const daemonOk = !dockerInfo.error && dockerInfo.status === 0;
-    checks.push({
-      id: "docker.daemon",
-      label: "Docker daemon",
-      status: daemonOk ? "pass" : adapter === "copilot" ? "fail" : "warn",
-      blocking: adapter === "copilot",
-      detail: daemonOk
-        ? `Docker daemon reachable (server ${dockerInfo.stdout.trim() || "unknown"}).`
-        : "Docker daemon is not reachable. Start Docker Desktop / dockerd before running with --adapter copilot.",
-    });
+    const dockerVer = runCommand(
+      "docker",
+      ["version", "--format", "{{.Server.Os}}|{{.Server.Version}}"],
+      cleanDockerEnv,
+    );
+    const timedOut =
+      dockerVer.error?.message.includes("ETIMEDOUT") ||
+      dockerVer.error?.name === "TimeoutError";
+    if (!dockerVer.error && dockerVer.status === 0) {
+      const [serverOs = "", serverVer = ""] = dockerVer.stdout
+        .trim()
+        .split("|");
+      const isLinux = serverOs.toLowerCase() === "linux";
+      linuxDaemonOk = isLinux;
+      checks.push({
+        id: "docker.daemon",
+        label: "Docker Linux daemon",
+        status: isLinux ? "pass" : "fail",
+        blocking: true,
+        detail: isLinux
+          ? `Local Linux Docker daemon reachable (server ${serverVer || "unknown"}).`
+          : `Docker server OS is "${serverOs || "unknown"}", expected "linux". Switch to Linux containers.`,
+      });
+    } else {
+      checks.push({
+        id: "docker.daemon",
+        label: "Docker Linux daemon",
+        status: "fail",
+        blocking: true,
+        detail: timedOut
+          ? "Docker daemon check timed out. Retry after Docker finishes starting."
+          : "Docker daemon is not reachable. Start Docker Desktop or dockerd.",
+      });
+    }
   } else {
     checks.push({
       id: "docker.daemon",
-      label: "Docker daemon",
-      status: adapter === "copilot" ? "fail" : "warn",
-      blocking: adapter === "copilot",
+      label: "Docker Linux daemon",
+      status: "fail",
+      blocking: true,
       detail: "Skipped daemon check because Docker CLI is unavailable.",
     });
   }
 
-  if (adapter === "copilot") {
-    const authBlocking = options.explicitAdapter ?? true;
-    const authEnvKeys = [
-      "COPILOT_GITHUB_TOKEN",
-      "GH_TOKEN",
-      "GITHUB_TOKEN",
-    ].filter((key) => Boolean(env[key] && env[key].trim().length > 0));
-    if (authEnvKeys.length > 0) {
-      checks.push({
-        id: "copilot.auth",
-        label: "Copilot authentication",
-        status: "pass",
-        blocking: authBlocking,
-        detail: `Auth environment variable present (${authEnvKeys.join(", ")}); value redacted.`,
-      });
-    } else {
-      const ghAuth = runCommand("gh", ["auth", "status"]);
-      const ghOk = !ghAuth.error && ghAuth.status === 0;
-      checks.push({
-        id: "copilot.auth",
-        label: "Copilot authentication",
-        status: ghOk ? "pass" : authBlocking ? "fail" : "warn",
-        blocking: authBlocking,
-        detail: ghOk
-          ? "Authenticated via GitHub CLI session (credentials redacted)."
-          : "No COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN set and `gh auth status` failed.",
-      });
-    }
+  if (linuxDaemonOk) {
+    const psProbe = runCommand(
+      "docker",
+      ["ps", "--quiet", "--limit", "1"],
+      cleanDockerEnv,
+    );
+    const psOk = !psProbe.error && psProbe.status === 0;
+    checks.push({
+      id: "docker.permission",
+      label: "Docker read-only permission",
+      status: psOk ? "pass" : "fail",
+      blocking: true,
+      detail: psOk
+        ? "Read-only Docker probe succeeded (note: does not guarantee container create permission)."
+        : "Insufficient permission to query local Docker daemon. Check docker group or Desktop access.",
+    });
   } else {
+    checks.push({
+      id: "docker.permission",
+      label: "Docker read-only permission",
+      status: "fail",
+      blocking: true,
+      detail:
+        "Skipped permission probe because Linux Docker daemon is unavailable.",
+    });
+  }
+
+  if (mode === "mock") {
     checks.push({
       id: "adapter.mock",
       label: "Mock adapter",
       status: "pass",
       blocking: false,
       detail:
-        "Deterministic offline mock adapter selected; no external auth required.",
+        "Offline Docker-sandboxed mock adapter selected; no GH_TOKEN required.",
+    });
+  } else {
+    const hasGhToken = Boolean(env.GH_TOKEN && env.GH_TOKEN.trim().length > 0);
+    const authBlocking = mode === "copilot";
+    checks.push({
+      id: "copilot.auth",
+      label: "Copilot GH_TOKEN",
+      status: hasGhToken ? "pass" : authBlocking ? "fail" : "warn",
+      blocking: authBlocking,
+      detail: hasGhToken
+        ? "GH_TOKEN environment variable is set (value redacted)."
+        : authBlocking
+          ? "GH_TOKEN is required for --adapter copilot. Set GH_TOKEN or use --adapter mock."
+          : "GH_TOKEN is not set; copilot runs are unavailable, use --adapter mock for offline runs.",
     });
   }
 
   const ok = checks.every((c) => !(c.blocking && c.status === "fail"));
   return {
     ok,
-    adapter,
+    adapter: mode,
     checkedAt: new Date().toISOString(),
     checks,
   };

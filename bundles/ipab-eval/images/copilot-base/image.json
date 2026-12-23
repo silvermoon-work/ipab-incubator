@@ -4,5 +4,5 @@
   "version": "1.0.0",
   "dockerfile": "Dockerfile",
   "context": ".",
-  "description": "Node.js 22 sandbox image with git and GitHub Copilot CLI for isolated Skill RSI evaluations."
+  "description": "Linux sandbox image with Node.js, git, GitHub Copilot CLI (@github/copilot), and non-root eval directories for isolated Skill RSI evaluations."
 }

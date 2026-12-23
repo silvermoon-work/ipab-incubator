@@ -1,5 +1,6 @@
 import type { LoadedBundle } from "../../bundle.js";
 import type {
+  AppliedOverlayRecord,
   ImageManifest,
   OverlayManifest,
   RunTelemetry,
@@ -18,6 +19,14 @@ export interface AdapterRunInput {
 
 export interface AdapterRunResult {
   status: "completed" | "failed" | "timeout";
+  exitCode: number;
+  completedTurns: number;
+  imageDigest: string;
+  digestKind: "local-image-id" | "repo-digest";
+  captureComplete: boolean;
+  cleanupVerified: boolean;
+  failureReason?: string;
+  appliedOverlays: AppliedOverlayRecord[];
   transcript: TranscriptEvent[];
   snapshotFiles: Map<string, Uint8Array>;
   telemetry: RunTelemetry;

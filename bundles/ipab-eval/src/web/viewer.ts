@@ -1,10 +1,16 @@
 import type {
   CandidateComparison,
   CompareManifest,
+  CompareViewerPayload,
+  DimensionDiff,
+  PackagedScoreDrilldown,
   StatusTransition,
 } from "../types.js";
 
+export type { CompareViewerPayload };
+
 type FilterKind = "all" | "regressed" | "improved" | "unchanged";
+type DrilldownTab = "report" | "score" | "review";
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -23,12 +29,29 @@ function transitionClass(transition: StatusTransition): string {
   return "tr-same";
 }
 
+function dimensionClass(dim: DimensionDiff): string {
+  if (dim.regressed) return "tr-regressed";
+  if (dim.improved) return "tr-improved";
+  return "tr-same";
+}
+
 function verdictBadge(verdict: "PASS" | "FAIL"): HTMLSpanElement {
   return el(
     "span",
     verdict === "PASS" ? "badge badge-pass" : "badge badge-fail",
     verdict,
   );
+}
+
+function renderWarningsCard(warnings: readonly string[]): HTMLElement {
+  const card = el("section", "card warning-card");
+  card.appendChild(el("h2", undefined, "Axis Warnings"));
+  const list = el("ul");
+  for (const warning of warnings) {
+    list.appendChild(el("li", undefined, warning));
+  }
+  card.appendChild(list);
+  return card;
 }
 
 function renderSummaryCard(manifest: CompareManifest): HTMLElement {
@@ -42,7 +65,8 @@ function renderSummaryCard(manifest: CompareManifest): HTMLElement {
     "Run",
     "Verdict",
     "Transition",
-    "Dimensions",
+    "Gated Dimensions",
+    "Changed Axes",
     "Score CID",
   ]) {
     headRow.appendChild(el("th", undefined, heading));
@@ -67,6 +91,7 @@ function renderSummaryCard(manifest: CompareManifest): HTMLElement {
       `${String(manifest.baseline.dimensionPassCount)}/${String(manifest.baseline.dimensionTotalCount)}`,
     ),
   );
+  baseRow.appendChild(el("td", "tr-same", "—"));
   const baseCidCell = el("td");
   baseCidCell.appendChild(el("code", undefined, manifest.baseline.scoreCid));
   baseRow.appendChild(baseCidCell);
@@ -88,6 +113,15 @@ function renderSummaryCard(manifest: CompareManifest): HTMLElement {
         `${String(cand.dimensionPassCount)}/${String(cand.dimensionTotalCount)}`,
       ),
     );
+    row.appendChild(
+      el(
+        "td",
+        cand.axisDiff.changedAxes.length > 1 ? "tr-regressed" : "tr-same",
+        cand.axisDiff.changedAxes.length > 0
+          ? cand.axisDiff.changedAxes.join(", ")
+          : "none",
+      ),
+    );
     const cidCell = el("td");
     cidCell.appendChild(el("code", undefined, cand.scoreCid));
     row.appendChild(cidCell);
@@ -99,15 +133,66 @@ function renderSummaryCard(manifest: CompareManifest): HTMLElement {
   return card;
 }
 
-function renderCandidateCard(cand: CandidateComparison): HTMLElement {
-  const card = el("section", "card");
-  const title = el(
-    "h2",
-    undefined,
-    `${cand.id}: ${cand.label} (${cand.status})`,
-  );
-  card.appendChild(title);
+function renderDrilldownPanel(
+  drilldown: PackagedScoreDrilldown | undefined,
+  activeTab: DrilldownTab,
+  onSelectTab: (tab: DrilldownTab) => void,
+): HTMLElement {
+  const container = el("div", "drilldown");
+  const toolbar = el("div", "toolbar");
+  const tabs: readonly { id: DrilldownTab; label: string }[] = [
+    { id: "report", label: "Report" },
+    { id: "score", label: "Score JSON" },
+    { id: "review", label: "Review Packet" },
+  ];
+  for (const tab of tabs) {
+    const btn = el(
+      "button",
+      activeTab === tab.id ? "active" : undefined,
+      tab.label,
+    );
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      onSelectTab(tab.id);
+    });
+    toolbar.appendChild(btn);
+  }
+  container.appendChild(toolbar);
 
+  const pre = el("pre", "drilldown-pre");
+  if (!drilldown) {
+    pre.textContent = "Packaged drilldown artifact unavailable.";
+  } else if (activeTab === "report") {
+    pre.textContent = drilldown.reportMd || "(empty report.md)";
+  } else if (activeTab === "score") {
+    pre.textContent = drilldown.scoreJson;
+  } else {
+    pre.textContent = drilldown.reviewPacketJson;
+  }
+  container.appendChild(pre);
+  return container;
+}
+
+function renderCandidateCard(
+  cand: CandidateComparison,
+  drilldown: PackagedScoreDrilldown | undefined,
+  activeTab: DrilldownTab,
+  onSelectTab: (tab: DrilldownTab) => void,
+): HTMLElement {
+  const card = el("section", "card");
+  card.appendChild(
+    el("h2", undefined, `${cand.id}: ${cand.label} (${cand.status})`),
+  );
+
+  if (cand.warnings.length > 0) {
+    const warnList = el("ul");
+    for (const w of cand.warnings) {
+      warnList.appendChild(el("li", "tr-regressed", w));
+    }
+    card.appendChild(warnList);
+  }
+
+  card.appendChild(el("h3", undefined, "Hard Gates"));
   const gateTable = el("table");
   const gHead = el("thead");
   const gHeadRow = el("tr");
@@ -127,10 +212,11 @@ function renderCandidateCard(cand: CandidateComparison): HTMLElement {
   gateTable.appendChild(gBody);
   card.appendChild(gateTable);
 
+  card.appendChild(el("h3", undefined, "Dimensions"));
   const dimTable = el("table");
   const dHead = el("thead");
   const dHeadRow = el("tr");
-  for (const h of ["Dimension", "Transition", "Candidate Reason"]) {
+  for (const h of ["Dimension", "Type", "Gate", "Transition", "Reason"]) {
     dHeadRow.appendChild(el("th", undefined, h));
   }
   dHead.appendChild(dHeadRow);
@@ -139,7 +225,9 @@ function renderCandidateCard(cand: CandidateComparison): HTMLElement {
   for (const dim of cand.dimensionDiffs) {
     const tr = el("tr");
     tr.appendChild(el("td", undefined, `${dim.id} — ${dim.label}`));
-    tr.appendChild(el("td", transitionClass(dim.transition), dim.transition));
+    tr.appendChild(el("td", undefined, dim.type));
+    tr.appendChild(el("td", undefined, dim.gate ? "gate" : "info"));
+    tr.appendChild(el("td", dimensionClass(dim), dim.transition));
     tr.appendChild(el("td", undefined, dim.candidateReason));
     dBody.appendChild(tr);
   }
@@ -147,6 +235,7 @@ function renderCandidateCard(cand: CandidateComparison): HTMLElement {
   card.appendChild(dimTable);
 
   if (cand.telemetryDeltas.length > 0) {
+    card.appendChild(el("h3", undefined, "Telemetry"));
     const telTable = el("table");
     const tHead = el("thead");
     const tHeadRow = el("tr");
@@ -159,28 +248,52 @@ function renderCandidateCard(cand: CandidateComparison): HTMLElement {
     for (const metric of cand.telemetryDeltas) {
       const tr = el("tr");
       tr.appendChild(el("td", undefined, metric.key));
-      tr.appendChild(el("td", undefined, String(metric.baseline)));
-      tr.appendChild(el("td", undefined, String(metric.candidate)));
-      const sign = metric.delta > 0 ? "+" : "";
-      tr.appendChild(el("td", undefined, `${sign}${String(metric.delta)}`));
+      tr.appendChild(el("td", undefined, String(metric.baseline ?? "—")));
+      tr.appendChild(el("td", undefined, String(metric.candidate ?? "—")));
+      const deltaText =
+        metric.delta === null
+          ? "—"
+          : `${metric.delta > 0 ? "+" : ""}${String(metric.delta)}`;
+      tr.appendChild(el("td", undefined, deltaText));
       tBody.appendChild(tr);
     }
     telTable.appendChild(tBody);
     card.appendChild(telTable);
   }
 
+  card.appendChild(el("h3", undefined, "Artifacts"));
+  card.appendChild(renderDrilldownPanel(drilldown, activeTab, onSelectTab));
+
   return card;
 }
 
 export function mountCompareViewer(
   root: HTMLElement,
-  manifest: CompareManifest,
+  payload: CompareViewerPayload,
 ): void {
+  const { manifest, drilldowns } = payload;
   let activeFilter: FilterKind = "all";
+  let baselineTab: DrilldownTab = "report";
+  const candidateTabs = new Map<string, DrilldownTab>();
 
   const render = (): void => {
     root.replaceChildren();
+    if (manifest.warnings.length > 0) {
+      root.appendChild(renderWarningsCard(manifest.warnings));
+    }
     root.appendChild(renderSummaryCard(manifest));
+
+    const baselineCard = el("section", "card");
+    baselineCard.appendChild(
+      el("h2", undefined, `Baseline Artifacts — ${manifest.baseline.label}`),
+    );
+    baselineCard.appendChild(
+      renderDrilldownPanel(drilldowns.baseline, baselineTab, (tab) => {
+        baselineTab = tab;
+        render();
+      }),
+    );
+    root.appendChild(baselineCard);
 
     const toolbar = el("div", "toolbar");
     const filters: readonly { id: FilterKind; label: string }[] = [
@@ -216,7 +329,13 @@ export function mountCompareViewer(
       return;
     }
     for (const cand of visible) {
-      root.appendChild(renderCandidateCard(cand));
+      const tab = candidateTabs.get(cand.id) ?? "report";
+      root.appendChild(
+        renderCandidateCard(cand, drilldowns[cand.id], tab, (nextTab) => {
+          candidateTabs.set(cand.id, nextTab);
+          render();
+        }),
+      );
     }
   };
 
@@ -228,8 +347,11 @@ if (typeof document !== "undefined") {
   const dataEl = document.getElementById("ipab-eval-data");
   const appEl = document.getElementById("app");
   if (dataEl && appEl && dataEl.textContent) {
-    const manifest = JSON.parse(dataEl.textContent) as CompareManifest;
-    mountCompareViewer(appEl, manifest);
+    const raw = JSON.parse(dataEl.textContent) as
+      CompareViewerPayload | CompareManifest;
+    const payload: CompareViewerPayload =
+      "manifest" in raw ? raw : { manifest: raw, drilldowns: {} };
+    mountCompareViewer(appEl, payload);
   }
 }
 /* c8 ignore stop */

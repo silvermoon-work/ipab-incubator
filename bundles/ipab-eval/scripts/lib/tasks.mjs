@@ -73,6 +73,15 @@ export async function buildCli() {
       js: "#!/usr/bin/env node",
     },
   });
+  await buildEsbuild({
+    entryPoints: [join(root, "src", "score", "worker.mjs")],
+    outfile: join(distDir, "score-worker.mjs"),
+    platform: "node",
+    format: "esm",
+    target: "node22.20",
+    bundle: true,
+    packages: "external",
+  });
 }
 
 export async function prebuild() {

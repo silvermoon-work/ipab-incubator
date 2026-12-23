@@ -8,8 +8,13 @@ import {
   loadBundle,
 } from "../bundle.js";
 import { runDoctor, type DoctorCommandRunner } from "../doctor.js";
-import { EvalError, EXIT_PREFLIGHT, EXIT_TIMEOUT } from "../errors.js";
-import { collectEnvSecrets } from "../redact.js";
+import {
+  EvalError,
+  EXIT_EXECUTION,
+  EXIT_PREFLIGHT,
+  EXIT_TIMEOUT,
+} from "../errors.js";
+import { collectEnvSecrets, findSecretsInFiles } from "../redact.js";
 import {
   BUNDLE_CONTENT_TYPES,
   BUNDLE_ENTRIES,
@@ -94,7 +99,12 @@ export async function executeRun(
     const adapter: RunAdapter =
       options.customAdapter ??
       (options.adapter === "mock"
-        ? new MockAdapter()
+        ? new MockAdapter({
+            ...(options.dockerExecutor
+              ? { executor: options.dockerExecutor }
+              : {}),
+            ...(options.env ? { env: options.env } : {}),
+          })
         : new CopilotAdapter({
             ...(options.dockerExecutor
               ? { executor: options.dockerExecutor }
@@ -122,16 +132,27 @@ export async function executeRun(
       finishedAt,
       durationMs,
       status: result.status,
+      exitCode: result.exitCode,
+      completedTurns: result.completedTurns,
+      imageDigest: result.imageDigest,
+      digestKind: result.digestKind,
+      captureComplete: result.captureComplete,
+      cleanupVerified: result.cleanupVerified,
+      ...(result.failureReason ? { failureReason: result.failureReason } : {}),
       image: { name: image.data.name, cid: image.cid },
       overlays: overlays.map((ov) => ({ name: ov.data.name, cid: ov.cid })),
+      appliedOverlays: result.appliedOverlays,
       scenario: { name: scenario.data.name, cid: scenario.cid },
       snapshotPaths: [...scenario.data.snapshotPaths],
       redactionCount: result.redactionCount,
       telemetry: result.telemetry,
     };
 
-    const files = new Map<string, Uint8Array | string>();
-    files.set(
+    const files = new Map<string, Uint8Array>();
+    const putText = (path: string, text: string): void => {
+      files.set(path, new Uint8Array(Buffer.from(text, "utf8")));
+    };
+    putText(
       ".bundle.yaml",
       formatBundleManifestYaml({
         title: `Run Snapshot: ${scenario.data.name} (${runId})`,
@@ -139,18 +160,28 @@ export async function executeRun(
         entry: BUNDLE_ENTRIES.run,
       }),
     );
-    files.set(
+    putText(
       ".bundle-type.yaml",
       formatBundleTypeYaml(BUNDLE_CONTENT_TYPES.run),
     );
-    files.set(BUNDLE_ENTRIES.run, `${JSON.stringify(manifest, null, 2)}\n`);
-    files.set(
+    putText(BUNDLE_ENTRIES.run, `${JSON.stringify(manifest, null, 2)}\n`);
+    putText(
       "transcript.jsonl",
       result.transcript.map((ev) => JSON.stringify(ev)).join("\n") +
         (result.transcript.length > 0 ? "\n" : ""),
     );
     for (const [relPath, bytes] of result.snapshotFiles.entries()) {
       files.set(`snapshot/${relPath}`, bytes);
+    }
+
+    // Final publication secret verification across every emitted file byte.
+    const contaminated = findSecretsInFiles(files, secrets);
+    if (contaminated.length > 0) {
+      throw new EvalError(
+        "SECRET_CONTAMINATION_DETECTED",
+        `Refusing to publish Run Snapshot Bundle: unredacted secret detected in ${contaminated.join(", ")}.`,
+        EXIT_EXECUTION,
+      );
     }
 
     const published = await publishBundleAtomically(absOut, files, inputDirs);

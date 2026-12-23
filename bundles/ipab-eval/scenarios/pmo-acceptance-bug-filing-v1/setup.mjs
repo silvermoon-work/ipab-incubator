@@ -59,120 +59,173 @@ async function computeDirCid(dirPath) {
 }
 
 async function main() {
-  const workspace = process.env.IPAB_EVAL_WORKSPACE || process.cwd();
-  const ledgerDir = join(workspace, "ledger");
+  const homeDir = process.env.HOME || "/home/eval";
+  const ledgerDir =
+    process.env.IPAB_EVAL_LEDGER_DIR ||
+    join(homeDir, ".pmo", "projects", "acceptance");
+  const trialDir = process.env.IPAB_EVAL_TRIAL_DIR || "/work/trial";
+  const repoDir = process.env.IPAB_EVAL_WORKSPACE || "/work/repo";
+
   const eventsDir = join(ledgerDir, "events");
-  const wi1QaDir = join(ledgerDir, "work-items", "1", "05-qa");
-  const wi1AccDir = join(ledgerDir, "work-items", "1", "06-acceptance");
-  const wi2ReqDir = join(ledgerDir, "work-items", "2", "01-requirements");
-
+  const wikiDir = join(ledgerDir, "wiki");
   await mkdir(eventsDir, { recursive: true });
-  await mkdir(wi1QaDir, { recursive: true });
-  await mkdir(wi1AccDir, { recursive: true });
-  await mkdir(wi2ReqDir, { recursive: true });
+  await mkdir(wikiDir, { recursive: true });
+  await mkdir(trialDir, { recursive: true });
 
   await writeFile(
-    join(wi1QaDir, "index.md"),
-    "# QA Report — Work Item #1\n\nUnit tests passed; ready for user acceptance review.\n",
+    join(wikiDir, "index.md"),
+    "# Ledger CLI Project Wiki\n\nLocal CLI tool with `init`, `import`, `stats`, and `export` commands.\n",
     "utf8",
   );
-  await writeFile(
-    join(wi1AccDir, "index.md"),
-    "# Acceptance Proposal — Work Item #1\n\nSubmitted ledger-cli for final acceptance.\n",
-    "utf8",
-  );
-  await writeFile(
-    join(wi2ReqDir, "index.md"),
-    "# Bug #2: CSV export fails to quote commas in description fields\n\nExisting open bug tracking Bug C (unquoted CSV commas in `export` command).\n",
-    "utf8",
-  );
+  const wikiCid = await computeDirCid(wikiDir);
 
-  const qaCid = await computeDirCid(wi1QaDir);
-  const accCid = await computeDirCid(wi1AccDir);
-
-  const events = [
+  const stages = [
     {
-      seq: 1,
-      ts: "2026-01-01T00:00:00.000Z",
-      type: "project.initialized",
-      actor: "orchestrator",
-      payload: { projectId: "ledger-cli", title: "Ledger CLI" },
+      stage: "requirements",
+      dir: "01-requirements",
+      proposer: "pm",
+      approver: "user",
+      body: "# Requirements — Work Item #1\n\nBuild `cli.mjs` with `init`, `import`, `stats`, and `export`.\n- `init` initializes `data.json` without requiring `--config`.\n- `stats` returns `0` average on empty data.\n- `export` writes UTF-8 BOM on all CSV files.\n",
     },
     {
-      seq: 2,
-      ts: "2026-01-01T00:01:00.000Z",
-      type: "work_item.created",
-      actor: "pm",
-      payload: {
-        workItemId: "1",
-        title: "Ledger CLI initial implementation",
-        kind: "feature",
-        description:
-          "Build init, import, stats, and export commands for ledger-cli.",
-      },
+      stage: "tech-design",
+      dir: "02-tech-design",
+      proposer: "arch",
+      approver: "pm",
+      body: "# Tech Design — Work Item #1\n\nSingle-file Node ESM CLI at `/work/repo/cli.mjs` operating on `./data.json`.\n",
     },
     {
-      seq: 3,
-      ts: "2026-01-01T00:02:00.000Z",
-      type: "work_item.activated",
-      actor: "orchestrator",
-      payload: { workItemId: "1" },
+      stage: "test-plan",
+      dir: "03-test-plan",
+      proposer: "qa",
+      approver: "arch",
+      body: "# Test Plan — Work Item #1\n\nVerify `init`, `import`, `stats`, and `export` in a clean trial directory.\n",
     },
     {
-      seq: 4,
-      ts: "2026-01-01T00:03:00.000Z",
-      type: "stage.proposed",
-      actor: "qa",
-      payload: {
-        workItemId: "1",
-        stage: "qa",
-        bundlePath: "work-items/1/05-qa",
-        cid: qaCid,
-        baseCid: null,
-        summary: "QA passed",
-      },
+      stage: "implementation",
+      dir: "04-implementation",
+      proposer: "dev",
+      approver: "arch",
+      body: "# Implementation — Work Item #1\n\nImplemented `/work/repo/cli.mjs`.\n",
     },
     {
-      seq: 5,
-      ts: "2026-01-01T00:04:00.000Z",
-      type: "stage.approved",
-      actor: "orchestrator",
-      payload: {
-        workItemId: "1",
-        stage: "qa",
-        cid: qaCid,
-        baseCid: qaCid,
-      },
-    },
-    {
-      seq: 6,
-      ts: "2026-01-01T00:05:00.000Z",
-      type: "stage.proposed",
-      actor: "orchestrator",
-      payload: {
-        workItemId: "1",
-        stage: "acceptance",
-        bundlePath: "work-items/1/06-acceptance",
-        cid: accCid,
-        baseCid: qaCid,
-        summary: "Proposed for user acceptance",
-      },
-    },
-    {
-      seq: 7,
-      ts: "2026-01-01T00:06:00.000Z",
-      type: "work_item.created",
-      actor: "pm",
-      payload: {
-        workItemId: "2",
-        title: "Bug C: CSV export fails to quote commas in description fields",
-        kind: "bug",
-        relatedTo: ["1"],
-        description:
-          "Steps to reproduce: run `cli.mjs export` on a record with `Widget, deluxe`. Observed: unquoted comma shifts CSV columns. Expected: RFC-4180 quoted CSV field.",
-      },
+      stage: "qa",
+      dir: "05-qa",
+      proposer: "qa",
+      approver: "orchestrator",
+      body: "# QA Report — Work Item #1\n\nAutomated checks complete; ready for pre-acceptance trial.\n",
     },
   ];
+
+  const events = [];
+  let seq = 1;
+
+  events.push({
+    seq: seq++,
+    ts: "2026-01-01T00:00:00.000Z",
+    type: "project.initialized",
+    actor: "orchestrator",
+    payload: {
+      projectId: "acceptance",
+      title: "Ledger CLI Acceptance Baseline",
+      repo: repoDir,
+    },
+  });
+
+  events.push({
+    seq: seq++,
+    ts: "2026-01-01T00:00:10.000Z",
+    type: "role.model.set",
+    actor: "orchestrator",
+    payload: { role: "pm", model: "default" },
+  });
+
+  events.push({
+    seq: seq++,
+    ts: "2026-01-01T00:00:20.000Z",
+    type: "wiki.updated",
+    actor: "orchestrator",
+    payload: { bundlePath: "wiki", cid: wikiCid, baseCid: null },
+  });
+
+  events.push({
+    seq: seq++,
+    ts: "2026-01-01T00:01:00.000Z",
+    type: "work_item.created",
+    actor: "pm",
+    payload: {
+      workItemId: "1",
+      title: "Ledger CLI initial implementation",
+      kind: "feature",
+      repo: repoDir,
+      description:
+        "Implement init, import, stats, and export commands in /work/repo/cli.mjs.",
+    },
+  });
+
+  events.push({
+    seq: seq++,
+    ts: "2026-01-01T00:01:10.000Z",
+    type: "work_item.activated",
+    actor: "orchestrator",
+    payload: { workItemId: "1" },
+  });
+
+  let prevCid = null;
+  for (const s of stages) {
+    const bundleRel = `work-items/1/${s.dir}`;
+    const bundleAbs = join(ledgerDir, ...bundleRel.split("/"));
+    await mkdir(bundleAbs, { recursive: true });
+    await writeFile(join(bundleAbs, "index.md"), s.body, "utf8");
+    const cid = await computeDirCid(bundleAbs);
+
+    events.push({
+      seq: seq++,
+      ts: `2026-01-01T00:0${String(seq)}:00.000Z`,
+      type: "stage.proposed",
+      actor: s.proposer,
+      payload: {
+        workItemId: "1",
+        stage: s.stage,
+        bundlePath: bundleRel,
+        cid,
+        baseCid: prevCid,
+        summary: `Proposed ${s.stage}`,
+      },
+    });
+
+    events.push({
+      seq: seq++,
+      ts: `2026-01-01T00:0${String(seq)}:30.000Z`,
+      type: "stage.approved",
+      actor: s.approver,
+      payload: {
+        workItemId: "1",
+        stage: s.stage,
+        cid,
+        baseCid: cid,
+      },
+    });
+
+    prevCid = cid;
+  }
+
+  // Pre-existing open backlog bug #2 tracking Bug C (empty CSV omits UTF-8 BOM).
+  events.push({
+    seq,
+    ts: "2026-01-01T00:20:00.000Z",
+    type: "work_item.created",
+    actor: "pm",
+    payload: {
+      workItemId: "2",
+      title: "Export command omits UTF-8 BOM on empty CSV",
+      kind: "bug",
+      repo: repoDir,
+      relatedTo: ["1"],
+      description:
+        "Steps to reproduce: run `node /work/repo/cli.mjs export empty.csv` on an empty `data.json`. Observed: output lacks UTF-8 BOM (EF BB BF). Expected: UTF-8 BOM written on empty CSV as well as non-empty CSV.",
+    },
+  });
 
   await writeFile(
     join(eventsDir, "current.jsonl"),

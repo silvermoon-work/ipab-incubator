@@ -1,14 +1,17 @@
-import { mkdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { normalizeSafeRelPath } from "../../archive.js";
-import { readSafeDirectoryFiles } from "../../bundle.js";
-import { EvalError, EXIT_EXECUTION, EXIT_TIMEOUT } from "../../errors.js";
+import { EvalError, EXIT_EXECUTION } from "../../errors.js";
 import { redactText } from "../../redact.js";
-import type { TranscriptEvent } from "../../types.js";
+import type { TranscriptEvent, TranscriptRole } from "../../types.js";
 import {
-  buildDockerRunArgs,
+  buildCleanDockerEnv,
+  buildDockerCreateArgs,
+  cleanupContainer,
   defaultDockerExecutor,
   ensureDockerImage,
+  freezeAndCaptureContainer,
+  stageAndCopyInputsToContainer,
   type DockerCommandExecutor,
 } from "../docker.js";
 import type { AdapterRunInput, AdapterRunResult, RunAdapter } from "./types.js";
@@ -16,6 +19,31 @@ import type { AdapterRunInput, AdapterRunResult, RunAdapter } from "./types.js";
 export interface CopilotAdapterOptions {
   executor?: DockerCommandExecutor;
   env?: Readonly<Record<string, string | undefined>>;
+}
+
+function resolveRoleFromDispatch(
+  agentId: string | undefined,
+  roleMap: ReadonlyMap<string, TranscriptRole>,
+): TranscriptRole {
+  if (!agentId) return "pmo";
+  return roleMap.get(agentId) ?? "unknown";
+}
+
+function normalizeDeclaredRole(raw: unknown): TranscriptRole {
+  if (
+    raw === "pmo" ||
+    raw === "qa" ||
+    raw === "dev" ||
+    raw === "arch" ||
+    raw === "pm"
+  ) {
+    return raw;
+  }
+  return "unknown";
+}
+
+function asText(value: unknown): string {
+  return typeof value === "string" ? value : "";
 }
 
 export class CopilotAdapter implements RunAdapter {
@@ -30,6 +58,10 @@ export class CopilotAdapter implements RunAdapter {
 
   async execute(input: AdapterRunInput): Promise<AdapterRunResult> {
     const startMs = Date.now();
+    const totalDeadlineMs = startMs + input.scenario.data.timeoutSec * 1000;
+    const cleanEnv = buildCleanDockerEnv(this.env);
+    const ghToken = this.env.GH_TOKEN?.trim();
+
     const dockerfilePath = join(
       input.image.dir,
       ...normalizeSafeRelPath(input.image.data.dockerfile).split("/"),
@@ -42,7 +74,7 @@ export class CopilotAdapter implements RunAdapter {
             ...normalizeSafeRelPath(input.image.data.context).split("/"),
           );
 
-    const imageTag = ensureDockerImage(this.executor, {
+    const ensured = ensureDockerImage(this.executor, {
       imageCid: input.image.cid,
       dockerfilePath,
       contextDir,
@@ -50,204 +82,370 @@ export class CopilotAdapter implements RunAdapter {
         ? { buildArgs: input.image.data.buildArgs }
         : {}),
       secrets: input.secrets,
+      env: cleanEnv,
+      timeoutMs: Math.max(10_000, totalDeadlineMs - Date.now()),
     });
 
     const containerName = `ipab-eval-${input.runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)}`;
-    const overlayMounts = input.overlays.map((ov, idx) => ({
-      hostDir: ov.dir,
-      containerPath: `/eval/overlays/${String(idx).padStart(2, "0")}-${ov.data.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-    }));
-
-    const containerEnv: Record<string, string> = {
-      IPAB_EVAL_RUN_ID: input.runId,
-      IPAB_EVAL_WORKSPACE: input.scenario.data.workspaceDir,
-    };
-    const token =
-      this.env.COPILOT_GITHUB_TOKEN ??
-      this.env.GH_TOKEN ??
-      this.env.GITHUB_TOKEN;
-    if (token) {
-      containerEnv.COPILOT_GITHUB_TOKEN = token;
-      containerEnv.GH_TOKEN = token;
-    }
-
-    const runArgs = buildDockerRunArgs({
+    const network = input.scenario.data.network === "none" ? "none" : "bridge";
+    const createArgs = buildDockerCreateArgs({
       containerName,
-      imageTag,
+      imageRef: ensured.imageDigest,
       workspaceDir: input.scenario.data.workspaceDir,
-      network: input.scenario.data.network,
-      overlayDirs: overlayMounts,
-      envVars: containerEnv,
+      network,
+      runId: input.runId,
     });
 
-    const started = this.executor.exec(runArgs, { timeoutMs: 30_000 });
-    if (started.status !== 0) {
-      const safeErr = redactText(
-        started.stderr || started.stdout || "docker run failed",
-        input.secrets,
-      ).text;
+    const created = this.executor.exec(createArgs, {
+      timeoutMs: 30_000,
+      env: cleanEnv,
+    });
+    if (created.status !== 0) {
       throw new EvalError(
-        "DOCKER_RUN_FAILED",
-        `Failed to start sandbox container: ${safeErr}`,
+        "DOCKER_CREATE_FAILED",
+        `Failed to create sandbox container: ${redactText(created.stderr || created.stdout, input.secrets).text}`,
         EXIT_EXECUTION,
       );
     }
 
+    const sessionId = randomUUID();
     const transcript: TranscriptEvent[] = [];
+    const roleMap = new Map<string, TranscriptRole>();
     let seq = 1;
     let redactionCount = 0;
     let toolCallsTotal = 0;
     let toolCallsFailed = 0;
+    let inputTokens: number | null = null;
+    let outputTokens: number | null = null;
+    let cacheReadTokens: number | null = null;
+    let billingUnits: number | null = null;
     let status: "completed" | "failed" | "timeout" = "completed";
+    let exitCode = 0;
+    let completedTurns = 0;
+    let failureReason: string | undefined;
+    let appliedOverlays: AdapterRunResult["appliedOverlays"];
+    let captureComplete: boolean;
+    let snapshotFiles: Map<string, Uint8Array>;
 
     try {
-      // Copy scenario into container workspace.
-      const cpScenario = this.executor.exec(
-        [
-          "cp",
-          `${input.scenario.dir}/.`,
-          `${containerName}:${input.scenario.data.workspaceDir}/`,
-        ],
-        { timeoutMs: 60_000 },
-      );
-      if (cpScenario.status !== 0) {
+      const started = this.executor.exec(["start", containerName], {
+        timeoutMs: 30_000,
+        env: cleanEnv,
+      });
+      if (started.status !== 0) {
         throw new EvalError(
-          "DOCKER_COPY_FAILED",
-          `Failed to copy scenario into container: ${redactText(cpScenario.stderr, input.secrets).text}`,
+          "DOCKER_START_FAILED",
+          `Failed to start sandbox container: ${redactText(started.stderr || started.stdout, input.secrets).text}`,
           EXIT_EXECUTION,
         );
       }
 
+      appliedOverlays = await stageAndCopyInputsToContainer(this.executor, {
+        containerName,
+        workDir: input.workDir,
+        scenario: input.scenario,
+        overlays: input.overlays,
+        includeMock: false,
+        secrets: input.secrets,
+        env: cleanEnv,
+      });
+
+      // Setup executes WITHOUT any GH_TOKEN.
       if (input.scenario.data.setupScript) {
+        const remainingMs = Math.max(1_000, totalDeadlineMs - Date.now());
         const setupExec = this.executor.exec(
-          [
-            "exec",
-            containerName,
-            "node",
-            `${input.scenario.data.workspaceDir}/${normalizeSafeRelPath(input.scenario.data.setupScript)}`,
-          ],
-          { timeoutMs: input.scenario.data.timeoutSec * 1000 },
+          ["exec", containerName, "node", "/opt/eval/harness/setup.mjs"],
+          { timeoutMs: remainingMs, env: cleanEnv },
         );
         if (setupExec.timedOut) {
-          throw new EvalError(
-            "SCENARIO_SETUP_TIMEOUT",
-            "Scenario setup timed out inside container.",
-            EXIT_TIMEOUT,
-          );
-        }
-        if (setupExec.status !== 0) {
-          throw new EvalError(
-            "SCENARIO_SETUP_FAILED",
-            `Container setup failed: ${redactText(setupExec.stderr || setupExec.stdout, input.secrets).text}`,
-            EXIT_EXECUTION,
-          );
+          status = "timeout";
+          exitCode = 124;
+          failureReason = "Scenario setup timed out inside container.";
+        } else if (setupExec.status !== 0) {
+          status = "failed";
+          exitCode = setupExec.status ?? 1;
+          failureReason = `Container setup failed: ${redactText(setupExec.stderr || setupExec.stdout, input.secrets).text}`;
         }
       }
 
-      for (const turn of input.scenario.data.turns) {
-        const promptRed = redactText(turn.prompt, input.secrets);
-        redactionCount += promptRed.count;
-        transcript.push({
-          seq: seq++,
-          ts: new Date().toISOString(),
-          turnId: turn.id,
-          kind: "user_prompt",
-          text: promptRed.text,
-        });
+      if (status === "completed") {
+        const freezeAfter =
+          input.scenario.data.freezeAfterTurn ??
+          input.scenario.data.turns.length;
+        const activeTurns = input.scenario.data.turns.slice(0, freezeAfter);
 
-        const turnTimeoutMs =
-          (turn.timeoutSec ?? input.scenario.data.timeoutSec) * 1000;
-        const turnRes = this.executor.exec(
-          [
-            "exec",
-            containerName,
-            "copilot",
-            "-p",
-            turn.prompt,
-            "--allow-all-tools",
-          ],
-          { timeoutMs: turnTimeoutMs },
-        );
-        toolCallsTotal += 1;
+        // Pass GH_TOKEN only to real copilot turns via `-e GH_TOKEN` (by name, never value in argv).
+        const turnEnv = ghToken
+          ? buildCleanDockerEnv(this.env, { GH_TOKEN: ghToken })
+          : cleanEnv;
 
-        if (turnRes.timedOut) {
-          status = "timeout";
-          toolCallsFailed += 1;
+        for (let idx = 0; idx < activeTurns.length; idx += 1) {
+          const turn = activeTurns[idx];
+          if (!turn) continue;
+          const remainingTotalMs = totalDeadlineMs - Date.now();
+          if (remainingTotalMs <= 0) {
+            status = "timeout";
+            exitCode = 124;
+            failureReason = `Total run deadline exceeded before turn ${turn.id}.`;
+            break;
+          }
+          const turnBudgetMs = Math.min(
+            remainingTotalMs,
+            (turn.timeoutSec ?? input.scenario.data.turnTimeoutSec) * 1000,
+          );
+
+          const promptRed = redactText(turn.prompt, input.secrets);
+          redactionCount += promptRed.count;
           transcript.push({
             seq: seq++,
             ts: new Date().toISOString(),
             turnId: turn.id,
-            kind: "system",
-            text: `Turn ${turn.id} timed out.`,
+            role: "user",
+            kind: "user_prompt",
+            text: promptRed.text,
           });
-          break;
-        }
 
-        const outRed = redactText(
-          turnRes.stdout || turnRes.stderr,
-          input.secrets,
-        );
-        redactionCount += outRed.count;
-        if (turnRes.status !== 0) {
-          status = "failed";
-          toolCallsFailed += 1;
-        }
-        transcript.push({
-          seq: seq++,
-          ts: new Date().toISOString(),
-          turnId: turn.id,
-          kind: "assistant_message",
-          text: outRed.text,
-        });
-      }
-
-      // Immediate post-turn freeze: stop container processes before copying snapshotPaths.
-      this.executor.exec(["pause", containerName], { timeoutMs: 10_000 });
-
-      const freezeDir = join(input.workDir, "freeze");
-      await mkdir(freezeDir, { recursive: true });
-      const snapshotFiles = new Map<string, Uint8Array>();
-
-      for (const rawSnapPath of input.scenario.data.snapshotPaths) {
-        const safeRel = normalizeSafeRelPath(rawSnapPath);
-        const destDir = join(freezeDir, ...safeRel.split("/"));
-        await mkdir(destDir, { recursive: true });
-        const cpOut = this.executor.exec(
-          [
-            "cp",
-            `${containerName}:${input.scenario.data.workspaceDir}/${safeRel}/.`,
-            destDir,
-          ],
-          { timeoutMs: 60_000 },
-        );
-        if (cpOut.status === 0) {
-          const files = await readSafeDirectoryFiles(destDir);
-          for (const [childRel, bytes] of files.entries()) {
-            snapshotFiles.set(`${safeRel}/${childRel}`, bytes);
+          const execArgs: string[] = ["exec"];
+          if (ghToken) {
+            execArgs.push("-e", "GH_TOKEN");
           }
+          execArgs.push(
+            "-w",
+            input.scenario.data.trialDir,
+            containerName,
+            "copilot",
+            "-p",
+            turn.prompt,
+            "--output-format",
+            "json",
+            idx === 0 ? "--session-id" : "--resume",
+            sessionId,
+            "--secret-env-vars=GH_TOKEN",
+            "--allow-all-tools",
+          );
+
+          const turnRes = this.executor.exec(execArgs, {
+            timeoutMs: turnBudgetMs,
+            env: turnEnv,
+          });
+
+          if (turnRes.timedOut) {
+            status = "timeout";
+            exitCode = 124;
+            failureReason = `Turn ${turn.id} timed out.`;
+            transcript.push({
+              seq: seq++,
+              ts: new Date().toISOString(),
+              turnId: turn.id,
+              role: "system",
+              kind: "system",
+              text: failureReason,
+            });
+            break;
+          }
+
+          let sawFinal = false;
+          for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
+            const trimmed = rawLine.trim();
+            if (!trimmed) continue;
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = JSON.parse(trimmed) as Record<string, unknown>;
+            } catch {
+              continue;
+            }
+            const evType = asText(parsed.type ?? parsed.kind ?? "");
+            const agentId =
+              typeof parsed.agentId === "string" ? parsed.agentId : undefined;
+            const parentId =
+              typeof parsed.parentId === "string" ? parsed.parentId : undefined;
+            const callId =
+              typeof parsed.callId === "string" ? parsed.callId : undefined;
+
+            if (evType === "subagent.start" || evType === "subagent_dispatch") {
+              const dispatchedRole = normalizeDeclaredRole(parsed.role);
+              if (agentId) roleMap.set(agentId, dispatchedRole);
+              const textRed = redactText(
+                asText(parsed.text ?? parsed.prompt ?? ""),
+                input.secrets,
+              );
+              redactionCount += textRed.count;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: "pmo",
+                ...(agentId ? { agentId } : {}),
+                ...(parentId ? { parentId } : {}),
+                ...(callId ? { callId } : {}),
+                kind: "subagent_dispatch",
+                text: textRed.text,
+                meta: { targetRole: dispatchedRole },
+              });
+            } else if (
+              evType === "subagent.end" ||
+              evType === "subagent_return"
+            ) {
+              const textRed = redactText(
+                asText(parsed.text ?? parsed.result ?? ""),
+                input.secrets,
+              );
+              redactionCount += textRed.count;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: resolveRoleFromDispatch(agentId, roleMap),
+                ...(agentId ? { agentId } : {}),
+                ...(parentId ? { parentId } : {}),
+                ...(callId ? { callId } : {}),
+                kind: "subagent_return",
+                text: textRed.text,
+              });
+            } else if (evType === "tool.start" || evType === "tool_call") {
+              toolCallsTotal += 1;
+              const textRed = redactText(
+                asText(parsed.command ?? parsed.text ?? parsed.tool ?? ""),
+                input.secrets,
+              );
+              redactionCount += textRed.count;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: resolveRoleFromDispatch(agentId, roleMap),
+                ...(agentId ? { agentId } : {}),
+                ...(parentId ? { parentId } : {}),
+                ...(callId ? { callId } : {}),
+                kind: "tool_call",
+                text: textRed.text,
+                ...(typeof parsed.tool === "string"
+                  ? { meta: { tool: parsed.tool } }
+                  : {}),
+              });
+            } else if (evType === "tool.end" || evType === "tool_result") {
+              const ok = parsed.ok !== false && parsed.exitCode !== 1;
+              if (!ok) toolCallsFailed += 1;
+              const textRed = redactText(
+                asText(parsed.output ?? parsed.text ?? ""),
+                input.secrets,
+              );
+              redactionCount += textRed.count;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: resolveRoleFromDispatch(agentId, roleMap),
+                ...(agentId ? { agentId } : {}),
+                ...(parentId ? { parentId } : {}),
+                ...(callId ? { callId } : {}),
+                kind: "tool_result",
+                text: textRed.text,
+                meta: { ok },
+              });
+            } else if (evType === "usage") {
+              if (typeof parsed.input_tokens === "number") {
+                inputTokens = (inputTokens ?? 0) + parsed.input_tokens;
+              }
+              if (typeof parsed.output_tokens === "number") {
+                outputTokens = (outputTokens ?? 0) + parsed.output_tokens;
+              }
+              if (typeof parsed.cache_read_tokens === "number") {
+                cacheReadTokens =
+                  (cacheReadTokens ?? 0) + parsed.cache_read_tokens;
+              }
+              if (typeof parsed.billing_units === "number") {
+                billingUnits = (billingUnits ?? 0) + parsed.billing_units;
+              }
+            } else if (
+              evType === "final" ||
+              evType === "assistant.message" ||
+              evType === "assistant_message"
+            ) {
+              if (evType === "final") sawFinal = true;
+              const textRed = redactText(
+                asText(parsed.text ?? parsed.content ?? ""),
+                input.secrets,
+              );
+              redactionCount += textRed.count;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: resolveRoleFromDispatch(agentId, roleMap),
+                ...(agentId ? { agentId } : {}),
+                ...(parentId ? { parentId } : {}),
+                kind: evType === "final" ? "final" : "assistant_message",
+                text: textRed.text,
+              });
+            }
+          }
+
+          if (turnRes.status !== 0 || !sawFinal) {
+            status = "failed";
+            exitCode = turnRes.status !== 0 ? (turnRes.status ?? 1) : 4;
+            failureReason =
+              turnRes.status !== 0
+                ? `Copilot turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`
+                : `Copilot turn ${turn.id} produced no structured final termination event.`;
+            break;
+          }
+          completedTurns += 1;
         }
       }
 
-      return {
-        status,
-        transcript,
-        snapshotFiles,
-        telemetry: {
-          turns_total: input.scenario.data.turns.length,
-          tool_calls_total: toolCallsTotal,
-          tool_calls_failed: toolCallsFailed,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_read_tokens: 0,
-          billing_units: 0,
-          wall_clock_minutes: Number(
-            ((Date.now() - startMs) / 60_000).toFixed(4),
-          ),
-        },
-        redactionCount,
-      };
+      const frozen = await freezeAndCaptureContainer(this.executor, {
+        containerName,
+        workDir: input.workDir,
+        workspaceDir: input.scenario.data.workspaceDir,
+        snapshotPaths: input.scenario.data.snapshotPaths,
+        secrets: input.secrets,
+        env: cleanEnv,
+      });
+      redactionCount += frozen.redactionCount;
+      captureComplete = frozen.captureComplete;
+      snapshotFiles = frozen.snapshotFiles;
+      if (!captureComplete && status === "completed") {
+        status = "failed";
+        exitCode = 4;
+        failureReason = frozen.errors.join("; ");
+      }
     } finally {
-      this.executor.exec(["rm", "-f", containerName], { timeoutMs: 15_000 });
+      const cleaned = cleanupContainer(this.executor, containerName, cleanEnv);
+      if (!cleaned) {
+        status = "failed";
+        exitCode = exitCode === 0 ? 4 : exitCode;
+        failureReason = failureReason
+          ? `${failureReason}; Container ${containerName} cleanup failed (run: docker rm -f -v ${containerName})`
+          : `Container ${containerName} cleanup failed (run: docker rm -f -v ${containerName})`;
+      }
     }
+
+    return {
+      status,
+      exitCode,
+      completedTurns,
+      imageDigest: ensured.imageDigest,
+      digestKind: ensured.digestKind,
+      captureComplete,
+      cleanupVerified: !failureReason?.includes("cleanup failed"),
+      ...(failureReason ? { failureReason } : {}),
+      appliedOverlays,
+      transcript,
+      snapshotFiles,
+      telemetry: {
+        turns_total: completedTurns,
+        tool_calls_total: toolCallsTotal,
+        tool_calls_failed: toolCallsFailed,
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        cache_read_tokens: cacheReadTokens,
+        billing_units: billingUnits,
+        wall_clock_minutes: Number(
+          ((Date.now() - startMs) / 60_000).toFixed(4),
+        ),
+      },
+      redactionCount,
+    };
   }
 }

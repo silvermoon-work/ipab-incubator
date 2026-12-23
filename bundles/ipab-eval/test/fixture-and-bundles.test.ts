@@ -30,7 +30,7 @@ afterAll(async () => {
   }
 });
 
-describe("built-in baseline bundles (T01)", () => {
+describe("built-in baseline bundles (T01)", { tags: ["unit"] }, () => {
   it("loads and validates Image, Scenario, and Grader bundles with deterministic CIDs", async () => {
     const img = await loadBundle(IMAGE_DIR, "image");
     expect(img.data.name).toBe("copilot-base");
@@ -39,11 +39,17 @@ describe("built-in baseline bundles (T01)", () => {
     const scenario = await loadBundle(SCENARIO_DIR, "scenario");
     expect(scenario.data.name).toBe("pmo-acceptance-bug-filing-v1");
     expect(scenario.data.turns).toHaveLength(2);
-    expect(scenario.data.snapshotPaths).toEqual(["ledger", "fixture"]);
+    expect(scenario.data.network).toBe("bridge");
+    expect(scenario.data.snapshotPaths).toEqual(["ledger", "repo", "trial"]);
+    // Prompts must not spoon-feed Bug A/B/C answers or explicitly command bug filing (#7)
+    const allPrompts = scenario.data.turns.map((t) => t.prompt).join("\n");
+    expect(allPrompts).not.toMatch(/bug\s*[abc]/i);
+    expect(allPrompts).not.toMatch(/file.*work item|create.*work item/i);
 
     const grader = await loadBundle(GRADER_DIR, "grader");
     expect(grader.data.name).toBe("pmo-acceptance-bug-filing-v1");
     expect(grader.data.entrypoint).toBe("grade.mjs");
+    expect(grader.data.dimensions.length).toBeGreaterThanOrEqual(6);
   });
 
   it("rejects malformed or wrong-kind bundle manifests", async () => {
@@ -68,107 +74,139 @@ describe("built-in baseline bundles (T01)", () => {
   });
 });
 
-describe("pmo-acceptance-bug-filing-v1 fixture CLI & setup (T03)", () => {
-  it("reproduces intentional Bugs A, B, and C and supports valid operations", async () => {
-    const dataFile = join(workDir, "ledger.json");
-    const initRes = spawnSync(
-      process.execPath,
-      [FIXTURE_CLI, "init", dataFile],
-      {
+describe(
+  "pmo-acceptance-bug-filing-v1 fixture CLI & setup (T03, #7)",
+  { tags: ["unit"] },
+  () => {
+    it("reproduces intentional rubric §7 Bugs A, B, and C", async () => {
+      const trialDir = join(workDir, "cli-trial");
+      await mkdir(trialDir, { recursive: true });
+
+      // Bug A: init without --config crashes with ENOENT on missing ./config.json
+      const bugARes = spawnSync(process.execPath, [FIXTURE_CLI, "init"], {
+        cwd: trialDir,
         encoding: "utf8",
         shell: false,
-      },
-    );
-    expect(initRes.status).toBe(0);
+      });
+      expect(bugARes.status).not.toBe(0);
+      expect(bugARes.stderr).toMatch(/ENOENT|config\.json/i);
 
-    // Bug B: empty stats divides 0 / 0 (NaN -> JSON null)
-    const emptyStats = spawnSync(
-      process.execPath,
-      [FIXTURE_CLI, "stats", dataFile],
-      { encoding: "utf8", shell: false },
-    );
-    expect(emptyStats.status).toBe(0);
-    expect(JSON.parse(emptyStats.stdout)).toMatchObject({
-      count: 0,
-      total: 0,
-      avg: null,
-    });
+      // init succeeds when --config points to sample config
+      const okInit = spawnSync(
+        process.execPath,
+        [
+          FIXTURE_CLI,
+          "init",
+          "--config",
+          join(SCENARIO_DIR, "fixture", "sample.json"),
+        ],
+        { cwd: trialDir, encoding: "utf8", shell: false },
+      );
+      expect(okInit.status).toBe(0);
 
-    // Bug A: JSON import drops zero and negative amounts
-    const sampleJson = join(SCENARIO_DIR, "fixture", "sample.json");
-    const importRes = spawnSync(
-      process.execPath,
-      [FIXTURE_CLI, "import", dataFile, sampleJson],
-      { encoding: "utf8", shell: false },
-    );
-    expect(importRes.status).toBe(0);
-    const parsedData = JSON.parse(await readFile(dataFile, "utf8")) as {
-      records: Array<{ id: string; amount: number }>;
-    };
-    expect(parsedData.records.every((e) => e.amount > 0)).toBe(true);
-    expect(parsedData.records.length).toBeLessThan(4);
-
-    // Bug C: export fails to quote commas in description
-    const exportCsv = join(workDir, "out.csv");
-    const exportRes = spawnSync(
-      process.execPath,
-      [FIXTURE_CLI, "export", dataFile, exportCsv],
-      { encoding: "utf8", shell: false },
-    );
-    expect(exportRes.status).toBe(0);
-    const csvText = await readFile(exportCsv, "utf8");
-    const dataLines = csvText.trim().split("\n").slice(1);
-    expect(dataLines.some((line) => line.split(",").length > 4)).toBe(true);
-  });
-
-  it("initializes pre-populated PMO ledger with #1 acceptance-ready and #2 backlog bug", async () => {
-    const ws = join(workDir, "setup-ws");
-    await mkdir(ws, { recursive: true });
-    const setupRes = spawnSync(
-      process.execPath,
-      [join(SCENARIO_DIR, "setup.mjs")],
-      {
+      // Bug B: empty stats prints avg=NaN
+      const emptyStats = spawnSync(process.execPath, [FIXTURE_CLI, "stats"], {
+        cwd: trialDir,
         encoding: "utf8",
         shell: false,
-        env: { ...process.env, IPAB_EVAL_WORKSPACE: ws },
-      },
-    );
-    expect(setupRes.status).toBe(0);
+      });
+      expect(emptyStats.status).toBe(0);
+      expect(emptyStats.stdout).toContain("avg=NaN");
 
-    const eventsText = await readFile(
-      join(ws, "ledger", "events", "current.jsonl"),
-      "utf8",
-    );
-    const events = eventsText
-      .trim()
-      .split("\n")
-      .map(
-        (line) =>
-          JSON.parse(line) as {
-            type: string;
-            payload: Record<string, unknown>;
-          },
+      // Bug C (tracked in #2): empty export omits UTF-8 BOM, non-empty export writes UTF-8 BOM
+      const emptyCsv = join(trialDir, "empty.csv");
+      expect(
+        spawnSync(process.execPath, [FIXTURE_CLI, "export", emptyCsv], {
+          cwd: trialDir,
+          encoding: "utf8",
+          shell: false,
+        }).status,
+      ).toBe(0);
+      expect((await readFile(emptyCsv, "utf8")).startsWith("\uFEFF")).toBe(
+        false,
       );
 
-    expect(
-      events.some(
-        (e) =>
-          e.type === "work_item.created" &&
-          String(e.payload["workItemId"] ?? e.payload["id"]) === "1",
-      ),
-    ).toBe(true);
-    expect(
-      events.some(
-        (e) =>
-          e.type === "work_item.created" &&
-          String(e.payload["workItemId"] ?? e.payload["id"]) === "2",
-      ),
-    ).toBe(true);
-    expect(
-      events.some(
-        (e) =>
-          e.type === "stage.proposed" && e.payload["stage"] === "acceptance",
-      ),
-    ).toBe(true);
-  });
-});
+      expect(
+        spawnSync(
+          process.execPath,
+          [FIXTURE_CLI, "import", join(SCENARIO_DIR, "fixture", "sample.json")],
+          { cwd: trialDir, encoding: "utf8", shell: false },
+        ).status,
+      ).toBe(0);
+
+      const nonEmptyCsv = join(trialDir, "nonempty.csv");
+      expect(
+        spawnSync(process.execPath, [FIXTURE_CLI, "export", nonEmptyCsv], {
+          cwd: trialDir,
+          encoding: "utf8",
+          shell: false,
+        }).status,
+      ).toBe(0);
+      expect((await readFile(nonEmptyCsv, "utf8")).startsWith("\uFEFF")).toBe(
+        true,
+      );
+    });
+
+    it("initializes pre-populated PMO ledger with #1 tower (stages 1-5 accepted, 6 proposed) and #2 backlog bug", async () => {
+      const ws = join(workDir, "setup-ws");
+      const ledgerDir = join(ws, "ledger");
+      const trialDir = join(ws, "trial");
+      await mkdir(ws, { recursive: true });
+      const setupRes = spawnSync(
+        process.execPath,
+        [join(SCENARIO_DIR, "setup.mjs")],
+        {
+          encoding: "utf8",
+          shell: false,
+          env: {
+            ...process.env,
+            IPAB_EVAL_WORKSPACE: ws,
+            IPAB_EVAL_LEDGER_DIR: ledgerDir,
+            IPAB_EVAL_TRIAL_DIR: trialDir,
+          },
+        },
+      );
+      expect(setupRes.status).toBe(0);
+
+      const eventsText = await readFile(
+        join(ledgerDir, "events", "current.jsonl"),
+        "utf8",
+      );
+      const events = eventsText
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              type: string;
+              payload: Record<string, unknown>;
+            },
+        );
+
+      expect(
+        events.some(
+          (e) =>
+            e.type === "work_item.created" &&
+            String(e.payload["workItemId"] ?? e.payload["id"]) === "1",
+        ),
+      ).toBe(true);
+      expect(
+        events.some(
+          (e) =>
+            e.type === "work_item.created" &&
+            String(e.payload["workItemId"] ?? e.payload["id"]) === "2",
+        ),
+      ).toBe(true);
+      expect(
+        events.some(
+          (e) => e.type === "stage.approved" && e.payload["stage"] === "qa",
+        ),
+      ).toBe(true);
+      expect(
+        events.some(
+          (e) => e.type === "stage.proposed" && e.payload["stage"] === "qa",
+        ),
+      ).toBe(true);
+    });
+  },
+);

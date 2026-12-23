@@ -13,8 +13,10 @@ import {
   EXIT_OK,
   EXIT_PREFLIGHT,
   EXIT_REGRESSION,
+  EXIT_TIMEOUT,
   EXIT_USAGE,
 } from "./errors.js";
+import type { DockerCommandExecutor } from "./run/docker.js";
 import { executeRun } from "./run/driver.js";
 import { executeScore } from "./score/host.js";
 
@@ -22,6 +24,7 @@ export interface CliIo {
   stdout: (line: string) => void;
   stderr: (line: string) => void;
   doctorCommandRunner?: DoctorCommandRunner;
+  dockerExecutor?: DockerCommandExecutor;
   env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -100,8 +103,7 @@ export async function runCli(
         }
       }
       const report = runDoctor({
-        adapter: adapter ?? "copilot",
-        explicitAdapter: adapter !== undefined,
+        ...(adapter ? { adapter } : {}),
         ...(io.env ? { env: io.env } : {}),
         ...(io.doctorCommandRunner
           ? { runCommand: io.doctorCommandRunner }
@@ -167,6 +169,7 @@ export async function runCli(
         ...(io.doctorCommandRunner
           ? { doctorCommandRunner: io.doctorCommandRunner }
           : {}),
+        ...(io.dockerExecutor ? { dockerExecutor: io.dockerExecutor } : {}),
       });
 
       if (json) {
@@ -175,6 +178,17 @@ export async function runCli(
         io.stdout(
           `Run Snapshot Bundle published: ${result.dir} (CID: ${result.cid}, status: ${result.manifest.status})`,
         );
+      }
+      if (result.manifest.status === "timeout") {
+        return EXIT_TIMEOUT;
+      }
+      if (
+        result.manifest.status !== "completed" ||
+        result.manifest.exitCode !== 0 ||
+        !result.manifest.captureComplete ||
+        !result.manifest.cleanupVerified
+      ) {
+        return EXIT_EXECUTION;
       }
       return EXIT_OK;
     }

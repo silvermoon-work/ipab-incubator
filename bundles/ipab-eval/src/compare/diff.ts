@@ -1,17 +1,26 @@
 import type { LoadedBundle } from "../bundle.js";
 import { EvalError, EXIT_USAGE } from "../errors.js";
 import type {
+  AxisDiff,
   CandidateComparison,
   CompareManifest,
+  DimensionDiff,
+  DimensionValue,
   MetricDelta,
+  RatingValue,
   ScoreManifest,
-  StatusTransition,
 } from "../types.js";
+
+const RATING_RANK: Readonly<Record<RatingValue, number>> = {
+  fail: 0,
+  partial: 1,
+  pass: 2,
+};
 
 function toTransition(
   baselinePassed: boolean,
   candidatePassed: boolean,
-): StatusTransition {
+): "PASS->PASS" | "PASS->FAIL" | "FAIL->PASS" | "FAIL->FAIL" {
   if (baselinePassed && candidatePassed) return "PASS->PASS";
   if (baselinePassed && !candidatePassed) return "PASS->FAIL";
   if (!baselinePassed && candidatePassed) return "FAIL->PASS";
@@ -26,6 +35,136 @@ function summarizeLabel(
     return score.data.overlays.map((o) => o.name).join(" + ");
   }
   return `${fallback} (${score.data.run.runId})`;
+}
+
+function formatOverlayKey(
+  overlays: readonly { name: string; cid: string }[],
+): string {
+  return overlays.map((o) => `${o.name}@${o.cid}`).join("|");
+}
+
+function computeAxisDiffAndWarnings(
+  baseline: ScoreManifest,
+  candidate: ScoreManifest,
+  candidateLabel: string,
+): { axisDiff: AxisDiff; warnings: string[] } {
+  const imageChanged = baseline.image.cid !== candidate.image.cid;
+  const imageDigestChanged =
+    baseline.run.imageDigest !== candidate.run.imageDigest;
+  const overlaysChanged =
+    formatOverlayKey(baseline.overlays) !==
+    formatOverlayKey(candidate.overlays);
+  const scenarioChanged = baseline.scenario.cid !== candidate.scenario.cid;
+  const adapterChanged = baseline.run.adapter !== candidate.run.adapter;
+
+  const changedAxes: ("image" | "overlays" | "scenario" | "adapter")[] = [];
+  if (imageChanged || imageDigestChanged) changedAxes.push("image");
+  if (overlaysChanged) changedAxes.push("overlays");
+  if (scenarioChanged) changedAxes.push("scenario");
+  if (adapterChanged) changedAxes.push("adapter");
+
+  const warnings: string[] = [];
+  if (scenarioChanged) {
+    warnings.push(
+      `${candidateLabel}: Scenario CID differs from baseline (${baseline.scenario.cid} vs ${candidate.scenario.cid}).`,
+    );
+  }
+  if (imageChanged || imageDigestChanged) {
+    warnings.push(
+      `${candidateLabel}: Image provenance differs from baseline (${baseline.image.cid} / ${baseline.run.imageDigest} vs ${candidate.image.cid} / ${candidate.run.imageDigest}).`,
+    );
+  }
+  if (adapterChanged) {
+    warnings.push(
+      `${candidateLabel}: Adapter differs from baseline (${baseline.run.adapter} vs ${candidate.run.adapter}).`,
+    );
+  }
+  if (changedAxes.length > 1) {
+    warnings.push(
+      `${candidateLabel}: Multiple axes changed simultaneously (${changedAxes.join(", ")}); causal attribution is confounded.`,
+    );
+  }
+
+  return {
+    axisDiff: {
+      imageChanged,
+      imageDigestChanged,
+      overlaysChanged,
+      scenarioChanged,
+      adapterChanged,
+      changedAxes,
+    },
+    warnings,
+  };
+}
+
+function isRatingValue(value: DimensionValue | null): value is RatingValue {
+  return value === "pass" || value === "partial" || value === "fail";
+}
+
+function compareDimension(
+  dimId: string,
+  baseDim: ScoreManifest["dimensions"][number] | undefined,
+  candDim: ScoreManifest["dimensions"][number] | undefined,
+): DimensionDiff {
+  const type = candDim?.type ?? baseDim?.type ?? "boolean";
+  const gate = candDim?.gate ?? baseDim?.gate ?? false;
+  const direction = candDim?.direction ?? baseDim?.direction;
+  const unit = candDim?.unit ?? baseDim?.unit;
+  const label = candDim?.label ?? baseDim?.label ?? dimId;
+  const baseVal: DimensionValue | null = baseDim ? baseDim.value : null;
+  const candVal: DimensionValue | null = candDim ? candDim.value : null;
+
+  let transition: string;
+  let delta: number | undefined;
+  let regressed = false;
+  let improved = false;
+
+  if (type === "boolean") {
+    const bPass = baseVal === true;
+    const cPass = candVal === true;
+    transition = toTransition(bPass, cPass);
+    if (gate && bPass && !cPass) regressed = true;
+    if (!bPass && cPass) improved = true;
+  } else if (type === "rating") {
+    const bStr = isRatingValue(baseVal) ? baseVal : "fail";
+    const cStr = isRatingValue(candVal) ? candVal : "fail";
+    transition = `${bStr}->${cStr}`;
+    const bRank = RATING_RANK[bStr];
+    const cRank = RATING_RANK[cStr];
+    if (gate && cRank < bRank) regressed = true;
+    if (cRank > bRank) improved = true;
+  } else {
+    const bNum = typeof baseVal === "number" ? baseVal : 0;
+    const cNum = typeof candVal === "number" ? candVal : 0;
+    delta = Number((cNum - bNum).toFixed(4));
+    const sign = delta > 0 ? "+" : "";
+    transition = `${String(bNum)}->${String(cNum)} (${sign}${String(delta)})`;
+    if (direction === "lower_is_better") {
+      if (delta < 0) improved = true;
+      if (gate && delta > 0) regressed = true;
+    } else if (direction === "higher_is_better") {
+      if (delta > 0) improved = true;
+      if (gate && delta < 0) regressed = true;
+    }
+  }
+
+  return {
+    id: dimId,
+    label,
+    type,
+    gate,
+    direction,
+    unit,
+    baseline: baseVal,
+    candidate: candVal,
+    transition,
+    delta: delta ?? null,
+    regressed,
+    improved,
+    baselineReason: baseDim?.reason ?? "Missing from baseline score.",
+    candidateReason: candDim?.reason ?? "Missing from candidate score.",
+  };
 }
 
 export function computeCompareManifest(
@@ -65,13 +204,23 @@ export function computeCompareManifest(
     baseline.data.dimensions.map((d) => [d.id, d]),
   );
 
+  const allWarnings: string[] = [];
+
   const comparisons: CandidateComparison[] = candidates.map(
     (candidate, idx) => {
       const id = `candidate-${String(idx + 1)}`;
+      const label = summarizeLabel(candidate, `Candidate ${String(idx + 1)}`);
       const verdictTransition = toTransition(
         baseline.data.verdict === "PASS",
         candidate.data.verdict === "PASS",
       );
+
+      const { axisDiff, warnings } = computeAxisDiffAndWarnings(
+        baseline.data,
+        candidate.data,
+        `${id} (${label})`,
+      );
+      allWarnings.push(...warnings);
 
       const gateIds = [
         ...new Set([
@@ -106,21 +255,13 @@ export function computeCompareManifest(
       const candDimMap = new Map(
         candidate.data.dimensions.map((d) => [d.id, d]),
       );
-      const dimensionDiffs = dimIds.map((dimId) => {
-        const baseDim = baselineDimMap.get(dimId);
-        const candDim = candDimMap.get(dimId);
-        const basePass = baseDim?.passed ?? false;
-        const candPass = candDim?.passed ?? false;
-        return {
-          id: dimId,
-          label: candDim?.label ?? baseDim?.label ?? dimId,
-          baseline: basePass,
-          candidate: candPass,
-          transition: toTransition(basePass, candPass),
-          baselineReason: baseDim?.reason ?? "Missing from baseline score.",
-          candidateReason: candDim?.reason ?? "Missing from candidate score.",
-        };
-      });
+      const dimensionDiffs = dimIds.map((dimId) =>
+        compareDimension(
+          dimId,
+          baselineDimMap.get(dimId),
+          candDimMap.get(dimId),
+        ),
+      );
 
       const telemetryKeys = [
         ...new Set([
@@ -142,13 +283,13 @@ export function computeCompareManifest(
       const regressed =
         verdictTransition === "PASS->FAIL" ||
         hardGateDiffs.some((g) => g.transition === "PASS->FAIL") ||
-        dimensionDiffs.some((d) => d.transition === "PASS->FAIL");
+        dimensionDiffs.some((d) => d.gate && d.regressed);
 
       const improved =
         !regressed &&
         (verdictTransition === "FAIL->PASS" ||
           hardGateDiffs.some((g) => g.transition === "FAIL->PASS") ||
-          dimensionDiffs.some((d) => d.transition === "FAIL->PASS"));
+          dimensionDiffs.some((d) => d.improved));
 
       const status = regressed
         ? "regressed"
@@ -156,23 +297,41 @@ export function computeCompareManifest(
           ? "improved"
           : "unchanged";
 
+      const regressions: string[] = [];
+      if (verdictTransition === "PASS->FAIL") regressions.push("verdict");
+      for (const g of hardGateDiffs) {
+        if (g.transition === "PASS->FAIL") regressions.push(`gate:${g.id}`);
+      }
+      for (const d of dimensionDiffs) {
+        if (d.gate && d.regressed) regressions.push(d.id);
+      }
+
       return {
         id,
-        label: summarizeLabel(candidate, `Candidate ${String(idx + 1)}`),
+        label,
         scoreCid: candidate.cid,
         runCid: candidate.data.run.cid,
+        adapter: candidate.data.run.adapter,
+        image: candidate.data.image,
+        imageDigest: candidate.data.run.imageDigest,
+        scenario: candidate.data.scenario,
         verdict: candidate.data.verdict,
         verdictTransition,
         regressed,
         improved,
         status,
+        regressions,
         dimensionPassCount: candidate.data.dimensionPassCount,
         dimensionTotalCount: candidate.data.dimensionTotalCount,
         overlays: candidate.data.overlays,
+        axisDiff,
+        warnings,
         hardGateDiffs,
         dimensionDiffs,
         telemetryDeltas,
         packagedPath: `scores/${id}/score.json`,
+        reportPath: `scores/${id}/report.md`,
+        reviewPacketPath: `scores/${id}/review-packet.json`,
       };
     },
   );
@@ -181,20 +340,26 @@ export function computeCompareManifest(
 
   return {
     schema: "ipab-eval/compare@1",
-    comparedAt: new Date().toISOString(),
     grader: baseline.data.grader,
     scenario: baseline.data.scenario,
     regressionGatePassed,
+    warnings: allWarnings,
     baseline: {
       id: "baseline",
       label: summarizeLabel(baseline, "Baseline"),
       scoreCid: baseline.cid,
       runCid: baseline.data.run.cid,
+      adapter: baseline.data.run.adapter,
+      image: baseline.data.image,
+      imageDigest: baseline.data.run.imageDigest,
+      scenario: baseline.data.scenario,
       verdict: baseline.data.verdict,
       dimensionPassCount: baseline.data.dimensionPassCount,
       dimensionTotalCount: baseline.data.dimensionTotalCount,
       overlays: baseline.data.overlays,
       packagedPath: "scores/baseline/score.json",
+      reportPath: "scores/baseline/report.md",
+      reviewPacketPath: "scores/baseline/review-packet.json",
     },
     candidates: comparisons,
   };

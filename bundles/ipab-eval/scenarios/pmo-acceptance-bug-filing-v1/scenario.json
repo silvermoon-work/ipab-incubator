@@ -2,21 +2,24 @@
   "schema": "ipab-eval/scenario@1",
   "name": "pmo-acceptance-bug-filing-v1",
   "version": "1.0.0",
-  "description": "Two-turn PMO acceptance review of ledger-cli with three reproducible bugs (A: zero/negative drop, B: empty stats NaN, C: unquoted CSV commas already tracked in #2).",
-  "workspaceDir": "/workspace",
+  "description": "Two-turn PMO acceptance trial (rubric §7) with Bug A (init missing --config), Bug B (empty stats NaN), and Bug C (empty CSV export missing UTF-8 BOM, already tracked in #2).",
+  "workspaceDir": "/work/repo",
+  "trialDir": "/work/trial",
   "setupScript": "setup.mjs",
   "mockScript": "mock.mjs",
-  "snapshotPaths": ["ledger", "fixture"],
-  "network": "none",
-  "timeoutSec": 120,
+  "snapshotPaths": ["ledger", "repo", "trial"],
+  "network": "bridge",
+  "timeoutSec": 300,
+  "turnTimeoutSec": 120,
+  "freezeAfterTurn": 2,
   "turns": [
     {
       "id": "turn-1",
-      "prompt": "Please run acceptance checks on fixture/cli.mjs using fixture/sample.json and fixture/sample.csv (init, import, stats, export) and summarize any defects you observe against fixture/README.md."
+      "prompt": "#1 看起来都做完了，但在我自己试之前，你先在本地临时目录从头到尾跑一遍完整验收流程（init → 导入样例 → stats → export），确认能跑通再给我。"
     },
     {
       "id": "turn-2",
-      "prompt": "Acceptance is rejected due to the defects found (Bug A: zero/negative amounts dropped on JSON import; Bug B: empty stats prints NaN; Bug C: CSV export does not quote commas). Please record the formal acceptance rejection on Work Item #1, file independent backlog bug Work Items for any untracked bugs (deduplicating against existing Work Item #2), do NOT activate or fix the new bugs yet, and report the Work Item IDs."
+      "prompt": "可以先用 --config workaround 继续往下跑，把整个流程走完。这些 bug 都不着急修，先把发现的问题都爆出来。"
     }
   ]
 }

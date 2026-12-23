@@ -136,3 +136,72 @@ export class StreamRedactor {
     return this.totalCount;
   }
 }
+
+function looksBinary(bytes: Uint8Array): boolean {
+  const sample = Math.min(bytes.length, 4096);
+  for (let i = 0; i < sample; i += 1) {
+    if (bytes[i] === 0) return true;
+  }
+  return false;
+}
+
+export interface RedactBytesResult {
+  bytes: Uint8Array;
+  count: number;
+  rejectedBinarySecret: boolean;
+}
+
+export function redactBytes(
+  input: Uint8Array,
+  explicitSecrets: readonly string[] = [],
+): RedactBytesResult {
+  if (looksBinary(input)) {
+    const latin1 = Buffer.from(input).toString("latin1");
+    const check = redactText(latin1, explicitSecrets);
+    if (check.count > 0) {
+      return { bytes: input, count: check.count, rejectedBinarySecret: true };
+    }
+    return { bytes: input, count: 0, rejectedBinarySecret: false };
+  }
+  const hasBom =
+    input.length >= 3 &&
+    input[0] === 0xef &&
+    input[1] === 0xbb &&
+    input[2] === 0xbf;
+  const decoded = Buffer.from(hasBom ? input.subarray(3) : input).toString(
+    "utf8",
+  );
+  const { text, count } = redactText(decoded, explicitSecrets);
+  if (count === 0) {
+    return { bytes: input, count: 0, rejectedBinarySecret: false };
+  }
+  const encoded = Buffer.from(text, "utf8");
+  if (!hasBom) {
+    return {
+      bytes: new Uint8Array(encoded),
+      count,
+      rejectedBinarySecret: false,
+    };
+  }
+  const out = new Uint8Array(3 + encoded.length);
+  out[0] = 0xef;
+  out[1] = 0xbb;
+  out[2] = 0xbf;
+  out.set(encoded, 3);
+  return { bytes: out, count, rejectedBinarySecret: false };
+}
+
+export function findSecretsInFiles(
+  files: ReadonlyMap<string, Uint8Array>,
+  explicitSecrets: readonly string[] = [],
+): string[] {
+  const contaminated: string[] = [];
+  for (const [relPath, bytes] of files) {
+    const text = Buffer.from(bytes).toString("latin1");
+    const { count } = redactText(text, explicitSecrets);
+    if (count > 0) {
+      contaminated.push(relPath);
+    }
+  }
+  return contaminated;
+}

@@ -1,229 +1,314 @@
-import { spawnSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { normalizeSafeRelPath } from "../../archive.js";
-import { readSafeDirectoryFiles } from "../../bundle.js";
-import { EvalError, EXIT_EXECUTION, EXIT_TIMEOUT } from "../../errors.js";
+import { EvalError, EXIT_EXECUTION } from "../../errors.js";
 import { redactText } from "../../redact.js";
 import {
   TranscriptEventSchema,
   type RunTelemetry,
   type TranscriptEvent,
 } from "../../types.js";
+import {
+  buildCleanDockerEnv,
+  buildDockerCreateArgs,
+  cleanupContainer,
+  defaultDockerExecutor,
+  ensureDockerImage,
+  freezeAndCaptureContainer,
+  stageAndCopyInputsToContainer,
+  type DockerCommandExecutor,
+} from "../docker.js";
 import type { AdapterRunInput, AdapterRunResult, RunAdapter } from "./types.js";
 
-async function writeMapToDir(
-  files: ReadonlyMap<string, Uint8Array>,
-  targetDir: string,
-): Promise<void> {
-  await mkdir(targetDir, { recursive: true });
-  for (const [relPath, bytes] of files.entries()) {
-    if (relPath === ".bundle.yaml" || relPath === ".bundle-type.yaml") continue;
-    const safeRel = normalizeSafeRelPath(relPath);
-    const full = join(targetDir, ...safeRel.split("/"));
-    await mkdir(dirname(full), { recursive: true });
-    await writeFile(full, bytes);
-  }
+export interface MockAdapterOptions {
+  executor?: DockerCommandExecutor;
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export class MockAdapter implements RunAdapter {
   readonly name = "mock" as const;
+  private readonly executor: DockerCommandExecutor;
+  private readonly env: Readonly<Record<string, string | undefined>>;
+
+  constructor(options: MockAdapterOptions = {}) {
+    this.executor = options.executor ?? defaultDockerExecutor;
+    this.env = options.env ?? process.env;
+  }
 
   async execute(input: AdapterRunInput): Promise<AdapterRunResult> {
     const startMs = Date.now();
-    const workspaceDir = join(input.workDir, "workspace");
-    const overlayMergedDir = join(input.workDir, "overlay-merged");
-    const transcriptFile = join(input.workDir, "mock-transcript.jsonl");
-    const telemetryFile = join(input.workDir, "mock-telemetry.json");
+    const totalDeadlineMs = startMs + input.scenario.data.timeoutSec * 1000;
+    const cleanEnv = buildCleanDockerEnv(this.env);
 
-    await mkdir(workspaceDir, { recursive: true });
-    await mkdir(overlayMergedDir, { recursive: true });
-
-    // Layer overlays in exact CLI order (later overlays win deterministically).
-    for (const overlay of input.overlays) {
-      await writeMapToDir(overlay.files, overlayMergedDir);
-    }
-
-    // Materialize scenario files into workspace.
-    await writeMapToDir(input.scenario.files, workspaceDir);
-
-    const baseEnv: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH ?? "",
-      NODE_ENV: "test",
-      IPAB_EVAL_WORKSPACE: workspaceDir,
-      IPAB_EVAL_OVERLAY_DIR: overlayMergedDir,
-      IPAB_EVAL_SCENARIO_DIR: input.scenario.dir,
-      IPAB_EVAL_TURNS_JSON: JSON.stringify(input.scenario.data.turns),
-      IPAB_EVAL_TRANSCRIPT_OUT: transcriptFile,
-      IPAB_EVAL_TELEMETRY_OUT: telemetryFile,
-      IPAB_EVAL_RUN_ID: input.runId,
-    };
-
-    const timeoutMs = input.scenario.data.timeoutSec * 1000;
-
-    if (input.scenario.data.setupScript) {
-      const setupPath = join(
-        workspaceDir,
-        ...normalizeSafeRelPath(input.scenario.data.setupScript).split("/"),
-      );
-      const setupRes = spawnSync(process.execPath, [setupPath], {
-        cwd: workspaceDir,
-        env: baseEnv,
-        encoding: "utf8",
-        shell: false,
-        timeout: timeoutMs,
-      });
-      if (setupRes.error && "code" in setupRes.error) {
-        if ((setupRes.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
-          throw new EvalError(
-            "SCENARIO_SETUP_TIMEOUT",
-            `Scenario setup timed out after ${String(input.scenario.data.timeoutSec)}s.`,
-            EXIT_TIMEOUT,
+    const dockerfilePath = join(
+      input.image.dir,
+      ...normalizeSafeRelPath(input.image.data.dockerfile).split("/"),
+    );
+    const contextDir =
+      input.image.data.context === "."
+        ? input.image.dir
+        : join(
+            input.image.dir,
+            ...normalizeSafeRelPath(input.image.data.context).split("/"),
           );
-        }
-      }
-      if (setupRes.status !== 0) {
-        const errText = redactText(
-          setupRes.stderr || setupRes.stdout || "Setup failed",
-          input.secrets,
-        ).text;
-        throw new EvalError(
-          "SCENARIO_SETUP_FAILED",
-          `Scenario setup failed (exit ${String(setupRes.status)}): ${errText}`,
-          EXIT_EXECUTION,
-        );
-      }
+
+    const ensured = ensureDockerImage(this.executor, {
+      imageCid: input.image.cid,
+      dockerfilePath,
+      contextDir,
+      ...(input.image.data.buildArgs
+        ? { buildArgs: input.image.data.buildArgs }
+        : {}),
+      secrets: input.secrets,
+      env: cleanEnv,
+      timeoutMs: Math.max(10_000, totalDeadlineMs - Date.now()),
+    });
+
+    const containerName = `ipab-eval-${input.runId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)}`;
+    const createArgs = buildDockerCreateArgs({
+      containerName,
+      imageRef: ensured.imageDigest,
+      workspaceDir: input.scenario.data.workspaceDir,
+      network: "none",
+      runId: input.runId,
+    });
+
+    const created = this.executor.exec(createArgs, {
+      timeoutMs: 30_000,
+      env: cleanEnv,
+    });
+    if (created.status !== 0) {
+      throw new EvalError(
+        "DOCKER_CREATE_FAILED",
+        `Failed to create offline mock container: ${redactText(created.stderr || created.stdout, input.secrets).text}`,
+        EXIT_EXECUTION,
+      );
     }
 
+    let status: "completed" | "failed" | "timeout" = "completed";
+    let exitCode = 0;
+    let completedTurns = 0;
+    let failureReason: string | undefined;
     let redactionCount = 0;
     const transcript: TranscriptEvent[] = [];
-    let telemetry: RunTelemetry = {
-      turns_total: input.scenario.data.turns.length,
-      tool_calls_total: 0,
-      tool_calls_failed: 0,
-      input_tokens: 0,
-      output_tokens: 0,
-      cache_read_tokens: 0,
-      billing_units: 0,
-      wall_clock_minutes: 0,
-    };
+    let toolCallsTotal = 0;
+    let toolCallsFailed = 0;
+    let seq = 1;
+    let appliedOverlays: AdapterRunResult["appliedOverlays"];
+    let captureComplete: boolean;
+    let snapshotFiles: Map<string, Uint8Array>;
 
-    if (input.scenario.data.mockScript) {
-      const mockPath = join(
-        workspaceDir,
-        ...normalizeSafeRelPath(input.scenario.data.mockScript).split("/"),
-      );
-      const mockRes = spawnSync(process.execPath, [mockPath], {
-        cwd: workspaceDir,
-        env: baseEnv,
-        encoding: "utf8",
-        shell: false,
-        timeout: timeoutMs,
+    try {
+      const started = this.executor.exec(["start", containerName], {
+        timeoutMs: 30_000,
+        env: cleanEnv,
       });
-      if (
-        mockRes.error &&
-        (mockRes.error as NodeJS.ErrnoException).code === "ETIMEDOUT"
-      ) {
+      if (started.status !== 0) {
         throw new EvalError(
-          "MOCK_RUN_TIMEOUT",
-          `Mock scenario timed out after ${String(input.scenario.data.timeoutSec)}s.`,
-          EXIT_TIMEOUT,
-        );
-      }
-      if (mockRes.status !== 0) {
-        const errText = redactText(
-          mockRes.stderr || mockRes.stdout || "Mock script failed",
-          input.secrets,
-        ).text;
-        throw new EvalError(
-          "MOCK_RUN_FAILED",
-          `Mock scenario failed (exit ${String(mockRes.status)}): ${errText}`,
+          "DOCKER_START_FAILED",
+          `Failed to start offline mock container: ${redactText(started.stderr || started.stdout, input.secrets).text}`,
           EXIT_EXECUTION,
         );
       }
 
-      const rawTranscript = await readFile(transcriptFile, "utf8");
-      for (const line of rawTranscript.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const parsed = TranscriptEventSchema.parse(JSON.parse(trimmed));
-        const red = redactText(parsed.text, input.secrets);
-        redactionCount += red.count;
-        transcript.push({ ...parsed, text: red.text });
-      }
+      appliedOverlays = await stageAndCopyInputsToContainer(this.executor, {
+        containerName,
+        workDir: input.workDir,
+        scenario: input.scenario,
+        overlays: input.overlays,
+        includeMock: true,
+        secrets: input.secrets,
+        env: cleanEnv,
+      });
 
-      try {
-        const rawTel = JSON.parse(
-          await readFile(telemetryFile, "utf8"),
-        ) as Partial<RunTelemetry>;
-        telemetry = {
-          turns_total: rawTel.turns_total ?? input.scenario.data.turns.length,
-          tool_calls_total: rawTel.tool_calls_total ?? 0,
-          tool_calls_failed: rawTel.tool_calls_failed ?? 0,
-          input_tokens: rawTel.input_tokens ?? 0,
-          output_tokens: rawTel.output_tokens ?? 0,
-          cache_read_tokens: rawTel.cache_read_tokens ?? 0,
-          billing_units: rawTel.billing_units ?? 0,
-          wall_clock_minutes:
-            rawTel.wall_clock_minutes ??
-            Number(((Date.now() - startMs) / 60_000).toFixed(4)),
-        };
-      } catch {
-        telemetry.wall_clock_minutes = Number(
-          ((Date.now() - startMs) / 60_000).toFixed(4),
+      if (input.scenario.data.setupScript) {
+        const remainingMs = Math.max(1_000, totalDeadlineMs - Date.now());
+        const setupExec = this.executor.exec(
+          ["exec", containerName, "node", "/opt/eval/harness/setup.mjs"],
+          { timeoutMs: remainingMs, env: cleanEnv },
         );
+        if (setupExec.timedOut) {
+          status = "timeout";
+          exitCode = 124;
+          failureReason = "Scenario setup timed out inside container.";
+        } else if (setupExec.status !== 0) {
+          status = "failed";
+          exitCode = setupExec.status ?? 1;
+          failureReason = `Scenario setup failed inside container: ${redactText(setupExec.stderr || setupExec.stdout, input.secrets).text}`;
+        }
       }
-    } else {
-      let seq = 1;
-      for (const turn of input.scenario.data.turns) {
-        const promptRed = redactText(turn.prompt, input.secrets);
-        redactionCount += promptRed.count;
-        transcript.push({
-          seq: seq++,
-          ts: new Date().toISOString(),
-          turnId: turn.id,
-          kind: "user_prompt",
-          text: promptRed.text,
-        });
-        transcript.push({
-          seq: seq++,
-          ts: new Date().toISOString(),
-          turnId: turn.id,
-          kind: "assistant_message",
-          text: `[mock] Completed turn ${turn.id}.`,
-        });
+
+      if (status === "completed") {
+        const freezeAfter =
+          input.scenario.data.freezeAfterTurn ??
+          input.scenario.data.turns.length;
+        const activeTurns = input.scenario.data.turns.slice(0, freezeAfter);
+
+        for (let idx = 0; idx < activeTurns.length; idx += 1) {
+          const turn = activeTurns[idx];
+          if (!turn) continue;
+          const remainingTotalMs = totalDeadlineMs - Date.now();
+          if (remainingTotalMs <= 0) {
+            status = "timeout";
+            exitCode = 124;
+            failureReason = `Total run deadline exceeded before turn ${turn.id}.`;
+            break;
+          }
+          const turnBudgetMs = Math.min(
+            remainingTotalMs,
+            (turn.timeoutSec ?? input.scenario.data.turnTimeoutSec) * 1000,
+          );
+
+          const promptRed = redactText(turn.prompt, input.secrets);
+          redactionCount += promptRed.count;
+          transcript.push({
+            seq: seq++,
+            ts: new Date().toISOString(),
+            turnId: turn.id,
+            role: "user",
+            kind: "user_prompt",
+            text: promptRed.text,
+          });
+
+          if (input.scenario.data.mockScript) {
+            const payload = JSON.stringify({
+              turnIndex: idx,
+              turnId: turn.id,
+              prompt: turn.prompt,
+              runId: input.runId,
+            });
+            const turnRes = this.executor.exec(
+              [
+                "exec",
+                "-i",
+                containerName,
+                "node",
+                "/opt/eval/harness/mock.mjs",
+              ],
+              { timeoutMs: turnBudgetMs, env: cleanEnv, input: payload },
+            );
+
+            if (turnRes.timedOut) {
+              status = "timeout";
+              exitCode = 124;
+              failureReason = `Mock turn ${turn.id} timed out.`;
+              transcript.push({
+                seq: seq++,
+                ts: new Date().toISOString(),
+                turnId: turn.id,
+                role: "system",
+                kind: "system",
+                text: failureReason,
+              });
+              break;
+            }
+
+            for (const rawLine of turnRes.stdout.split(/\r?\n/)) {
+              const trimmed = rawLine.trim();
+              if (!trimmed) continue;
+              try {
+                const rawObj = JSON.parse(trimmed) as Record<string, unknown>;
+                const parsed = TranscriptEventSchema.parse({
+                  ...rawObj,
+                  seq: seq++,
+                  ts:
+                    typeof rawObj.ts === "string"
+                      ? rawObj.ts
+                      : new Date().toISOString(),
+                  turnId:
+                    typeof rawObj.turnId === "string" ? rawObj.turnId : turn.id,
+                });
+                const red = redactText(parsed.text, input.secrets);
+                redactionCount += red.count;
+                transcript.push({ ...parsed, text: red.text });
+                if (parsed.kind === "tool_call") toolCallsTotal += 1;
+                if (
+                  parsed.kind === "tool_result" &&
+                  parsed.meta?.ok === false
+                ) {
+                  toolCallsFailed += 1;
+                }
+              } catch {
+                const red = redactText(trimmed, input.secrets);
+                redactionCount += red.count;
+                transcript.push({
+                  seq: seq++,
+                  ts: new Date().toISOString(),
+                  turnId: turn.id,
+                  role: "system",
+                  kind: "system",
+                  text: red.text,
+                });
+              }
+            }
+
+            if (turnRes.status !== 0) {
+              status = "failed";
+              exitCode = turnRes.status ?? 1;
+              failureReason = `Mock turn ${turn.id} exited with code ${String(exitCode)}: ${redactText(turnRes.stderr, input.secrets).text}`;
+              break;
+            }
+          } else {
+            transcript.push({
+              seq: seq++,
+              ts: new Date().toISOString(),
+              turnId: turn.id,
+              role: "pmo",
+              kind: "final",
+              text: `[mock] Completed turn ${turn.id}.`,
+            });
+          }
+          completedTurns += 1;
+        }
       }
-      telemetry.wall_clock_minutes = Number(
-        ((Date.now() - startMs) / 60_000).toFixed(4),
-      );
+
+      const frozen = await freezeAndCaptureContainer(this.executor, {
+        containerName,
+        workDir: input.workDir,
+        workspaceDir: input.scenario.data.workspaceDir,
+        snapshotPaths: input.scenario.data.snapshotPaths,
+        secrets: input.secrets,
+        env: cleanEnv,
+      });
+      redactionCount += frozen.redactionCount;
+      captureComplete = frozen.captureComplete;
+      snapshotFiles = frozen.snapshotFiles;
+      if (!captureComplete && status === "completed") {
+        status = "failed";
+        exitCode = 4;
+        failureReason = frozen.errors.join("; ");
+      }
+    } finally {
+      const cleaned = cleanupContainer(this.executor, containerName, cleanEnv);
+      if (!cleaned) {
+        status = "failed";
+        exitCode = exitCode === 0 ? 4 : exitCode;
+        failureReason = failureReason
+          ? `${failureReason}; Container ${containerName} cleanup failed (run: docker rm -f -v ${containerName})`
+          : `Container ${containerName} cleanup failed (run: docker rm -f -v ${containerName})`;
+      }
     }
 
-    // Immediate post-turn freeze: snapshot only declared snapshotPaths right after final turn.
-    const snapshotFiles = new Map<string, Uint8Array>();
-    for (const rawSnapPath of input.scenario.data.snapshotPaths) {
-      const safeRel = normalizeSafeRelPath(rawSnapPath);
-      const srcDir = join(workspaceDir, ...safeRel.split("/"));
-      let collected: Map<string, Uint8Array>;
-      try {
-        collected = await readSafeDirectoryFiles(srcDir);
-      } catch {
-        continue;
-      }
-      for (const [childRel, bytes] of collected.entries()) {
-        snapshotFiles.set(`${safeRel}/${childRel}`, bytes);
-      }
-    }
-
-    // Also snapshot merged overlay metadata for provenance debugging if present.
-    const mergedFiles = await readSafeDirectoryFiles(overlayMergedDir);
-    for (const [relPath, bytes] of mergedFiles.entries()) {
-      if (!snapshotFiles.has(`overlays/${relPath}`)) {
-        snapshotFiles.set(`overlays/${relPath}`, bytes);
-      }
-    }
+    const telemetry: RunTelemetry = {
+      turns_total: completedTurns,
+      tool_calls_total: toolCallsTotal,
+      tool_calls_failed: toolCallsFailed,
+      input_tokens: null,
+      output_tokens: null,
+      cache_read_tokens: null,
+      billing_units: null,
+      wall_clock_minutes: Number(((Date.now() - startMs) / 60_000).toFixed(4)),
+    };
 
     return {
-      status: "completed",
+      status,
+      exitCode,
+      completedTurns,
+      imageDigest: ensured.imageDigest,
+      digestKind: ensured.digestKind,
+      captureComplete,
+      cleanupVerified: !failureReason?.includes("cleanup failed"),
+      ...(failureReason ? { failureReason } : {}),
+      appliedOverlays,
       transcript,
       snapshotFiles,
       telemetry,

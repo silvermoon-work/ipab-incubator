@@ -43,7 +43,7 @@ afterAll(async () => {
   }
 });
 
-describe("errors", () => {
+describe("errors", { tags: ["unit"] }, () => {
   it("constructs and identifies EvalError instances", () => {
     const err = new EvalError("TEST_CODE", "boom", EXIT_USAGE, { a: 1 });
     expect(isEvalError(err)).toBe(true);
@@ -53,7 +53,7 @@ describe("errors", () => {
   });
 });
 
-describe("cid determinism (T11)", () => {
+describe("cid determinism (T11)", { tags: ["unit"] }, () => {
   it("produces deterministic IPAB UnixFS CIDs and changes on byte mutation", async () => {
     const manifest = new TextEncoder().encode(
       'title: "Test"\nentry: "a.txt"\ntype: ".bundle-type.yaml"\n',
@@ -92,6 +92,7 @@ describe("cid determinism (T11)", () => {
     const filePath = join(dir, "index.md");
     await writeFile(filePath, bytes);
     await writeFile(join(dir, "sub", "note.txt"), "extra", "utf8");
+    await writeFile(join(dir, ".DS_Store"), "ignored", "utf8");
 
     const fileCid = await computePmoFileCid(filePath);
     expect(fileCid).toBe(cid1);
@@ -103,7 +104,7 @@ describe("cid determinism (T11)", () => {
   });
 });
 
-describe("redaction (T12)", () => {
+describe("redaction (T12)", { tags: ["unit"] }, () => {
   it("redacts explicit env secrets, GitHub tokens, Bearer headers, and PEM blocks", () => {
     const secrets = collectEnvSecrets({
       GH_TOKEN: "ghp_syntheticSecretValue1234567890",
@@ -145,110 +146,137 @@ describe("redaction (T12)", () => {
   });
 });
 
-describe("archive path safety and atomic publishing (T08, T23)", () => {
-  it("normalizes safe relative paths and rejects traversal / absolute / drive paths", () => {
-    expect(normalizeSafeRelPath("a\\b/c.txt")).toBe("a/b/c.txt");
-    expect(() => normalizeSafeRelPath("")).toThrow(EvalError);
-    expect(() => normalizeSafeRelPath("../escape.txt")).toThrow(EvalError);
-    expect(() => normalizeSafeRelPath("a/../b.txt")).toThrow(EvalError);
-    expect(() => normalizeSafeRelPath("/etc/passwd")).toThrow(EvalError);
-    expect(() => normalizeSafeRelPath("C:\\Windows\\system32")).toThrow(
-      EvalError,
-    );
-    expect(() => normalizeSafeRelPath("bad\0null")).toThrow(EvalError);
-  });
-
-  it("rejects existing or overlapping output directories", async () => {
-    const existing = join(workDir, "existing-out");
-    await mkdir(existing, { recursive: true });
-    await expect(assertSafeOutputDir(existing, [])).rejects.toMatchObject({
-      code: "OUTPUT_EXISTS",
-      exitCode: EXIT_USAGE,
+describe(
+  "archive path safety and atomic publishing (T08, T23)",
+  { tags: ["unit"] },
+  () => {
+    it("normalizes safe relative paths and rejects traversal / absolute / drive paths", () => {
+      expect(normalizeSafeRelPath("a\\b/c.txt")).toBe("a/b/c.txt");
+      expect(() => normalizeSafeRelPath("")).toThrow(EvalError);
+      expect(() => normalizeSafeRelPath("../escape.txt")).toThrow(EvalError);
+      expect(() => normalizeSafeRelPath("a/../b.txt")).toThrow(EvalError);
+      expect(() => normalizeSafeRelPath("/etc/passwd")).toThrow(EvalError);
+      expect(() => normalizeSafeRelPath("C:\\Windows\\system32")).toThrow(
+        EvalError,
+      );
+      expect(() => normalizeSafeRelPath("bad\0null")).toThrow(EvalError);
     });
 
-    const inputDir = join(workDir, "input-dir");
-    await mkdir(inputDir, { recursive: true });
-    await expect(
-      assertSafeOutputDir(join(inputDir, "nested-out"), [inputDir]),
-    ).rejects.toMatchObject({
-      code: "OUTPUT_OVERLAPS_INPUT",
-      exitCode: EXIT_USAGE,
+    it("rejects existing or overlapping output directories", async () => {
+      const existing = join(workDir, "existing-out");
+      await mkdir(existing, { recursive: true });
+      await expect(assertSafeOutputDir(existing, [])).rejects.toMatchObject({
+        code: "OUTPUT_EXISTS",
+        exitCode: EXIT_USAGE,
+      });
+
+      const inputDir = join(workDir, "input-dir");
+      await mkdir(inputDir, { recursive: true });
+      await expect(
+        assertSafeOutputDir(join(inputDir, "nested-out"), [inputDir]),
+      ).rejects.toMatchObject({
+        code: "OUTPUT_OVERLAPS_INPUT",
+        exitCode: EXIT_USAGE,
+      });
     });
-  });
 
-  it("publishes bundle atomically and rejects existing target", async () => {
-    const outDir = join(workDir, "published-bundle");
-    const files = new Map<string, string | Uint8Array>([
-      [
-        ".bundle.yaml",
-        'title: "Published"\nentry: "hello.txt"\ntype: ".bundle-type.yaml"\n',
-      ],
-      [".bundle-type.yaml", 'contentType: "text/plain"\n'],
-      ["hello.txt", "world"],
-    ]);
-    const published = await publishBundleAtomically(outDir, files, []);
-    expect(published.cid.startsWith("bafy")).toBe(true);
+    it("publishes bundle atomically and rejects existing target", async () => {
+      const outDir = join(workDir, "published-bundle");
+      const files = new Map<string, string | Uint8Array>([
+        [
+          ".bundle.yaml",
+          'title: "Published"\nentry: "hello.txt"\ntype: ".bundle-type.yaml"\n',
+        ],
+        [".bundle-type.yaml", 'contentType: "text/plain"\n'],
+        ["hello.txt", "world"],
+      ]);
+      const published = await publishBundleAtomically(outDir, files, []);
+      expect(published.cid.startsWith("bafy")).toBe(true);
 
-    await expect(
-      publishBundleAtomically(outDir, files, []),
-    ).rejects.toMatchObject({ code: "OUTPUT_EXISTS", exitCode: EXIT_USAGE });
-  });
-});
+      await expect(
+        publishBundleAtomically(outDir, files, []),
+      ).rejects.toMatchObject({ code: "OUTPUT_EXISTS", exitCode: EXIT_USAGE });
+    });
+  },
+);
 
-describe("doctor preflight (T04, T05, T06)", () => {
+describe("doctor preflight (T04, T05, T06)", { tags: ["unit"] }, () => {
   const okRunner: DoctorCommandRunner = (cmd, args) => {
     if (cmd === "docker" && args[0] === "--version") {
-      return { status: 0, stdout: "Docker version 29.8.2", stderr: "" };
+      return { status: 0, stdout: "Docker version 29.8.2\n", stderr: "" };
+    }
+    if (cmd === "docker" && args[0] === "version") {
+      return { status: 0, stdout: "linux|29.8.2\n", stderr: "" };
     }
     if (cmd === "docker" && args[0] === "info") {
-      return { status: 0, stdout: "29.8.2", stderr: "" };
+      return { status: 0, stdout: "linux\n", stderr: "" };
+    }
+    if (cmd === "docker" && args[0] === "ps") {
+      return { status: 0, stdout: "", stderr: "" };
     }
     return { status: 1, stdout: "", stderr: "not logged in" };
   };
 
-  it("passes for mock adapter without credentials or Docker daemon", () => {
+  it("requires Docker for mock adapter too (#6) and passes when Docker daemon is healthy", () => {
     const downRunner: DoctorCommandRunner = () => ({
       status: 1,
       stdout: "",
       stderr: "daemon unreachable",
     });
-    const report = runDoctor({
+    const blocked = runDoctor({
       adapter: "mock",
-      nodeVersion: "v26.13.1",
+      nodeVersion: "v26.15.1",
       env: {},
       runCommand: downRunner,
     });
-    expect(report.ok).toBe(true);
-    expect(formatDoctorReportText(report)).toContain("PASS");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.checks.find((c) => c.id === "docker.daemon")?.blocking).toBe(
+      true,
+    );
+
+    const healthy = runDoctor({
+      adapter: "mock",
+      nodeVersion: "v26.15.1",
+      env: {},
+      runCommand: okRunner,
+    });
+    expect(healthy.ok).toBe(true);
+    expect(formatDoctorReportText(healthy)).toContain("PASS");
   });
 
-  it("fails for explicit copilot adapter when auth is missing, and warns when omitted", () => {
-    const explicit = runDoctor({
+  it("fails for copilot adapter when Copilot token is missing, even if gh CLI were logged in (#6)", () => {
+    const ghOnlyRunner: DoctorCommandRunner = (cmd, args) => {
+      if (cmd === "gh" && args[0] === "auth") {
+        return { status: 0, stdout: "Logged in to github.com", stderr: "" };
+      }
+      return okRunner(cmd, args);
+    };
+    const missing = runDoctor({
       adapter: "copilot",
-      explicitAdapter: true,
-      nodeVersion: "v26.13.1",
+      nodeVersion: "v26.15.1",
       env: {},
-      runCommand: okRunner,
+      runCommand: ghOnlyRunner,
     });
-    expect(explicit.ok).toBe(false);
+    expect(missing.ok).toBe(false);
+    const authCheck = missing.checks.find((c) => c.id === "copilot.auth");
+    expect(authCheck?.status).toBe("fail");
 
-    const implicit = runDoctor({
+    const authed = runDoctor({
       adapter: "copilot",
-      explicitAdapter: false,
-      nodeVersion: "v26.13.1",
-      env: {},
+      nodeVersion: "v26.15.1",
+      env: { GH_TOKEN: "ghp_synthetic_valid_token" },
       runCommand: okRunner,
     });
-    expect(implicit.ok).toBe(true);
-    const authCheck = implicit.checks.find((c) => c.id === "copilot.auth");
-    expect(authCheck?.status).toBe("warn");
+    expect(authed.ok).toBe(true);
+    expect(authed.checks.find((c) => c.id === "copilot.auth")?.status).toBe(
+      "pass",
+    );
   });
 
   it("never leaks secret values and fails on unsupported Node or missing Docker", () => {
     const secret = "ghp_DO_NOT_LEAK_THIS_TOKEN_123456";
     const report = runDoctor({
       adapter: "copilot",
-      explicitAdapter: true,
       nodeVersion: "v20.11.0",
       env: { GH_TOKEN: secret },
       runCommand: () => ({
