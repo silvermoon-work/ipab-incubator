@@ -74,6 +74,16 @@ offline in Docker and requires no token.
   byte cap, validates packaged JSON manifests, and renders trusted local viewer
   assets before launching the browser.
 
+## Scenario Bundle Conventions
+
+Each Scenario Bundle should include a root `README.md` documenting what the
+scenario tests, its fixture and planted defects, turn-by-turn intent, expected
+behavior, and reference grader dimensions. During `ipab-eval run`, container
+staging automatically excludes top-level `README.md` from `/opt/eval/harness` so
+human-facing documentation never leaks planted defect answers to the agent under
+test (while `fixture/README.md`, if present, continues to be staged into
+`/work/repo/README.md`).
+
 ## Built-in Reference Baseline (`pmo-acceptance-bug-filing-v1`)
 
 - Image recipe: `images/copilot-base` (pinned `node:26.15.1-slim` + Git +

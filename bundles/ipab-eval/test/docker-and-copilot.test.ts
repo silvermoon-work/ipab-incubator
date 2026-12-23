@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { loadBundle } from "../src/bundle.js";
@@ -8,6 +8,7 @@ import {
   buildDockerCreateArgs,
   buildImageTag,
   ensureDockerImage,
+  stageAndCopyInputsToContainer,
   type DockerCommandExecutor,
 } from "../src/run/docker.js";
 
@@ -93,6 +94,40 @@ describe(
       expect(built.imageDigest).toBe("sha256:deadbeef");
       expect(built.digestKind).toBe("local-image-id");
       expect(calls.some((c) => c[0] === "build")).toBe(true);
+    });
+
+    it("excludes scenario root README.md from container staging while preserving fixture/README.md", async () => {
+      const scenario = await loadBundle(SCENARIO_DIR, "scenario");
+      expect(scenario.files.has("README.md")).toBe(true);
+      expect(scenario.files.has("fixture/README.md")).toBe(true);
+
+      const stageWorkDir = join(workDir, "stage-readme-isolation");
+      await mkdir(stageWorkDir, { recursive: true });
+      const noopExec: DockerCommandExecutor = {
+        exec() {
+          return { status: 0, stdout: "", stderr: "", timedOut: false };
+        },
+      };
+
+      await stageAndCopyInputsToContainer(noopExec, {
+        containerName: "ipab-eval-stage-test",
+        workDir: stageWorkDir,
+        scenario,
+        overlays: [],
+        includeMock: false,
+        secrets: [],
+        env: {},
+      });
+
+      await expect(
+        access(join(stageWorkDir, "container-stage", "harness", "README.md")),
+      ).rejects.toThrow();
+      await expect(
+        access(join(stageWorkDir, "container-stage", "harness", "setup.mjs")),
+      ).resolves.toBeUndefined();
+      await expect(
+        access(join(stageWorkDir, "container-stage", "workspace", "README.md")),
+      ).resolves.toBeUndefined();
     });
   },
 );

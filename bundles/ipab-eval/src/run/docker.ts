@@ -451,7 +451,8 @@ export async function stageAndCopyInputsToContainer(
     if (
       relPath === ".bundle.yaml" ||
       relPath === ".bundle-type.yaml" ||
-      relPath === "scenario.json"
+      relPath === "scenario.json" ||
+      relPath.toLowerCase() === "readme.md"
     ) {
       continue;
     }
