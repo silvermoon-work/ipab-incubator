@@ -25,7 +25,17 @@ export const okDoctorCommandRunner: DoctorCommandRunner = (cmd, args) => {
     return { status: 0, stdout: "linux\n", stderr: "" };
   }
   if (cmd === "docker" && args[0] === "ps") {
-    return { status: 0, stdout: "", stderr: "" };
+    if (args.includes("--limit")) {
+      return {
+        status: 125,
+        stdout: "",
+        stderr: "unknown flag: --limit",
+      };
+    }
+    if (args.includes("-n") && args.includes("1")) {
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    return { status: 125, stdout: "", stderr: "unexpected docker ps args" };
   }
   if (cmd === "copilot" && args[0] === "--version") {
     return { status: 0, stdout: "copilot 1.0.0\n", stderr: "" };

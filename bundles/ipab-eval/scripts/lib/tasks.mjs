@@ -66,9 +66,24 @@ export async function buildViewer() {
   });
 }
 
+function readVerifiedViewerSource() {
+  const viewerPath = join(root, "dist", "web", "viewer.js");
+  const source = readFileSync(viewerPath, "utf8");
+  if (
+    !source.includes("Source Axis Matrix") ||
+    !source.includes("data-focus-key")
+  ) {
+    throw new Error(
+      `Built viewer.js (${viewerPath}) does not contain the full interactive Compare viewer bundle.`,
+    );
+  }
+  return source;
+}
+
 export async function buildCli() {
   const distDir = join(root, "dist");
   mkdirSync(distDir, { recursive: true });
+  const viewerSource = readVerifiedViewerSource();
   await buildEsbuild({
     entryPoints: [join(root, "src", "cli.ts")],
     outfile: join(distDir, "cli.mjs"),
@@ -77,6 +92,9 @@ export async function buildCli() {
     target: "node22.20",
     bundle: true,
     packages: "external",
+    define: {
+      __IPAB_EVAL_EMBEDDED_VIEWER_JS__: JSON.stringify(viewerSource),
+    },
   });
   await buildEsbuild({
     entryPoints: [join(root, "src", "score", "worker.mjs")],
@@ -101,6 +119,7 @@ export async function prebuild() {
   );
 
   await buildViewer();
+  const viewerSource = readVerifiedViewerSource();
   mkdirSync(join(output, "web"), { recursive: true });
   copyFileSync(
     join(root, "dist", "web", "viewer.js"),
@@ -115,6 +134,9 @@ export async function prebuild() {
     target: "node22.20",
     bundle: true,
     minify: true,
+    define: {
+      __IPAB_EVAL_EMBEDDED_VIEWER_JS__: JSON.stringify(viewerSource),
+    },
   });
 }
 
@@ -150,6 +172,18 @@ export async function buildApp() {
     ) {
       throw new Error(
         "Prepared app viewer.js does not contain the full interactive Compare viewer bundle.",
+      );
+    }
+    const packagedAppCjs = readFileSync(
+      join(root, "dist", "prepared-app", "resources", "app.cjs"),
+      "utf8",
+    );
+    if (
+      !packagedAppCjs.includes("Source Axis Matrix") ||
+      !packagedAppCjs.includes("data-focus-key")
+    ) {
+      throw new Error(
+        "Prepared app.cjs does not embed the full interactive Compare viewer bundle.",
       );
     }
 

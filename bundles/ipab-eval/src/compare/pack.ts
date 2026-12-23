@@ -13,7 +13,13 @@ import {
   type LoadedBundle,
 } from "../bundle.js";
 import { computeBundleCidFromFiles } from "../cid.js";
-import { EvalError, EXIT_OK, EXIT_REGRESSION, EXIT_USAGE } from "../errors.js";
+import {
+  EvalError,
+  EXIT_EXECUTION,
+  EXIT_OK,
+  EXIT_REGRESSION,
+  EXIT_USAGE,
+} from "../errors.js";
 import { collectEnvSecrets, redactPath, redactText } from "../redact.js";
 import {
   BUNDLE_CONTENT_TYPES,
@@ -43,28 +49,33 @@ export interface CompareCommandResult {
   exitCode: number;
 }
 
-const FALLBACK_VIEWER_JS = `(() => {
-  const el = document.getElementById("ipab-eval-data");
-  const app = document.getElementById("app");
-  if (!el || !app) return;
-  const data = JSON.parse(el.textContent || "{}");
-  const pre = document.createElement("pre");
-  pre.textContent = JSON.stringify(data, null, 2);
-  app.replaceChildren(pre);
-})();
-`;
+declare const __IPAB_EVAL_EMBEDDED_VIEWER_JS__: string | undefined;
 
-export async function resolveViewerScript(override?: string): Promise<string> {
+export async function resolveViewerScript(
+  override?: string,
+  extraCandidates?: readonly string[],
+): Promise<string> {
   if (override !== undefined) return override;
-  const here =
-    typeof __dirname === "string"
-      ? __dirname
-      : dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    resolve(here, "web/viewer.js"),
-    resolve(here, "../web/viewer.js"),
-    resolve(here, "../../dist/web/viewer.js"),
-  ];
+  if (
+    typeof __IPAB_EVAL_EMBEDDED_VIEWER_JS__ === "string" &&
+    __IPAB_EVAL_EMBEDDED_VIEWER_JS__.length > 0
+  ) {
+    return __IPAB_EVAL_EMBEDDED_VIEWER_JS__;
+  }
+  const candidates: string[] = [];
+  if (extraCandidates) {
+    candidates.push(...extraCandidates);
+  } else {
+    const here =
+      typeof __dirname === "string"
+        ? __dirname
+        : dirname(fileURLToPath(import.meta.url));
+    candidates.push(
+      resolve(here, "web/viewer.js"),
+      resolve(here, "../web/viewer.js"),
+      resolve(here, "../../dist/web/viewer.js"),
+    );
+  }
   for (const candidate of candidates) {
     try {
       return await readFile(candidate, "utf8");
@@ -72,7 +83,11 @@ export async function resolveViewerScript(override?: string): Promise<string> {
       continue;
     }
   }
-  return FALLBACK_VIEWER_JS;
+  throw new EvalError(
+    "MISSING_VIEWER_ASSET",
+    "Interactive Compare viewer asset (viewer.js) could not be resolved. Run build before packing or opening Compare bundles.",
+    EXIT_EXECUTION,
+  );
 }
 
 const ALLOWED_PACKAGED_SCORE_FILES = new Set([

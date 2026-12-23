@@ -47,6 +47,76 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function asNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function inferRoleFromHints(...hints: readonly unknown[]): TranscriptRole {
+  for (const hint of hints) {
+    const direct = normalizeDeclaredRole(hint);
+    if (direct !== "unknown") return direct;
+  }
+  for (const hint of hints) {
+    if (typeof hint !== "string") continue;
+    const match = /\b(qa|dev|arch|pm|pmo)\b/i.exec(hint);
+    if (match?.[1]) {
+      return normalizeDeclaredRole(match[1].toLowerCase());
+    }
+  }
+  return "unknown";
+}
+
+function extractToolCallText(
+  parsed: Record<string, unknown>,
+  data: Record<string, unknown> | undefined,
+  toolName: string | undefined,
+): string {
+  const flat = asText(parsed.command ?? parsed.text ?? "");
+  if (flat) return flat;
+  const args = data?.arguments;
+  if (typeof args === "string") return args;
+  const argsObj = asRecord(args);
+  if (argsObj) {
+    const cmd = asText(argsObj.command);
+    if (cmd) return cmd;
+    const prompt = asText(argsObj.prompt);
+    if (prompt) return prompt;
+    return JSON.stringify(argsObj);
+  }
+  return asText(data?.toolTitle ?? toolName ?? "");
+}
+
+function extractToolResultText(
+  parsed: Record<string, unknown>,
+  data: Record<string, unknown> | undefined,
+): string {
+  const flat = asText(parsed.output ?? parsed.text ?? "");
+  if (flat) return flat;
+  const result = data?.result;
+  if (typeof result === "string") return result;
+  const resObj = asRecord(result);
+  if (resObj) {
+    const text = asText(
+      resObj.content ??
+        resObj.output ??
+        resObj.text ??
+        resObj.detailedContent ??
+        "",
+    );
+    if (text) return text;
+    return JSON.stringify(resObj);
+  }
+  return "";
+}
+
 export class CopilotAdapter implements RunAdapter {
   readonly name = "copilot" as const;
   private readonly executor: DockerCommandExecutor;
@@ -113,7 +183,7 @@ export class CopilotAdapter implements RunAdapter {
       );
     }
 
-    const sessionId = randomUUID();
+    let activeSessionId: string = randomUUID();
     const transcript: TranscriptEvent[] = [];
     const roleMap = new Map<string, TranscriptRole>();
     let seq = 1;
@@ -228,7 +298,7 @@ export class CopilotAdapter implements RunAdapter {
             "--output-format",
             "json",
             idx === 0 ? "--session-id" : "--resume",
-            sessionId,
+            activeSessionId,
             "--secret-env-vars=GH_TOKEN",
             "--allow-all-tools",
           );
@@ -236,6 +306,34 @@ export class CopilotAdapter implements RunAdapter {
           let sawFinal = false;
           let postFinalError: string | null = null;
           let malformedError: string | null = null;
+          let lastRootAssistantText = "";
+          let rootDeltaBuffer = "";
+
+          const applyUsageRecord = (
+            usageObj: Record<string, unknown> | undefined,
+          ): void => {
+            if (!usageObj) return;
+            const inTok = usageObj.input_tokens ?? usageObj.inputTokens;
+            const outTok = usageObj.output_tokens ?? usageObj.outputTokens;
+            const cacheTok =
+              usageObj.cache_read_tokens ?? usageObj.cacheReadTokens;
+            const billing =
+              usageObj.billing_units ??
+              usageObj.premiumRequests ??
+              usageObj.totalPremiumRequests;
+            if (typeof inTok === "number") {
+              inputTokens = (inputTokens ?? 0) + inTok;
+            }
+            if (typeof outTok === "number") {
+              outputTokens = (outputTokens ?? 0) + outTok;
+            }
+            if (typeof cacheTok === "number") {
+              cacheReadTokens = (cacheReadTokens ?? 0) + cacheTok;
+            }
+            if (typeof billing === "number") {
+              billingUnits = (billingUnits ?? 0) + billing;
+            }
+          };
 
           const processLine = (rawLine: string): boolean => {
             const trimmed = rawLine.trim();
@@ -252,18 +350,61 @@ export class CopilotAdapter implements RunAdapter {
               return true;
             }
             const evType = asText(parsed.type ?? parsed.kind ?? "");
+            const data = asRecord(parsed.data);
+            const parentToolCallId = asNonEmptyString(data?.parentToolCallId);
+            const explicitAgentId =
+              asNonEmptyString(parsed.agentId) ??
+              asNonEmptyString(data?.agentId);
             const agentId =
-              typeof parsed.agentId === "string" ? parsed.agentId : undefined;
+              explicitAgentId ??
+              (parentToolCallId && roleMap.has(parentToolCallId)
+                ? parentToolCallId
+                : undefined);
             const parentId =
-              typeof parsed.parentId === "string" ? parsed.parentId : undefined;
+              asNonEmptyString(parsed.parentId) ?? parentToolCallId;
             const callId =
-              typeof parsed.callId === "string" ? parsed.callId : undefined;
+              asNonEmptyString(parsed.callId) ??
+              asNonEmptyString(parsed.call_id) ??
+              asNonEmptyString(data?.toolCallId);
 
-            if (evType === "subagent.start" || evType === "subagent_dispatch") {
-              const dispatchedRole = normalizeDeclaredRole(parsed.role);
-              if (agentId) roleMap.set(agentId, dispatchedRole);
+            if (evType === "session.start") {
+              const startedSession = asNonEmptyString(data?.sessionId);
+              if (startedSession) {
+                activeSessionId = startedSession;
+              }
+            } else if (
+              evType === "assistant.message_start" ||
+              evType === "assistant.turn_start"
+            ) {
+              if (!agentId) {
+                rootDeltaBuffer = "";
+              }
+            } else if (evType === "assistant.message_delta") {
+              if (!agentId && typeof data?.deltaContent === "string") {
+                rootDeltaBuffer += data.deltaContent;
+              }
+            } else if (
+              evType === "subagent.start" ||
+              evType === "subagent.started" ||
+              evType === "subagent_dispatch"
+            ) {
+              const subAgentId = explicitAgentId ?? callId;
+              const dispatchedRole = inferRoleFromHints(
+                parsed.role,
+                data?.role,
+                data?.agentName,
+                data?.agentType,
+                data?.name,
+              );
+              if (subAgentId) roleMap.set(subAgentId, dispatchedRole);
               const textRed = redactText(
-                asText(parsed.text ?? parsed.prompt ?? ""),
+                asText(
+                  parsed.text ??
+                    parsed.prompt ??
+                    data?.prompt ??
+                    data?.description ??
+                    "",
+                ),
                 secrets,
               );
               redactionCount += textRed.count;
@@ -272,7 +413,7 @@ export class CopilotAdapter implements RunAdapter {
                 ts: new Date().toISOString(),
                 turnId: turn.id,
                 role: "pmo",
-                ...(agentId ? { agentId } : {}),
+                ...(subAgentId ? { agentId: subAgentId } : {}),
                 ...(parentId ? { parentId } : {}),
                 ...(callId ? { callId } : {}),
                 kind: "subagent_dispatch",
@@ -281,10 +422,19 @@ export class CopilotAdapter implements RunAdapter {
               });
             } else if (
               evType === "subagent.end" ||
+              evType === "subagent.completed" ||
+              evType === "subagent.failed" ||
               evType === "subagent_return"
             ) {
+              const subAgentId = explicitAgentId ?? callId;
               const textRed = redactText(
-                asText(parsed.text ?? parsed.result ?? ""),
+                asText(
+                  parsed.text ??
+                    parsed.result ??
+                    data?.result ??
+                    data?.error ??
+                    "",
+                ),
                 secrets,
               );
               redactionCount += textRed.count;
@@ -292,17 +442,24 @@ export class CopilotAdapter implements RunAdapter {
                 seq: seq++,
                 ts: new Date().toISOString(),
                 turnId: turn.id,
-                role: resolveRoleFromDispatch(agentId, roleMap),
-                ...(agentId ? { agentId } : {}),
+                role: resolveRoleFromDispatch(subAgentId, roleMap),
+                ...(subAgentId ? { agentId: subAgentId } : {}),
                 ...(parentId ? { parentId } : {}),
                 ...(callId ? { callId } : {}),
                 kind: "subagent_return",
                 text: textRed.text,
               });
-            } else if (evType === "tool.start" || evType === "tool_call") {
+            } else if (
+              evType === "tool.start" ||
+              evType === "tool_call" ||
+              evType === "tool.execution_start"
+            ) {
               toolCallsTotal += 1;
+              const toolName =
+                asNonEmptyString(parsed.tool) ??
+                asNonEmptyString(data?.toolName);
               const textRed = redactText(
-                asText(parsed.command ?? parsed.text ?? parsed.tool ?? ""),
+                extractToolCallText(parsed, data, toolName),
                 secrets,
               );
               redactionCount += textRed.count;
@@ -316,15 +473,42 @@ export class CopilotAdapter implements RunAdapter {
                 ...(callId ? { callId } : {}),
                 kind: "tool_call",
                 text: textRed.text,
-                ...(typeof parsed.tool === "string"
-                  ? { meta: { tool: parsed.tool } }
-                  : {}),
+                ...(toolName ? { meta: { tool: toolName } } : {}),
               });
-            } else if (evType === "tool.end" || evType === "tool_result") {
-              const ok = parsed.ok !== false && parsed.exitCode !== 1;
+              if (toolName === "task" && callId && !agentId) {
+                const argsObj = asRecord(data?.arguments);
+                const targetRole = inferRoleFromHints(
+                  argsObj?.name,
+                  argsObj?.agent_type,
+                  argsObj?.description,
+                );
+                if (targetRole !== "unknown") {
+                  roleMap.set(callId, targetRole);
+                  transcript.push({
+                    seq: seq++,
+                    ts: new Date().toISOString(),
+                    turnId: turn.id,
+                    role: "pmo",
+                    agentId: callId,
+                    callId,
+                    kind: "subagent_dispatch",
+                    text: textRed.text,
+                    meta: { targetRole, tool: toolName },
+                  });
+                }
+              }
+            } else if (
+              evType === "tool.end" ||
+              evType === "tool_result" ||
+              evType === "tool.execution_complete"
+            ) {
+              const ok =
+                parsed.ok !== false &&
+                parsed.exitCode !== 1 &&
+                data?.success !== false;
               if (!ok) toolCallsFailed += 1;
               const textRed = redactText(
-                asText(parsed.output ?? parsed.text ?? ""),
+                extractToolResultText(parsed, data),
                 secrets,
               );
               redactionCount += textRed.count;
@@ -340,20 +524,20 @@ export class CopilotAdapter implements RunAdapter {
                 text: textRed.text,
                 meta: { ok },
               });
+              if (callId && !parentToolCallId && roleMap.has(callId)) {
+                transcript.push({
+                  seq: seq++,
+                  ts: new Date().toISOString(),
+                  turnId: turn.id,
+                  role: roleMap.get(callId) ?? "unknown",
+                  agentId: callId,
+                  callId,
+                  kind: "subagent_return",
+                  text: textRed.text,
+                });
+              }
             } else if (evType === "usage") {
-              if (typeof parsed.input_tokens === "number") {
-                inputTokens = (inputTokens ?? 0) + parsed.input_tokens;
-              }
-              if (typeof parsed.output_tokens === "number") {
-                outputTokens = (outputTokens ?? 0) + parsed.output_tokens;
-              }
-              if (typeof parsed.cache_read_tokens === "number") {
-                cacheReadTokens =
-                  (cacheReadTokens ?? 0) + parsed.cache_read_tokens;
-              }
-              if (typeof parsed.billing_units === "number") {
-                billingUnits = (billingUnits ?? 0) + parsed.billing_units;
-              }
+              applyUsageRecord(parsed);
             } else if (
               evType === "final" ||
               evType === "assistant.message" ||
@@ -370,24 +554,66 @@ export class CopilotAdapter implements RunAdapter {
                 malformedError = `Copilot turn ${turn.id} emitted final event for mismatched turn ${declaredTurnId}.`;
                 return true;
               }
-              const textRed = redactText(
-                asText(parsed.text ?? parsed.content ?? ""),
-                secrets,
+              const rawContent = asText(
+                parsed.text ?? parsed.content ?? data?.content ?? "",
               );
+              const textRed = redactText(rawContent, secrets);
               redactionCount += textRed.count;
-              transcript.push({
-                seq: seq++,
-                ts: new Date().toISOString(),
-                turnId: turn.id,
-                role,
-                ...(agentId ? { agentId } : {}),
-                ...(parentId ? { parentId } : {}),
-                kind: evType === "final" ? "final" : "assistant_message",
-                text: textRed.text,
-              });
+              if (
+                evType !== "final" &&
+                !agentId &&
+                role === "pmo" &&
+                textRed.text.length > 0
+              ) {
+                lastRootAssistantText = textRed.text;
+                rootDeltaBuffer = "";
+              }
+              if (evType === "final" || textRed.text.length > 0 || !data) {
+                transcript.push({
+                  seq: seq++,
+                  ts: new Date().toISOString(),
+                  turnId: turn.id,
+                  role,
+                  ...(agentId ? { agentId } : {}),
+                  ...(parentId ? { parentId } : {}),
+                  kind: evType === "final" ? "final" : "assistant_message",
+                  text: textRed.text,
+                });
+              }
               // Only a root PMO final for the current turn closes the turn boundary;
               // child/subagent finals are recorded without prematurely ending the turn.
               if (evType === "final" && !agentId && role === "pmo") {
+                sawFinal = true;
+                return true;
+              }
+            } else if (evType === "result") {
+              const resultSession = asNonEmptyString(parsed.sessionId);
+              if (resultSession) {
+                activeSessionId = resultSession;
+              }
+              applyUsageRecord(asRecord(parsed.usage));
+              if (
+                typeof parsed.exitCode === "number" &&
+                parsed.exitCode !== 0
+              ) {
+                malformedError = `Copilot turn ${turn.id} reported non-zero result exitCode ${String(parsed.exitCode)}.`;
+                return true;
+              }
+              if (!agentId) {
+                let finalText = lastRootAssistantText;
+                if (!finalText && rootDeltaBuffer.length > 0) {
+                  const deltaRed = redactText(rootDeltaBuffer, secrets);
+                  redactionCount += deltaRed.count;
+                  finalText = deltaRed.text;
+                }
+                transcript.push({
+                  seq: seq++,
+                  ts: new Date().toISOString(),
+                  turnId: turn.id,
+                  role: "pmo",
+                  kind: "final",
+                  text: finalText,
+                });
                 sawFinal = true;
                 return true;
               }

@@ -235,7 +235,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
   if (linuxDaemonOk) {
     const psProbe = runCommand(
       "docker",
-      ["ps", "--quiet", "--limit", "1"],
+      ["ps", "--quiet", "-n", "1"],
       cleanDockerEnv,
     );
     const psOk = !psProbe.error && psProbe.status === 0;

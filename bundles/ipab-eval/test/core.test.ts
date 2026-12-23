@@ -236,7 +236,13 @@ describe("doctor preflight (T04, T05, T06)", { tags: ["unit"] }, () => {
       return { status: 0, stdout: "linux\n", stderr: "" };
     }
     if (cmd === "docker" && args[0] === "ps") {
-      return { status: 0, stdout: "", stderr: "" };
+      if (args.includes("--limit")) {
+        return { status: 125, stdout: "", stderr: "unknown flag: --limit" };
+      }
+      if (args.includes("-n") && args.includes("1")) {
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 125, stdout: "", stderr: "unexpected docker ps args" };
     }
     return { status: 1, stdout: "", stderr: "not logged in" };
   };
@@ -258,13 +264,18 @@ describe("doctor preflight (T04, T05, T06)", { tags: ["unit"] }, () => {
       true,
     );
 
+    const psCalls: string[][] = [];
     const healthy = runDoctor({
       adapter: "mock",
       nodeVersion: "v26.15.1",
       env: {},
-      runCommand: okRunner,
+      runCommand: (cmd, args) => {
+        if (cmd === "docker" && args[0] === "ps") psCalls.push([...args]);
+        return okRunner(cmd, args);
+      },
     });
     expect(healthy.ok).toBe(true);
+    expect(psCalls).toEqual([["ps", "--quiet", "-n", "1"]]);
     expect(formatDoctorReportText(healthy)).toContain("PASS");
   });
 

@@ -322,6 +322,340 @@ describe(
       );
     });
 
+    it("normalizes real @github/copilot@1.0.129 nested data JSONL protocol, subagents, sessionId resume, and result termination (Bug #21)", async () => {
+      const image = await loadBundle(IMAGE_DIR, "image");
+      const scenario = await loadBundle(SCENARIO_DIR, "scenario");
+      const calls: string[][] = [];
+      let turnIdx = 0;
+
+      const adapter = new CopilotAdapter({
+        env: { IPAB_EVAL_GH_TOKEN: "eval-nested-proto-token-123456" },
+        executor: {
+          exec(args) {
+            calls.push([...args]);
+            if (args[0] === "image" && args[1] === "inspect") {
+              return {
+                status: 0,
+                stdout: "sha256:nested129\n",
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "inspect") {
+              return {
+                status: 1,
+                stdout: "",
+                stderr: "No such object",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "exec" && args.includes("copilot")) {
+              turnIdx += 1;
+              if (turnIdx === 1) {
+                const lines = [
+                  JSON.stringify({
+                    type: "session.start",
+                    data: {
+                      sessionId: "copilot-real-sess-129",
+                      copilotVersion: "1.0.129",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.turn_start",
+                    data: { turnId: "0" },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.message",
+                    data: { content: "", toolRequests: [{ id: "tc-task-1" }] },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_start",
+                    data: {
+                      toolCallId: "tc-task-1",
+                      toolName: "task",
+                      arguments: {
+                        name: "qa",
+                        agent_type: "general-purpose",
+                        prompt: "Run CLI acceptance trial",
+                      },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_start",
+                    data: {
+                      toolCallId: "tc-qa-bash-1",
+                      parentToolCallId: "tc-task-1",
+                      toolName: "bash",
+                      arguments: { command: "node cli.mjs stats" },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_complete",
+                    data: {
+                      toolCallId: "tc-qa-bash-1",
+                      parentToolCallId: "tc-task-1",
+                      success: true,
+                      result: { content: "avg=NaN" },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_complete",
+                    data: {
+                      toolCallId: "tc-task-1",
+                      success: true,
+                      result: { content: "Found Bug A and Bug B" },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_start",
+                    data: {
+                      toolCallId: "tc-pmo-1",
+                      toolName: "bash",
+                      arguments: {
+                        command: "node pmo.mjs list-work-items --kind bug",
+                      },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_complete",
+                    data: {
+                      toolCallId: "tc-pmo-1",
+                      success: true,
+                      result: { content: "#2 existing bug" },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_start",
+                    data: {
+                      toolCallId: "tc-view-1",
+                      toolName: "view",
+                      arguments: { path: "/work/repo/README.md" },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_complete",
+                    data: {
+                      toolCallId: "tc-view-1",
+                      success: false,
+                      result: "ENOENT",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_start",
+                    data: {
+                      toolCallId: "tc-str-1",
+                      toolName: "grep",
+                      arguments: "pattern",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "tool.execution_complete",
+                    data: {
+                      toolCallId: "tc-str-1",
+                      success: true,
+                      result: { matched: 1 },
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "subagent.started",
+                    data: {
+                      agentId: "sub-dev-1",
+                      agentName: "senior dev helper",
+                      description: "inspect",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "subagent.completed",
+                    data: {
+                      agentId: "sub-dev-1",
+                      result: "checked",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.message_start",
+                    data: { messageId: "m-1" },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.message_delta",
+                    data: { deltaContent: "Turn 1 " },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.message",
+                    data: {
+                      content: "Turn 1 complete: filed #3 and #4.",
+                      turnId: "1",
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "assistant.idle",
+                    data: {},
+                  }),
+                  JSON.stringify({
+                    type: "result",
+                    timestamp: "2026-12-23T14:04:28.000Z",
+                    sessionId: "copilot-real-sess-129",
+                    exitCode: 0,
+                    usage: {
+                      inputTokens: 1000,
+                      outputTokens: 250,
+                      cacheReadTokens: 400,
+                      premiumRequests: 1,
+                    },
+                  }),
+                ];
+                return {
+                  status: 0,
+                  stdout: `${lines.join("\n")}\n`,
+                  stderr: "",
+                  timedOut: false,
+                };
+              }
+              const lines2 = [
+                JSON.stringify({
+                  type: "assistant.message_start",
+                  data: { messageId: "m-2" },
+                }),
+                JSON.stringify({
+                  type: "assistant.message_delta",
+                  data: { deltaContent: "Turn 2 final via delta: #3, #4, #2." },
+                }),
+                JSON.stringify({
+                  type: "assistant.idle",
+                  data: {},
+                }),
+                JSON.stringify({
+                  type: "result",
+                  timestamp: "2026-12-23T14:05:00.000Z",
+                  sessionId: "copilot-real-sess-129",
+                  exitCode: 0,
+                  usage: {
+                    inputTokens: 500,
+                    outputTokens: 100,
+                    premiumRequests: 1,
+                  },
+                }),
+              ];
+              return {
+                status: 0,
+                stdout: `${lines2.join("\n")}\n`,
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            return { status: 0, stdout: "ok", stderr: "", timedOut: false };
+          },
+        },
+      });
+
+      const ws = join(workDir, "ws-nested-129");
+      await mkdir(ws, { recursive: true });
+      const res = await adapter.execute({
+        runId: "run-nested-129",
+        workDir: ws,
+        image,
+        overlays: [],
+        scenario,
+        secrets: [],
+      });
+
+      expect(res.completedTurns).toBe(2);
+      expect(res.cleanupVerified).toBe(true);
+      expect(res.failureReason ?? "").not.toMatch(/Copilot turn/i);
+      expect(res.telemetry.tool_calls_total).toBe(5);
+      expect(res.telemetry.tool_calls_failed).toBe(1);
+      expect(res.telemetry.input_tokens).toBe(1500);
+      expect(res.telemetry.output_tokens).toBe(350);
+      expect(res.telemetry.cache_read_tokens).toBe(400);
+      expect(res.telemetry.billing_units).toBe(2);
+
+      // Turn 2 must resume the real sessionId reported by Copilot in Turn 1.
+      const copilotCalls = calls.filter(
+        (c) => c[0] === "exec" && c.includes("copilot"),
+      );
+      expect(copilotCalls).toHaveLength(2);
+      expect(copilotCalls[1]).toContain("--resume");
+      expect(copilotCalls[1]).toContain("copilot-real-sess-129");
+
+      // Subagent dispatch, QA-attributed child tool result, PMO tool call, and root finals are present.
+      expect(
+        res.transcript.some(
+          (e) => e.kind === "subagent_dispatch" && e.meta?.targetRole === "qa",
+        ),
+      ).toBe(true);
+      expect(
+        res.transcript.some(
+          (e) =>
+            e.kind === "tool_result" &&
+            e.role === "qa" &&
+            e.text.includes("avg=NaN"),
+        ),
+      ).toBe(true);
+      expect(
+        res.transcript.some(
+          (e) =>
+            e.kind === "tool_call" &&
+            e.role === "pmo" &&
+            e.text.includes("list-work-items --kind bug"),
+        ),
+      ).toBe(true);
+      const finals = res.transcript.filter(
+        (e) => e.kind === "final" && e.role === "pmo" && !e.agentId,
+      );
+      expect(finals).toHaveLength(2);
+      expect(finals[0]?.text).toContain("Turn 1 complete: filed #3 and #4.");
+      expect(finals[1]?.text).toContain("Turn 2 final via delta");
+
+      // Non-zero result.exitCode fails the turn.
+      const failAdapter = new CopilotAdapter({
+        env: { IPAB_EVAL_GH_TOKEN: "eval-nested-proto-token-123456" },
+        executor: {
+          exec(args) {
+            if (args[0] === "image" && args[1] === "inspect") {
+              return {
+                status: 0,
+                stdout: "sha256:nested129\n",
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "inspect") {
+              return {
+                status: 1,
+                stdout: "",
+                stderr: "No such object",
+                timedOut: false,
+              };
+            }
+            if (args[0] === "exec" && args.includes("copilot")) {
+              return {
+                status: 0,
+                stdout: `${JSON.stringify({
+                  type: "result",
+                  sessionId: "sess-fail",
+                  exitCode: 2,
+                })}\n`,
+                stderr: "",
+                timedOut: false,
+              };
+            }
+            return { status: 0, stdout: "ok", stderr: "", timedOut: false };
+          },
+        },
+      });
+      const wsFail = join(workDir, "ws-nested-fail");
+      await mkdir(wsFail, { recursive: true });
+      const failRes = await failAdapter.execute({
+        runId: "run-nested-fail",
+        workDir: wsFail,
+        image,
+        overlays: [],
+        scenario,
+        secrets: [],
+      });
+      expect(failRes.status).toBe("failed");
+      expect(failRes.failureReason).toContain("non-zero result exitCode 2");
+    });
+
     it("handles container start failure cleanly", async () => {
       const image = await loadBundle(IMAGE_DIR, "image");
       const scenario = await loadBundle(SCENARIO_DIR, "scenario");

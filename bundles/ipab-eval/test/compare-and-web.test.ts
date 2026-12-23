@@ -847,6 +847,14 @@ describe(
       expect(script).toContain("Source Axis Matrix");
       expect(script).toContain("data-focus-key");
       expect(script.length).toBeGreaterThan(1000);
+
+      await expect(
+        resolveViewerScript(undefined, [
+          join(workDir, "nonexistent-viewer.js"),
+        ]),
+      ).rejects.toMatchObject({
+        code: "MISSING_VIEWER_ASSET",
+      });
     });
   },
 );
