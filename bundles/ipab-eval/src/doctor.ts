@@ -2,12 +2,18 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
+import {
+  collectEnvSecrets,
+  redactText,
+  SENSITIVE_ENV_VAR_NAMES,
+} from "./redact.js";
 import type { DoctorCheck, DoctorReport } from "./types.js";
 
 export interface DoctorCommandResult {
   status: number | null;
   stdout: string;
-  stderr: string;
+  stderr: string | null;
   error?: Error;
 }
 
@@ -117,6 +123,47 @@ function parseNodeVersion(raw: string): [number, number, number] | null {
     Number.parseInt(match[2] ?? "0", 10),
     Number.parseInt(match[3] ?? "0", 10),
   ];
+}
+
+function dockerProbeFailure(
+  probe: DoctorCommandResult,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  const { error } = probe;
+  const timedOut =
+    (error && "code" in error && error.code === "ETIMEDOUT") ||
+    error?.name === "TimeoutError" ||
+    error?.message.includes("ETIMEDOUT");
+  const authTokens = SENSITIVE_ENV_VAR_NAMES.map(
+    (key) => env[key]?.trim() ?? "",
+  ).filter(Boolean);
+  const stderr = stripVTControlCharacters(probe.stderr ?? "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, (char) => (/\s/.test(char) ? char : ""))
+    .replace(
+      /(\b(?:Proxy-)?Authorization[ \t]*:\s*(?:Basic|Bearer)\s+)[A-Za-z0-9._~+/-]+=*/gi,
+      "$1[REDACTED]",
+    );
+  const { text } = redactText(stderr, [
+    ...collectEnvSecrets(env),
+    ...authTokens,
+  ]);
+  const diagnostic = text.replace(/\s+/g, " ").trim();
+  const safeDiagnostic =
+    diagnostic.replaceAll("[REDACTED]", "").trim() &&
+    !authTokens.some((token) => token.length < 6 && diagnostic.includes(token))
+      ? diagnostic
+      : "";
+  const detail = timedOut
+    ? "Read-only Docker probe timed out. Retry after Docker responds."
+    : !error &&
+        /\b(?:permission denied|access (?:is )?denied)\b/i.test(safeDiagnostic)
+      ? "Read-only Docker probe failed: access denied. Check Docker group or Desktop access."
+      : "Read-only Docker probe failed.";
+  const excerpt =
+    safeDiagnostic.length > 300
+      ? `${safeDiagnostic.slice(0, 300)}...`
+      : safeDiagnostic;
+  return excerpt ? `${detail} Docker stderr: ${excerpt}` : detail;
 }
 
 export function runDoctor(options: DoctorOptions = {}): DoctorReport {
@@ -254,7 +301,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
       blocking: true,
       detail: psOk
         ? "Read-only Docker probe succeeded (note: does not guarantee container create permission)."
-        : "Insufficient permission to query local Docker daemon. Check docker group or Desktop access.",
+        : dockerProbeFailure(psProbe, env),
     });
   } else {
     checks.push({
