@@ -94,14 +94,27 @@ export async function buildApp() {
     rmSync(samplesDir, { recursive: true, force: true });
     mkdirSync(samplesDir, { recursive: true });
 
-    const { buildHeteroSampleSuite } = await import(
+    const { buildCarBundle, buildHeteroSampleSuite } = await import(
       pathToFileURL(samplesPath).href
     );
+    const wikiViewerAppCarBytes = process.env.IPAB_WIKI_VIEWER_CAR
+      ? readFileSync(process.env.IPAB_WIKI_VIEWER_CAR)
+      : (
+          await buildCarBundle({
+            ".bundle.yaml": [
+              'title: "Wiki Viewer Placeholder"',
+              'description: "Placeholder for graduated @ipab/wiki-viewer (see silvermoon-work/ipab-apps)"',
+              'entry: "app.cjs"',
+              'type: ".bundle-type.yaml"',
+              "",
+            ].join("\n"),
+            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
+            "app.cjs": "module.exports = {};\n",
+          })
+        ).carBytes;
     const suite = await buildHeteroSampleSuite({
       towerSchema: readJson(join(root, "schemas", "tower-project.json")),
-      wikiSchema: readJson(
-        join(bundlesDir, "wiki-viewer", "schemas", "wiki.json"),
-      ),
+      wikiSchema: readJson(join(root, "schemas", "wiki.json")),
       umlSchema: readJson(
         join(bundlesDir, "uml-viewer", "schemas", "uml-studio.json"),
       ),
@@ -111,9 +124,7 @@ export async function buildApp() {
       umlSampleCarBytes: readFileSync(
         join(bundlesDir, "uml-viewer", "dist", "samples", "order-checkout.car"),
       ),
-      wikiViewerAppCarBytes: readFileSync(
-        join(bundlesDir, "wiki-viewer", "dist", "app.car"),
-      ),
+      wikiViewerAppCarBytes,
       umlViewerAppCarBytes: readFileSync(
         join(bundlesDir, "uml-viewer", "dist", "app.car"),
       ),

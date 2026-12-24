@@ -12,10 +12,9 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
   (`@ipab/weekly-draft-viewer`)
 - [Office Opener](bundles/office-opener/README.md) (`@ipab/office-opener`)
 - [UML Viewer](bundles/uml-viewer/README.md) (`@ipab/uml-viewer`)
-- [Template Viewer](bundles/template-viewer/README.md) (`@ipab/template-viewer`)
-- [Wiki Viewer](bundles/wiki-viewer/README.md) (`@ipab/wiki-viewer`)
-- [Markdown Viewer](bundles/markdown-viewer/README.md) (`@ipab/markdown-viewer`,
-  read-only plain Markdown Bundles with embedded MCP Apps)
+
+> Graduated System Apps (`template-viewer`, `wiki-viewer`, and unified
+> single-doc Markdown + Wiki support) have moved to `silvermoon-work/ipab-apps`.
 
 ## Design Proposals
 
@@ -39,10 +38,7 @@ The workspace catalog pins the Kernel ABI 1.0.0 core packages: `@ipab/kernel`
 `0.1.0`.
 
 The migrated App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` +
-`KernelClient`). Markdown Viewer separately pins published Viewer SDK `0.2.1`
-and MCP Apps SDK `0.1.0` to run on the currently installed CLI `0.2.0` App
-protocol; it does not require upgrading the local daemon. Viewer SDK bundles
-(`bug-viewer`, `weekly-draft-viewer`, `template-viewer`, `wiki-viewer`,
+`KernelClient`). Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`,
 `tower-viewer`, `uml-viewer`, `design-arena-viewer`) and `@ipab/uml-core` use
 `@ipab/viewer-sdk` + `@ipab/mcp-apps-sdk` over Kernel session request/event
 transport. Browser views are strictly read-only (`bootViewer` +

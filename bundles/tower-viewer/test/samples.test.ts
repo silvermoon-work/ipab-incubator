@@ -48,7 +48,7 @@ describe(
         resolve(BUNDLE_ROOT, "schemas", "tower-project.json"),
       );
       const wikiSchema = readJson<BundleType>(
-        resolve(BUNDLES_DIR, "wiki-viewer", "schemas", "wiki.json"),
+        resolve(BUNDLE_ROOT, "schemas", "wiki.json"),
       );
       const umlSchema = readJson<BundleType>(
         resolve(BUNDLES_DIR, "uml-viewer", "schemas", "uml-studio.json"),
