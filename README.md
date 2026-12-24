@@ -6,7 +6,6 @@ core `@ipab/*` packages and graduate to standalone repositories as they mature.
 ## Incubating Bundles
 
 - [Bug Viewer](bundles/bug-viewer/README.md) (`@ipab/bug-viewer`)
-- [Craft App](bundles/craft-app/README.md) (`@ipab/craft-app`)
 - [Tower Viewer](bundles/tower-viewer/README.md) (`@ipab/tower-viewer`,
   [Deployment & Acceptance Guide](bundles/tower-viewer/DEPLOYMENT.md))
 - [Weekly Draft Viewer](bundles/weekly-draft-viewer/README.md)
@@ -54,9 +53,6 @@ transport. Browser views are strictly read-only (`bootViewer` +
 (`visibility: ["model"]`). Editable viewers persist saves natively via
 `KernelClient.uploadFile` + `content.commit`. Office Opener remains an
 external-application launcher adapted to `runKernelApp`.
-
-Craft App runs via `@ipab/web-app-sdk`'s `createWebKernelApp` under
-`runKernelApp`, retaining its Web runtime and exact Viewer module semantics.
 
 After an IPAB upgrade, run `pnpm check` for static checks, builds, lint, and
 unit/mock tests, and `pnpm check-release` to run coverage gates and real

@@ -201,5 +201,6 @@ Landing 浪潮中，**Director 将成为社会中大量存在、且必须由人�
 
 1. **Director 操纵塔的工作台体验**：如何让 Director 直观地“观塔、改塔、调水位、看重估信号”，以及如何把“带给 Stakeholder 看的视图”与“Director 自己控塔的视图”清晰分层。
 2. **与现有体系的映射和演进**：共识之塔的三正交 Bundle 结构如何落在 IPAB 协议之上，以及如何承接与演进现有的 Silvermoon 工作流和
-   [Craft App](../bundles/craft-app/README.md)。
+   Craft App（已退役，由 [Tower Viewer](../bundles/tower-viewer/README.md)
+   替代）。
 3. **Supervisor 的调度与重估协议**：当 Prompt 变化或下层修改触发重估信号时，Supervisor 调度 Worker 执行“评估 → 修订/重确认”的标准协作闭环。
