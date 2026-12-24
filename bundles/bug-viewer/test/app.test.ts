@@ -243,6 +243,36 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
           kind: "exited",
           exit: { kind: "code", code: 0 },
         });
+        // Third session opens raw-leaf bug-example.car directly (kernel reports directory + invalidManifest)
+        const rawBugCid = await work.importCar(car("bug-example"), {
+          normalize: false,
+        });
+        const rawInspection = await work.client.content.inspect({
+          target: { root: rawBugCid, path: "/" },
+        });
+        expect(rawInspection.node).toMatchObject({
+          kind: "directory",
+          invalidManifest: true,
+        });
+        const third = await work.startMcpSession(car("app"), [rawBugCid]);
+        const rawRead = await third.callTool("read_bug", {}, { caller: "app" });
+        expect(rawRead.isError, JSON.stringify(rawRead)).not.toBe(true);
+        const rawBug = z
+          .object({ bug: bugSchema })
+          .parse(rawRead.structuredContent).bug;
+        expect(rawBug.title).toBe(initial.title);
+        const thirdClose = await third.callTool("close", {}, { caller: "app" });
+        expect(thirdClose.isError, JSON.stringify(thirdClose)).not.toBe(true);
+        expect(thirdClose.structuredContent).toMatchObject({
+          status: "closed",
+          bundleCid: rawBugCid,
+        });
+        await third.stop();
+        const thirdExit = await third.waitForExit();
+        expect(thirdExit.process.state).toMatchObject({
+          kind: "exited",
+          exit: { kind: "code", code: 0 },
+        });
       } finally {
         await work.close();
       }

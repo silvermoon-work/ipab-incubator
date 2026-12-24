@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { Readable } from "node:stream";
 import {
   decodePayloadBytes,
   encodePayloadBytes,
   type KernelAppContext,
 } from "@ipab/app-sdk";
+import { encodeSchema } from "@ipab/bundle";
 import type { KernelClient } from "@ipab/kernel-client";
 import type { ViewerBundleReader } from "@ipab/viewer-sdk";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -278,6 +280,185 @@ describe("bug-viewer editable-runtime", () => {
         signal: controller.signal,
       }),
     ).rejects.toThrow();
+  });
+
+  it("createKernelEditableStorage.open reconciles raw-leaf directory+invalidManifest bundles and rejects invalid targets", async () => {
+    const bundleCid = makeCid("raw-leaf-bundle");
+    const typeObject = {
+      version: 0,
+      contentType: "application/vnd.ipab.test-raw-leaf+json",
+    };
+    const typeCid = (await encodeSchema(typeObject)).cid.toV1().toString();
+    const manifestYaml = [
+      "entry: bug.json",
+      "type: bug-type.json",
+      "preview: preview.json",
+      "title: Raw Leaf Bug",
+    ].join("\n");
+
+    const fileBytes: Record<string, Uint8Array> = {
+      "/.bundle.yaml": new TextEncoder().encode(manifestYaml),
+      "/bug.json": new TextEncoder().encode('{"title":"ok"}'),
+      "/bug-type.json": new TextEncoder().encode(JSON.stringify(typeObject)),
+      "/preview.json": new TextEncoder().encode('{"version":1}'),
+      "/media/shot.png": new Uint8Array([1, 2, 3]),
+    };
+
+    const makeMockClient = (
+      inspectNode: Record<string, unknown>,
+      overrideFiles?: Record<string, Uint8Array>,
+      extraRootEntries?: Array<{ name: string; kind: string }>,
+    ) => {
+      const files = overrideFiles ?? fileBytes;
+      const rootEntries = extraRootEntries ?? [
+        { name: ".bundle.yaml", kind: "block" },
+        { name: "bug.json", kind: "block" },
+        { name: "bug-type.json", kind: "block" },
+        { name: "preview.json", kind: "file" },
+        { name: "media", kind: "directory" },
+      ];
+      return {
+        content: {
+          inspect: vi.fn(() =>
+            Promise.resolve({
+              rootCid: bundleCid,
+              cid: bundleCid,
+              node: inspectNode,
+            }),
+          ),
+          list: vi.fn(
+            ({
+              target,
+              after,
+            }: {
+              target: { path: string };
+              after: string | null;
+            }) => {
+              if (target.path === "/") {
+                if (after === null && rootEntries.length > 2) {
+                  return Promise.resolve({
+                    entries: rootEntries.slice(0, 2),
+                    next: "page-2",
+                  });
+                }
+                return Promise.resolve({
+                  entries: after === null ? rootEntries : rootEntries.slice(2),
+                  next: null,
+                });
+              }
+              if (target.path === "/media") {
+                return Promise.resolve({
+                  entries: [{ name: "shot.png", kind: "block" }],
+                  next: null,
+                });
+              }
+              return Promise.resolve({ entries: [], next: null });
+            },
+          ),
+        },
+        downloadFile: vi.fn(({ target }: { target: { path: string } }) => {
+          const data = files[target.path];
+          if (!data) {
+            return Promise.reject(new Error(`Missing ${target.path}`));
+          }
+          return Promise.resolve({
+            contentLength: data.byteLength,
+            stream: Readable.from([Buffer.from(data)]),
+          });
+        }),
+      } as unknown as KernelClient;
+    };
+
+    // 1. Raw-leaf UnixFS v1 bundle reported as directory + invalidManifest: true
+    const rawStorage = createKernelEditableStorage(
+      makeMockClient({
+        kind: "directory",
+        entries: "5",
+        invalidManifest: true,
+      }),
+    );
+    const opened = await rawStorage.open(bundleCid);
+    expect(opened.cid).toBe(bundleCid);
+    expect(opened.typeCid).toBe(typeCid);
+    expect(opened.manifest.entry).toBe("bug.json");
+    expect(opened.files).toEqual([
+      ".bundle.yaml",
+      "bug-type.json",
+      "bug.json",
+      "media/shot.png",
+      "preview.json",
+    ]);
+    const mediaStream = await opened.readFile("media/shot.png");
+    const mediaReader = mediaStream.getReader();
+    const firstRead = await mediaReader.read();
+    expect(Array.from(firstRead.value ?? [])).toEqual([1, 2, 3]);
+    await expect(opened.readFile("missing.txt")).rejects.toThrow(/not found/);
+
+    // 2. Native bundle node succeeds when tid matches and fails on tid mismatch
+    const nativeOk = createKernelEditableStorage(
+      makeMockClient({
+        kind: "bundle",
+        tid: typeCid,
+        entries: "5",
+      }),
+    );
+    expect((await nativeOk.open(bundleCid)).typeCid).toBe(typeCid);
+
+    const nativeMismatch = createKernelEditableStorage(
+      makeMockClient({
+        kind: "bundle",
+        tid: makeCid("wrong-tid"),
+        entries: "5",
+      }),
+    );
+    await expect(nativeMismatch.open(bundleCid)).rejects.toThrow(
+      /Bundle type CID mismatch/,
+    );
+
+    // 3. Plain directory (invalidManifest: false) and file nodes are rejected
+    const plainDir = createKernelEditableStorage(
+      makeMockClient({
+        kind: "directory",
+        entries: "1",
+        invalidManifest: false,
+      }),
+    );
+    await expect(plainDir.open(bundleCid)).rejects.toThrow(/Expected a bundle/);
+
+    const fileNode = createKernelEditableStorage(
+      makeMockClient({ kind: "file", size: "12" }),
+    );
+    await expect(fileNode.open(bundleCid)).rejects.toThrow(/Expected a bundle/);
+
+    // 4. Missing entry or preview in manifest is rejected
+    const missingEntry = createKernelEditableStorage(
+      makeMockClient(
+        { kind: "directory", entries: "2", invalidManifest: true },
+        fileBytes,
+        [
+          { name: ".bundle.yaml", kind: "block" },
+          { name: "bug-type.json", kind: "block" },
+        ],
+      ),
+    );
+    await expect(missingEntry.open(bundleCid)).rejects.toThrow(
+      /Bundle entry "bug.json" not found/,
+    );
+
+    const missingPreview = createKernelEditableStorage(
+      makeMockClient(
+        { kind: "directory", entries: "3", invalidManifest: true },
+        fileBytes,
+        [
+          { name: ".bundle.yaml", kind: "block" },
+          { name: "bug.json", kind: "block" },
+          { name: "bug-type.json", kind: "block" },
+        ],
+      ),
+    );
+    await expect(missingPreview.open(bundleCid)).rejects.toThrow(
+      /Bundle preview "preview.json" not found/,
+    );
   });
 
   it("createEditableViewerSession supports query, apply, save, loadBundle, setCitations, subscribe, and close", async () => {
