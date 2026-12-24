@@ -427,10 +427,16 @@ export async function mcpFixture(
       return { cid: inspected.cid, inspected };
     };
 
-    const importCar = async (carPath: string): Promise<string> => {
+    const importCar = async (
+      carPath: string,
+      options?: { normalize?: boolean },
+    ): Promise<string> => {
       const raw = await readFile(carPath);
       const filtered = stripNonUnixFsCarBlocks(raw);
       const receipt = await client.uploadCar(filtered);
+      if (options?.normalize === false) {
+        return receipt.cid;
+      }
       const inspected = await client.content.inspect({
         target: { root: receipt.cid, path: "/" },
       });

@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { Readable } from "node:stream";
 import { runKernelApp, type KernelApp } from "@ipab/app-sdk";
+import {
+  encodeSchema,
+  parseBundleManifest,
+  parseBundleType,
+  safePath,
+} from "@ipab/bundle";
 import type { KernelClient } from "@ipab/kernel-client";
 import {
   createMcpAppServer,
@@ -9,7 +16,6 @@ import {
 } from "@ipab/mcp-apps-sdk";
 import {
   assertExactBundleCid,
-  createKernelBundleLoader,
   parseViewerInput,
   readViewerFile,
   supportedTypes,
@@ -110,6 +116,11 @@ export interface EditableViewerSession<Model> {
 }
 
 const MAX_SAVE_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_TRAVERSAL_DEPTH = 32;
+const MAX_TRAVERSAL_ENTRIES = 10_000;
+const LIST_PAGE_LIMIT = 256;
+const MAX_MANIFEST_BYTES = 64 * 1024;
+const MAX_TYPE_BYTES = 1024 * 1024;
 const VIEW_ASSET_DIR = "resources/mcp";
 const emptyInputSchema = z.object({}).strict();
 const uiAssetChunkInputSchema = z
@@ -157,13 +168,156 @@ const setCitationsInputSchema = z
   })
   .strict();
 
+async function listKernelBundleFiles(
+  client: KernelClient,
+  cid: string,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const files: string[] = [];
+  let visitedEntries = 0;
+
+  async function walk(
+    dirPath: string | undefined,
+    depth: number,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    if (depth > MAX_TRAVERSAL_DEPTH) {
+      throw new Error(
+        `Bundle directory depth exceeds limit of ${String(MAX_TRAVERSAL_DEPTH)}`,
+      );
+    }
+    const targetPath = dirPath === undefined ? "/" : `/${dirPath}`;
+    let after: string | null = null;
+    for (;;) {
+      signal?.throwIfAborted();
+      const page = await client.content.list(
+        {
+          target: { root: cid, path: targetPath },
+          after,
+          limit: LIST_PAGE_LIMIT,
+        },
+        signal ? { signal } : undefined,
+      );
+      for (const entry of page.entries) {
+        signal?.throwIfAborted();
+        visitedEntries += 1;
+        if (visitedEntries > MAX_TRAVERSAL_ENTRIES) {
+          throw new Error(
+            `Bundle directory traversal exceeds limit of ${String(MAX_TRAVERSAL_ENTRIES)} entries`,
+          );
+        }
+        const relativePath =
+          dirPath === undefined ? entry.name : `${dirPath}/${entry.name}`;
+        const validatedPath = safePath(relativePath);
+        if (entry.kind === "file" || entry.kind === "block") {
+          files.push(validatedPath);
+        } else {
+          await walk(validatedPath, depth + 1);
+        }
+      }
+      if (page.next === null) break;
+      after = page.next;
+    }
+  }
+
+  await walk(undefined, 0);
+  files.sort();
+  return files;
+}
+
+async function openKernelBundle(
+  client: KernelClient,
+  cid: string,
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<ViewerBundleReader> {
+  const normalizedCid = assertExactBundleCid(cid);
+  options.signal?.throwIfAborted();
+  const callOpts = options.signal ? { signal: options.signal } : undefined;
+
+  const inspection = await client.content.inspect(
+    { target: { root: normalizedCid, path: "/" } },
+    callOpts,
+  );
+  // ipab-kernel@0.3.x reports raw-leaf UnixFS v1 bundles as directory + invalidManifest.
+  if (
+    inspection.node.kind !== "bundle" &&
+    !(inspection.node.kind === "directory" && inspection.node.invalidManifest)
+  ) {
+    throw new Error(
+      `Expected a bundle at ${normalizedCid}, got ${inspection.node.kind}`,
+    );
+  }
+
+  const files = await listKernelBundleFiles(
+    client,
+    normalizedCid,
+    options.signal,
+  );
+  const fileSet = new Set(files);
+
+  const readFile = async (
+    path: string,
+    readOptions: { readonly signal?: AbortSignal } = {},
+  ): Promise<ReadableStream<Uint8Array>> => {
+    readOptions.signal?.throwIfAborted();
+    const validated = safePath(path);
+    if (!fileSet.has(validated)) {
+      throw new Error(`Bundle file "${validated}" not found`);
+    }
+    const download = await client.downloadFile({
+      target: { root: normalizedCid, path: `/${validated}` },
+      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+    });
+    return Readable.toWeb(download.stream) as ReadableStream<Uint8Array>;
+  };
+
+  const manifest = parseBundleManifest(
+    await readViewerFile(
+      await readFile(".bundle.yaml", options),
+      MAX_MANIFEST_BYTES,
+      options.signal,
+    ),
+  );
+  if (!fileSet.has(safePath(manifest.entry))) {
+    throw new Error(`Bundle entry "${manifest.entry}" not found`);
+  }
+  if (
+    manifest.preview !== undefined &&
+    !fileSet.has(safePath(manifest.preview))
+  ) {
+    throw new Error(`Bundle preview "${manifest.preview}" not found`);
+  }
+
+  const type = parseBundleType(
+    await readViewerFile(
+      await readFile(manifest.type, options),
+      MAX_TYPE_BYTES,
+      options.signal,
+    ),
+  );
+  const typeCid = (await encodeSchema(type)).cid.toV1().toString();
+  if (inspection.node.kind === "bundle" && typeCid !== inspection.node.tid) {
+    throw new Error(
+      `Bundle type CID mismatch: schema evaluated to ${typeCid} but kernel reported ${inspection.node.tid}`,
+    );
+  }
+
+  return {
+    cid: normalizedCid,
+    manifest,
+    type,
+    typeCid,
+    files: Object.freeze([...files]),
+    readFile,
+  };
+}
+
 export function createKernelEditableStorage(
   client: KernelClient,
 ): EditableViewerStorage {
-  const loader = createKernelBundleLoader(client);
   return {
     open(cid, options) {
-      return loader.open(cid, options);
+      return openKernelBundle(client, cid, options);
     },
     async save({ baseBundle, files, signal }) {
       signal?.throwIfAborted();
