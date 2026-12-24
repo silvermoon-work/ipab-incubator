@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { DoctorCheck, DoctorReport } from "./types.js";
 
 export interface DoctorCommandResult {
@@ -82,19 +83,26 @@ const DEFAULT_COMMAND_RUNNER: DoctorCommandRunner = (command, args, env) => {
   };
 };
 
-export function readPinnedNodeVersion(startDir = process.cwd()): string | null {
-  let current = resolve(startDir);
-  for (let i = 0; i < 8; i += 1) {
-    const candidate = join(current, ".node-version");
-    if (existsSync(candidate)) {
-      const content = readFileSync(candidate, "utf8").trim();
-      if (content) return content.replace(/^v/, "");
-    }
-    const parent = dirname(current);
-    if (parent === current) break;
-    current = parent;
+export function readPinnedNodeVersion(cwd = process.cwd()): string | null {
+  // Both src/doctor.ts and the bundled dist/cli.mjs are one level below
+  // the package root. Standalone installs do not have the workspace layout.
+  const packageRoot = fileURLToPath(new URL("../", import.meta.url));
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  const caller = relative(repoRoot, cwd);
+  if (
+    relative(repoRoot, packageRoot) !== join("bundles", "ipab-eval") ||
+    !existsSync(join(repoRoot, "pnpm-workspace.yaml")) ||
+    isAbsolute(caller) ||
+    caller === ".." ||
+    caller.startsWith(`..${sep}`)
+  ) {
+    return null;
   }
-  return null;
+
+  const pin = join(repoRoot, ".node-version");
+  return existsSync(pin)
+    ? normalizeNodeVersion(readFileSync(pin, "utf8")) || null
+    : null;
 }
 
 function normalizeNodeVersion(raw: string): string {

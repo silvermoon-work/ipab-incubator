@@ -1,5 +1,6 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import {
@@ -228,6 +229,115 @@ describe(
         doctorCommandRunner: () => ({ status: 1, stdout: "", stderr: "down" }),
       });
       expect(copCode).toBe(EXIT_PREFLIGHT);
+    });
+
+    it("ignores external Node pins for doctor and run but enforces the minimum", async () => {
+      const external = await mkdtemp(join(tmpdir(), "ipab-eval-node-"));
+      const pinned = join(external, "pinned");
+      const nested = join(pinned, "nested");
+      try {
+        await mkdir(nested, { recursive: true });
+        await writeFile(join(pinned, ".node-version"), "26.15.0\n");
+        const preflight = {
+          env: {},
+          doctorCommandRunner: okDoctorCommandRunner,
+        };
+        for (const dir of [external, pinned, nested]) {
+          process.chdir(dir);
+          const capture = captureIo();
+          expect(
+            await runCli(["doctor", "--adapter", "mock", "--json"], {
+              ...capture.io,
+              ...preflight,
+              doctorNodeVersion: "24.14.0",
+            }),
+          ).toBe(EXIT_OK);
+          expect(JSON.parse(capture.out.join("\n"))).toMatchObject({
+            checks: expect.arrayContaining([
+              {
+                id: "node.version",
+                label: "Node.js runtime",
+                status: "pass",
+                blocking: true,
+                detail: "Node.js v24.14.0 satisfies >=24.14.0.",
+              },
+            ]),
+          });
+        }
+
+        const docker = createSimulatedDockerExecutor(workDir);
+        const runArgs = [
+          "run",
+          "--image",
+          IMAGE_DIR,
+          "--scenario",
+          SCENARIO_DIR,
+          "--adapter",
+          "mock",
+          "--json",
+          "--out",
+        ];
+        const supported = captureIo();
+        expect(
+          await runCli([...runArgs, join(workDir, "external-pin-run")], {
+            ...supported.io,
+            ...preflight,
+            dockerExecutor: docker.executor,
+          }),
+        ).toBe(EXIT_OK);
+
+        await writeFile(join(pinned, ".node-version"), "24.13.9\n");
+        const old = captureIo();
+        const oldIo = {
+          ...old.io,
+          ...preflight,
+          doctorNodeVersion: "24.13.9",
+        };
+        expect(
+          await runCli([...runArgs, join(workDir, "old-node-run")], oldIo),
+        ).toBe(EXIT_PREFLIGHT);
+        expect(JSON.parse(old.out.join("\n"))).toMatchObject({
+          error: {
+            code: "PREFLIGHT_BLOCKED",
+            message: expect.stringContaining(
+              "Node.js v24.13.9 does not satisfy >=24.14.0.",
+            ),
+          },
+        });
+      } finally {
+        process.chdir(ROOT);
+        await rm(external, { recursive: true, force: true });
+      }
+    });
+
+    it("enforces the checkout Node pin at its root and in a subdirectory", async () => {
+      const repoRoot = resolve(ROOT, "..", "..");
+      const pin = (await readFile(join(repoRoot, ".node-version"), "utf8"))
+        .trim()
+        .replace(/^v/, "");
+      const mismatch = pin === "24.14.0" ? "24.14.1" : "24.14.0";
+      try {
+        for (const dir of [repoRoot, ROOT]) {
+          process.chdir(dir);
+          for (const version of [pin, mismatch]) {
+            const capture = captureIo();
+            const matches = version === pin;
+            expect(
+              await runCli(["doctor", "--adapter", "mock"], {
+                ...capture.io,
+                env: {},
+                doctorCommandRunner: okDoctorCommandRunner,
+                doctorNodeVersion: version,
+              }),
+            ).toBe(matches ? EXIT_OK : EXIT_PREFLIGHT);
+            expect(capture.out.join("\n")).toContain(
+              `${matches ? "matches" : "does not match"} pinned .node-version (${pin})`,
+            );
+          }
+        }
+      } finally {
+        process.chdir(ROOT);
+      }
     });
 
     it("runs full offline pipeline: run -> score -> compare via CLI", async () => {

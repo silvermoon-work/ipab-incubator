@@ -6,11 +6,16 @@ Docker-sandboxed Skill RSI evaluation harness and reference
 ## CLI Commands
 
 - `ipab-eval doctor [--adapter copilot|mock|all] [--json]` — Read-only,
-  secret-safe preflight check for Node.js (exact `.node-version` pin), Docker
-  CLI/daemon (required for both `copilot` and `mock`), and Copilot
-  authentication (`IPAB_EVAL_GH_TOKEN` recommended to stay isolated from host
-  Copilot CLI / `gh` CLI auth, with `GH_TOKEN` as fallback for per-command
-  injection).
+  secret-safe preflight check for Node.js (`>=24.14.0`), Docker CLI/daemon
+  (required for both `copilot` and `mock`), and Copilot authentication
+  (`IPAB_EVAL_GH_TOKEN` recommended to stay isolated from host Copilot CLI /
+  `gh` CLI auth, with `GH_TOKEN` as fallback for per-command injection).
+
+  `doctor` and `run` both enforce the Node.js minimum. A checkout's `ipab-eval`
+  also requires the exact root `.node-version` when run from that checkout or a
+  subdirectory. Standalone installs and calls from outside the checkout do not
+  use the caller's `.node-version`.
+
 - `ipab-eval run --image <bundle> [--overlay <bundle>...] --scenario <bundle> [--adapter copilot|mock] [--out <dir>] [--json]`
   — Builds/resolves the Docker image with verified `ipab-eval.image_cid` label
   and recorded `imageDigest` provenance, executes the scripted scenario inside
