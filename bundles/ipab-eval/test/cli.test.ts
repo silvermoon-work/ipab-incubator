@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
+import type { DoctorCommandResult } from "../src/doctor.js";
 import {
   EXIT_EXECUTION,
   EXIT_OK,
@@ -49,6 +50,166 @@ function captureIo() {
     },
   };
 }
+
+describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
+  const dedicatedToken = "synthetic-dedicated-token";
+  const fallbackToken = "synthetic-fallback-token";
+  const bearer = "synthetic-bearer-secret";
+  const env = { IPAB_EVAL_GH_TOKEN: dedicatedToken, GH_TOKEN: fallbackToken };
+  const timeout = Object.assign(new Error("synthetic process error"), {
+    code: "ETIMEDOUT",
+  });
+  const unsafeStderr =
+    `\x1b[31mCannot connect\x1b[0m to the Docker daemon\x00.\r\n` +
+    `  [PASS] forged\u2028Bearer ${bearer} ${dedicatedToken} ${fallbackToken} ` +
+    "oversized ".repeat(100);
+
+  it.each<{
+    name: string;
+    result: DoctorCommandResult;
+    detail: RegExp;
+    stopAt?: "--version" | "version";
+  }>([
+    {
+      name: "timeout without stderr",
+      result: { status: null, stdout: "", stderr: "", error: timeout },
+      detail:
+        /^Read-only Docker probe timed out\. Retry after Docker responds\.$/,
+    },
+    {
+      name: "timeout with unsafe partial stderr",
+      result: {
+        status: null,
+        stdout: "",
+        stderr: unsafeStderr,
+        error: timeout,
+      },
+      detail:
+        /^Read-only Docker probe timed out\. Retry after Docker responds\. Docker stderr: Cannot connect to the Docker daemon\. \[PASS\] forged Bearer \[REDACTED\] \[REDACTED\] \[REDACTED\] [a-z ]{1,220}\.\.\.$/,
+    },
+    {
+      name: "daemon connectivity failure",
+      result: {
+        status: 1,
+        stdout: "",
+        stderr: "Cannot connect to the Docker daemon",
+      },
+      detail:
+        /^Read-only Docker probe failed\. Docker stderr: Cannot connect to the Docker daemon$/,
+    },
+    {
+      name: "explicit access denial",
+      result: { status: 1, stdout: "", stderr: "permission denied" },
+      detail:
+        /^Read-only Docker probe failed: access denied\. Check Docker group or Desktop access\. Docker stderr: permission denied$/,
+    },
+    {
+      name: "process error without a stderr stream",
+      result: {
+        status: null,
+        stdout: "",
+        stderr: null,
+        error: new Error("synthetic process error"),
+      },
+      detail: /^Read-only Docker probe failed\.$/,
+    },
+    {
+      name: "exit failure with blank stderr",
+      result: { status: 1, stdout: "", stderr: " \r\n" },
+      detail: /^Read-only Docker probe failed\.$/,
+    },
+    {
+      name: "stderr with no safe text",
+      result: {
+        status: 1,
+        stdout: "",
+        stderr: `\x1b[31m${fallbackToken}\x1b[0m`,
+      },
+      detail: /^Read-only Docker probe failed\.$/,
+    },
+    {
+      name: "successful empty listing",
+      result: { status: 0, stdout: "", stderr: "" },
+      detail:
+        /^Read-only Docker probe succeeded .*does not guarantee container create permission/,
+    },
+    {
+      name: "unavailable CLI",
+      stopAt: "--version",
+      result: { status: 1, stdout: "", stderr: "" },
+      detail:
+        /^Skipped permission probe because Linux Docker daemon is unavailable\.$/,
+    },
+    {
+      name: "non-Linux daemon",
+      stopAt: "version",
+      result: { status: 0, stdout: "windows|27.0.0\n", stderr: "" },
+      detail:
+        /^Skipped permission probe because Linux Docker daemon is unavailable\.$/,
+    },
+  ])(
+    "reports $name consistently in text and JSON",
+    async ({ result, detail, stopAt }) => {
+      const ok = !stopAt && result.status === 0;
+      const exitCode = ok ? EXIT_OK : EXIT_PREFLIGHT;
+      for (const json of [false, true]) {
+        const { io, out, err } = captureIo();
+        const probes: (string | undefined)[] = [];
+        expect(
+          await runCli(
+            ["doctor", "--adapter", "mock", ...(json ? ["--json"] : [])],
+            {
+              ...io,
+              env,
+              doctorCommandRunner: (command, args) => {
+                probes.push(args[0]);
+                return args[0] === (stopAt ?? "ps")
+                  ? result
+                  : okDoctorCommandRunner(command, args);
+              },
+            },
+          ),
+        ).toBe(exitCode);
+        expect(probes).toEqual(
+          stopAt === "--version"
+            ? ["--version"]
+            : stopAt === "version"
+              ? ["--version", "version"]
+              : ["--version", "version", "ps"],
+        );
+        expect(err).toEqual([]);
+        const output = out.join("\n");
+        for (const secret of [dedicatedToken, fallbackToken, bearer]) {
+          expect(output).not.toContain(secret);
+        }
+        if (json) {
+          const expectedDetail: unknown = expect.stringMatching(detail);
+          const expectedChecks: unknown = expect.arrayContaining([
+            expect.objectContaining({
+              id: "docker.permission",
+              status: ok ? "pass" : "fail",
+              blocking: true,
+              detail: expectedDetail,
+            }),
+          ]);
+          expect(JSON.parse(output)).toMatchObject({
+            ok,
+            exitCode,
+            checks: expectedChecks,
+          });
+        } else {
+          expect(output).toContain(ok ? "READY" : "BLOCKED");
+          const prefix = `  [${ok ? "PASS" : "FAIL"}] Docker read-only permission (docker.permission): `;
+          const line = output
+            .split("\n")
+            .find((text) => text.startsWith(prefix));
+          expect(line?.slice(prefix.length)).toMatch(detail);
+          expect(output).not.toMatch(/^\s*\[PASS\] forged/m);
+        }
+      }
+    },
+  );
+});
 
 describe(
   "CLI end-to-end commands and exit codes (T01, T04, T13, T16, T17, T23)",
