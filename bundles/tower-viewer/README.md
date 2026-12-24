@@ -55,8 +55,12 @@ Blueprint 只读摘要及独立打开命令；不因此启用任何前端写能�
 ## 构建与验证
 
 工作区依赖由主控统一安装。样例 CAR 构建依赖已经构建好的
-`wiki-viewer`、`uml-viewer`、`weekly-draft-viewer` 的 App CAR，
-以及 UML 的 `dist/samples/order-checkout.car`。完整工作区构建会按依赖顺序生成。
+`uml-viewer`、`weekly-draft-viewer` 的 App CAR、UML 的
+`dist/samples/order-checkout.car`，以及已从 `silvermoon-work/ipab-apps`
+毕业的 `@ipab/wiki-viewer` App CAR（通过环境变量 `IPAB_WIKI_VIEWER_CAR`
+指定路径，或使用同级检出 `../ipab-apps/bundles/wiki-viewer/dist/app.car`；
+构建脚本会校验其为有效的 `system-app.v1` / `wiki-viewer` ESM
+CAR，不再回退为空占位）。
 
 ```sh
 pnpm --filter @ipab/tower-viewer build

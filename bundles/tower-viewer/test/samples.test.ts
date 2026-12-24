@@ -274,5 +274,49 @@ describe(
         extractCarV1(new Uint8Array([0x01, 0x00, 0x02, 0x00, 0x00])),
       ).toThrow(/Unsupported CAR CID version/i);
     }, 30_000);
+
+    it("embeds a real graduated @ipab/wiki-viewer CAR in built dist/samples/tower-hetero-demo.car", async () => {
+      const demoCarPath = resolve(
+        BUNDLE_ROOT,
+        "dist",
+        "samples",
+        "tower-hetero-demo.car",
+      );
+      const { cid: rootCid, blocks } = extractCarV1(readFileSync(demoCarPath));
+      const towerBundle = await openBundle(CID.parse(rootCid), {
+        resolveCid(cid) {
+          const block = blocks.get(cid.toV1().toString());
+          if (!block) {
+            return Promise.reject(
+              new Error(`Missing tower block: ${cid.toString()}`),
+            );
+          }
+          return Promise.resolve(block);
+        },
+      });
+      expect(towerBundle.files).toContain("apps/layers/l1-brief/.bundle.yaml");
+      expect(towerBundle.files).toContain(
+        "apps/layers/l1-brief/resources/system-app.json",
+      );
+      const embeddedManifest = parseYaml(
+        new Uint8Array(
+          await new Response(
+            await towerBundle.readFile("apps/layers/l1-brief/.bundle.yaml"),
+          ).arrayBuffer(),
+        ),
+      ) as Record<string, unknown>;
+      expect(embeddedManifest["entry"]).toBe("app.mjs");
+      const systemApp = JSON.parse(
+        await new Response(
+          await towerBundle.readFile(
+            "apps/layers/l1-brief/resources/system-app.json",
+          ),
+        ).text(),
+      ) as Record<string, unknown>;
+      expect(systemApp).toMatchObject({
+        format: 1,
+        name: "wiki-viewer",
+      });
+    });
   },
 );

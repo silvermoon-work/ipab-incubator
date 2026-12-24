@@ -24,6 +24,13 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
+      - name:
+          Build graduated @ipab/wiki-viewer CAR from silvermoon-work/ipab-apps
+        run: |
+          git clone --depth 1 https://github.com/silvermoon-work/ipab-apps.git "$RUNNER_TEMP/ipab-apps"
+          pnpm --dir "$RUNNER_TEMP/ipab-apps" install --frozen-lockfile
+          pnpm --dir "$RUNNER_TEMP/ipab-apps" --filter @ipab/wiki-viewer build
+          echo "IPAB_WIKI_VIEWER_CAR=$RUNNER_TEMP/ipab-apps/bundles/wiki-viewer/dist/app.car" >> "$GITHUB_ENV"
       - name: Static checks and unit/mock tests only
         run: pnpm check-ci
   compatibility:
@@ -43,6 +50,13 @@ jobs:
         with:
           cache: true
       - run: pnpm install --frozen-lockfile
+      - name:
+          Build graduated @ipab/wiki-viewer CAR from silvermoon-work/ipab-apps
+        run: |
+          git clone --depth 1 https://github.com/silvermoon-work/ipab-apps.git "$RUNNER_TEMP/ipab-apps"
+          pnpm --dir "$RUNNER_TEMP/ipab-apps" install --frozen-lockfile
+          pnpm --dir "$RUNNER_TEMP/ipab-apps" --filter @ipab/wiki-viewer build
+          echo "IPAB_WIKI_VIEWER_CAR=$RUNNER_TEMP/ipab-apps/bundles/wiki-viewer/dist/app.car" >> "$GITHUB_ENV"
       - name: Static checks and unit/mock tests only
         run: pnpm check-ci
   ci-verification:

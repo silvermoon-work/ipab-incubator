@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -9,7 +10,9 @@ import {
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { openBundle } from "@ipab/bundle";
 import { build as buildNode } from "esbuild";
+import { CID } from "multiformats/cid";
 import { build as buildWeb } from "vite";
 import {
   buildEsmEntry,
@@ -65,6 +68,68 @@ function readJson(filePath) {
   return JSON.parse(readFileSync(filePath, "utf8"));
 }
 
+function resolveWikiViewerCarPath() {
+  const explicit = process.env.IPAB_WIKI_VIEWER_CAR?.trim();
+  if (explicit) {
+    const resolved = resolve(explicit);
+    if (!existsSync(resolved)) {
+      throw new Error(
+        `IPAB_WIKI_VIEWER_CAR does not exist: ${resolved}. Build @ipab/wiki-viewer in silvermoon-work/ipab-apps or point IPAB_WIKI_VIEWER_CAR to a graduated wiki-viewer app.car.`,
+      );
+    }
+    return resolved;
+  }
+  const sibling = resolve(
+    root,
+    "..",
+    "..",
+    "..",
+    "ipab-apps",
+    "bundles",
+    "wiki-viewer",
+    "dist",
+    "app.car",
+  );
+  if (existsSync(sibling)) {
+    return sibling;
+  }
+  throw new Error(
+    `Missing graduated @ipab/wiki-viewer CAR. Set IPAB_WIKI_VIEWER_CAR to a built or released wiki-viewer app.car (or build silvermoon-work/ipab-apps at ${sibling}).`,
+  );
+}
+
+async function assertGraduatedWikiViewerCar(carBytes, carPath, extractCarV1) {
+  const { cid, blocks } = extractCarV1(carBytes);
+  const bundle = await openBundle(CID.parse(cid), {
+    resolveCid(blockCid) {
+      const block = blocks.get(blockCid.toV1().toString());
+      if (!block) {
+        return Promise.reject(
+          new Error(`Missing block ${blockCid.toString()} in ${carPath}`),
+        );
+      }
+      return Promise.resolve(block);
+    },
+  });
+  if (
+    typeof bundle.manifest.entry !== "string" ||
+    !bundle.manifest.entry.endsWith(".mjs")
+  ) {
+    throw new Error(
+      `Invalid wiki-viewer CAR at ${carPath}: expected ESM .mjs entry, got "${String(bundle.manifest.entry)}"`,
+    );
+  }
+  const manifestText = await new Response(
+    await bundle.readFile("resources/system-app.json"),
+  ).text();
+  const systemApp = JSON.parse(manifestText);
+  if (systemApp?.format !== 1 || systemApp?.name !== "wiki-viewer") {
+    throw new Error(
+      `Invalid wiki-viewer CAR at ${carPath}: expected resources/system-app.json with format=1 and name="wiki-viewer"`,
+    );
+  }
+}
+
 export async function buildApp() {
   const stageDir = join(root, "dist", "prepared-app");
   rmSync(stageDir, { recursive: true, force: true });
@@ -94,24 +159,16 @@ export async function buildApp() {
     rmSync(samplesDir, { recursive: true, force: true });
     mkdirSync(samplesDir, { recursive: true });
 
-    const { buildCarBundle, buildHeteroSampleSuite } = await import(
+    const { buildHeteroSampleSuite, extractCarV1 } = await import(
       pathToFileURL(samplesPath).href
     );
-    const wikiViewerAppCarBytes = process.env.IPAB_WIKI_VIEWER_CAR
-      ? readFileSync(process.env.IPAB_WIKI_VIEWER_CAR)
-      : (
-          await buildCarBundle({
-            ".bundle.yaml": [
-              'title: "Wiki Viewer Placeholder"',
-              'description: "Placeholder for graduated @ipab/wiki-viewer (see silvermoon-work/ipab-apps)"',
-              'entry: "app.cjs"',
-              'type: ".bundle-type.yaml"',
-              "",
-            ].join("\n"),
-            ".bundle-type.yaml": `${JSON.stringify({ contentType: "application/javascript" })}\n`,
-            "app.cjs": "module.exports = {};\n",
-          })
-        ).carBytes;
+    const wikiViewerCarPath = resolveWikiViewerCarPath();
+    const wikiViewerAppCarBytes = readFileSync(wikiViewerCarPath);
+    await assertGraduatedWikiViewerCar(
+      wikiViewerAppCarBytes,
+      wikiViewerCarPath,
+      extractCarV1,
+    );
     const suite = await buildHeteroSampleSuite({
       towerSchema: readJson(join(root, "schemas", "tower-project.json")),
       wikiSchema: readJson(join(root, "schemas", "wiki.json")),

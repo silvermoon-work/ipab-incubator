@@ -69,6 +69,13 @@ describe(
                   bundleCid: z.string().nullable().optional(),
                 }),
               ),
+              inspections: z.record(
+                z.string(),
+                z.object({
+                  bundleCid: z.string().nullable().optional(),
+                  resolvedAppCid: z.string().nullable().optional(),
+                }),
+              ),
               reduced: z.object({
                 layers: z.array(
                   z.object({
@@ -121,7 +128,55 @@ describe(
           expect(embedPayload.message).not.toContain("daemon");
           expect(embedPayload.message).not.toContain("白名单");
 
-          // 5. Failure path: unknown layer returns error without crashing session
+          // 5. Exercise the embedded graduated @ipab/wiki-viewer opening the L1 Wiki brief
+          const l1Inspection = towerPayload.inspections["l1-brief"];
+          expect(l1Inspection?.bundleCid).toBeTruthy();
+          expect(l1Inspection?.resolvedAppCid).toBeTruthy();
+          const wikiSession = await work.startMcpSession(
+            l1Inspection!.resolvedAppCid!,
+            [l1Inspection!.bundleCid!],
+          );
+          const wikiPagesRes = await wikiSession.callTool(
+            "list_pages",
+            {},
+            { caller: "app" },
+          );
+          expect(wikiPagesRes.isError, JSON.stringify(wikiPagesRes)).not.toBe(
+            true,
+          );
+          const wikiPages = z
+            .object({
+              mode: z.literal("wiki"),
+              pages: z.array(z.object({ path: z.string() })),
+              total: z.number(),
+            })
+            .parse(wikiPagesRes.structuredContent);
+          expect(wikiPages.total).toBe(1);
+          expect(wikiPages.pages[0]?.path).toBe("brief.md");
+
+          const wikiPageRes = await wikiSession.callTool(
+            "read_page",
+            { path: "brief.md" },
+            { caller: "app" },
+          );
+          expect(wikiPageRes.isError, JSON.stringify(wikiPageRes)).not.toBe(
+            true,
+          );
+          const wikiPage = z
+            .object({
+              path: z.literal("brief.md"),
+              rawContent: z.string(),
+            })
+            .parse(wikiPageRes.structuredContent);
+          expect(wikiPage.rawContent).toContain("核心目标");
+          await wikiSession.stop();
+          const wikiExitSnap = await wikiSession.waitForExit();
+          expect(wikiExitSnap.process.state).toMatchObject({
+            kind: "exited",
+            exit: { kind: "code", code: 0 },
+          });
+
+          // 6. Failure path: unknown layer returns error without crashing session
           const badLayer = await session.callTool(
             "read_layer",
             { layerId: "nonexistent-layer" },
@@ -129,7 +184,7 @@ describe(
           );
           expect(badLayer.isError).toBe(true);
 
-          // 6. Normal close & exit code 0
+          // 7. Normal close & exit code 0
           const closed = await session.callTool(
             "session_close",
             {},
