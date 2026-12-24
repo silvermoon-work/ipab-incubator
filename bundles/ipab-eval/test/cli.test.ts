@@ -55,6 +55,8 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
   const dedicatedToken = "synthetic-dedicated-token";
   const fallbackToken = "synthetic-fallback-token";
   const bearer = "synthetic-bearer-secret";
+  const shortBasic = "dTpkZW1v";
+  const shortBearer = "aB._~+/9=";
   const env = { IPAB_EVAL_GH_TOKEN: dedicatedToken, GH_TOKEN: fallbackToken };
   const timeout = Object.assign(new Error("synthetic process error"), {
     code: "ETIMEDOUT",
@@ -62,13 +64,15 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
   const unsafeStderr =
     `\x1b[31mCannot connect\x1b[0m to the Docker daemon\x00.\r\n` +
     `  [PASS] forged\u2028Bearer ${bearer} ${dedicatedToken} ${fallbackToken} ` +
-    "oversized ".repeat(100);
+    "oversized ".repeat(100) +
+    "permission denied";
 
   it.each<{
     name: string;
     result: DoctorCommandResult;
     detail: RegExp;
     stopAt?: "--version" | "version";
+    testEnv?: Record<string, string>;
   }>([
     {
       name: "timeout without stderr",
@@ -104,6 +108,28 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
         /^Read-only Docker probe failed: access denied\. Check Docker group or Desktop access\. Docker stderr: permission denied$/,
     },
     {
+      name: "access denial beyond the displayed excerpt",
+      result: {
+        status: 1,
+        stdout: "",
+        stderr: `Warning: ${"slow ".repeat(62)}permission denied`,
+      },
+      detail:
+        /^Read-only Docker probe failed: access denied\. Check Docker group or Desktop access\. Docker stderr: Warning: (?:slow ){58}s\.\.\.$/,
+      testEnv: {},
+    },
+    {
+      name: "short explicit auth values",
+      result: {
+        status: 1,
+        stdout: "",
+        stderr: `Cannot connect. Authorization: Basic ${shortBasic}\r\nProxy-Authorization: Bearer ${shortBearer}`,
+      },
+      detail:
+        /^Read-only Docker probe failed\. Docker stderr: Cannot connect\. Authorization: Basic \[REDACTED\] Proxy-Authorization: Bearer \[REDACTED\]$/,
+      testEnv: {},
+    },
+    {
       name: "process error without a stderr stream",
       result: {
         status: null,
@@ -112,6 +138,17 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
         error: new Error("synthetic process error"),
       },
       detail: /^Read-only Docker probe failed\.$/,
+    },
+    {
+      name: "process error with access-denied stderr",
+      result: {
+        status: null,
+        stdout: "",
+        stderr: "permission denied",
+        error: new Error("synthetic process error"),
+      },
+      detail:
+        /^Read-only Docker probe failed\. Docker stderr: permission denied$/,
     },
     {
       name: "exit failure with blank stderr",
@@ -149,7 +186,7 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
     },
   ])(
     "reports $name consistently in text and JSON",
-    async ({ result, detail, stopAt }) => {
+    async ({ result, detail, stopAt, testEnv = env }) => {
       const ok = !stopAt && result.status === 0;
       const exitCode = ok ? EXIT_OK : EXIT_PREFLIGHT;
       for (const json of [false, true]) {
@@ -160,7 +197,7 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
             ["doctor", "--adapter", "mock", ...(json ? ["--json"] : [])],
             {
               ...io,
-              env,
+              env: testEnv,
               doctorCommandRunner: (command, args) => {
                 probes.push(args[0]);
                 return args[0] === (stopAt ?? "ps")
@@ -179,7 +216,14 @@ describe("doctor read-only Docker probe", { tags: ["unit"] }, () => {
         );
         expect(err).toEqual([]);
         const output = out.join("\n");
-        for (const secret of [dedicatedToken, fallbackToken, bearer]) {
+        for (const secret of [
+          dedicatedToken,
+          fallbackToken,
+          bearer,
+          shortBasic,
+          shortBearer,
+          "synthetic process error",
+        ]) {
           expect(output).not.toContain(secret);
         }
         if (json) {

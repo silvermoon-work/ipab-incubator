@@ -129,29 +129,32 @@ function dockerProbeFailure(
   const authTokens = SENSITIVE_ENV_VAR_NAMES.map(
     (key) => env[key]?.trim() ?? "",
   ).filter(Boolean);
-  const stderr = stripVTControlCharacters(probe.stderr ?? "").replace(
-    /[\p{Cc}\p{Cf}]/gu,
-    (char) => (/\s/.test(char) ? char : ""),
-  );
+  const stderr = stripVTControlCharacters(probe.stderr ?? "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, (char) => (/\s/.test(char) ? char : ""))
+    .replace(
+      /(\b(?:Proxy-)?Authorization[ \t]*:\s*(?:Basic|Bearer)\s+)[A-Za-z0-9._~+/-]+=*/gi,
+      "$1[REDACTED]",
+    );
   const { text } = redactText(stderr, [
     ...collectEnvSecrets(env),
     ...authTokens,
   ]);
   const diagnostic = text.replace(/\s+/g, " ").trim();
-  const hasSafeText =
+  const safeDiagnostic =
     diagnostic.replaceAll("[REDACTED]", "").trim() &&
-    !authTokens.some((token) => token.length < 6 && diagnostic.includes(token));
-  const excerpt = !hasSafeText
-    ? ""
-    : diagnostic.length > 300
-      ? `${diagnostic.slice(0, 300)}...`
-      : diagnostic;
-
+    !authTokens.some((token) => token.length < 6 && diagnostic.includes(token))
+      ? diagnostic
+      : "";
   const detail = timedOut
     ? "Read-only Docker probe timed out. Retry after Docker responds."
-    : !error && /\b(?:permission denied|access (?:is )?denied)\b/i.test(excerpt)
+    : !error &&
+        /\b(?:permission denied|access (?:is )?denied)\b/i.test(safeDiagnostic)
       ? "Read-only Docker probe failed: access denied. Check Docker group or Desktop access."
       : "Read-only Docker probe failed.";
+  const excerpt =
+    safeDiagnostic.length > 300
+      ? `${safeDiagnostic.slice(0, 300)}...`
+      : safeDiagnostic;
   return excerpt ? `${detail} Docker stderr: ${excerpt}` : detail;
 }
 
