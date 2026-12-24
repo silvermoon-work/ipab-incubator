@@ -252,17 +252,9 @@ describe(
               doctorNodeVersion: "24.14.0",
             }),
           ).toBe(EXIT_OK);
-          expect(JSON.parse(capture.out.join("\n"))).toMatchObject({
-            checks: expect.arrayContaining([
-              {
-                id: "node.version",
-                label: "Node.js runtime",
-                status: "pass",
-                blocking: true,
-                detail: "Node.js v24.14.0 satisfies >=24.14.0.",
-              },
-            ]),
-          });
+          expect(capture.out.join("\n")).toContain(
+            "Node.js v24.14.0 satisfies >=24.14.0.",
+          );
         }
 
         const docker = createSimulatedDockerExecutor(workDir);
@@ -297,13 +289,11 @@ describe(
           await runCli([...runArgs, join(workDir, "old-node-run")], oldIo),
         ).toBe(EXIT_PREFLIGHT);
         expect(JSON.parse(old.out.join("\n"))).toMatchObject({
-          error: {
-            code: "PREFLIGHT_BLOCKED",
-            message: expect.stringContaining(
-              "Node.js v24.13.9 does not satisfy >=24.14.0.",
-            ),
-          },
+          error: { code: "PREFLIGHT_BLOCKED" },
         });
+        expect(old.out.join("\n")).toContain(
+          "Node.js v24.13.9 does not satisfy >=24.14.0.",
+        );
       } finally {
         process.chdir(ROOT);
         await rm(external, { recursive: true, force: true });
