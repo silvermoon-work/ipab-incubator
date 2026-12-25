@@ -262,7 +262,7 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
           kind: "exited",
           exit: { kind: "code", code: 0 },
         });
-        // Third session opens raw-leaf bug-example.car directly (kernel reports directory + invalidManifest)
+        // The current CLI's example CAR opens without fixture normalization.
         const rawBugCid = await work.importCar(car("bug-example"), {
           normalize: false,
         });
@@ -270,8 +270,7 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
           target: { root: rawBugCid, path: "/" },
         });
         expect(rawInspection.node).toMatchObject({
-          kind: "directory",
-          invalidManifest: true,
+          kind: "bundle",
         });
         const third = await work.startMcpSession(car("app"), [rawBugCid]);
         const rawRead = await third.callTool("read_bug", {}, { caller: "app" });
