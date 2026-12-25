@@ -11,7 +11,6 @@ export interface BundleInspection {
   contentType: string;
   schemaCid: string;
   files: string[];
-  swarm?: string;
 }
 
 export interface AppContext {

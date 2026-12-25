@@ -22,8 +22,8 @@ catalogs:
       specifier: 0.2.0
       version: 0.2.0
     '@ipab/cli':
-      specifier: 0.1.0
-      version: 0.1.0
+      specifier: 0.3.0-rc.0
+      version: 0.3.0-rc.0
     '@ipab/kernel':
       specifier: 0.3.1-rc.0
       version: 0.3.1-rc.0
@@ -224,7 +224,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@types/jsdom':
         specifier: 'catalog:'
         version: 21.1.7
@@ -276,7 +276,7 @@ importers:
         version: 0.2.0(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
         version: 1.32.2(supports-color@10.2.2)(zod@4.6.7)
@@ -313,6 +313,9 @@ importers:
 
   bundles/ipab-eval:
     dependencies:
+      '@ipab/app-sdk':
+        specifier: 'catalog:'
+        version: 0.2.0-rc.0
       '@ipab/bundle':
         specifier: 'catalog:'
         version: 0.2.0(supports-color@10.2.2)
@@ -331,7 +334,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@types/jsdom':
         specifier: 'catalog:'
         version: 21.1.7
@@ -374,7 +377,7 @@ importers:
         version: 0.2.0(supports-color@10.2.2)
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@ipab/kernel':
         specifier: 'catalog:'
         version: 0.3.1-rc.0
@@ -432,7 +435,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@types/jsdom':
         specifier: 'catalog:'
         version: 21.1.7
@@ -505,7 +508,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@types/jsdom':
         specifier: 'catalog:'
         version: 21.1.7
@@ -566,7 +569,7 @@ importers:
     devDependencies:
       '@ipab/cli':
         specifier: 'catalog:'
-        version: 0.1.0(supports-color@10.2.2)
+        version: 0.3.0-rc.0(supports-color@10.2.2)
       '@types/jsdom':
         specifier: 'catalog:'
         version: 21.1.7
@@ -971,10 +974,6 @@ packages:
     resolution: {integrity: sha512-bV0Tgo9K4hfPCek+aMAn81RppFKv2ySDQeMoSZuvTASywNTnVJCArCZE2FWqpvIatKu7VMRLWlR1EazvVhDyhQ==}
     engines: {node: '>=18.18'}
 
-  '@ipab/app-protocol@0.1.0':
-    resolution: {integrity: sha512-Rd2845fVIEGiRDkffzoC2Dwf7d5Doa7fSMmQ8nnhBs1viJmvZUETBDRs4Sb9Gda46Zpn5zQD6FZJyG/fOSmxdQ==}
-    engines: {node: '>=22.20.0'}
-
   '@ipab/app-protocol@0.3.0-rc.0':
     resolution: {integrity: sha512-XksGzn1xSw4NmimNbpkKj9R+Zs+BbO84E92W6AUebt3YW2zueR5abvGkvU8qqhVilTFz9xDhDWRQmudOs9KZGQ==}
     engines: {node: '>=22.20.0'}
@@ -983,12 +982,12 @@ packages:
     resolution: {integrity: sha512-BHPp+KgCoGhNTfpiyXMJ7YaFALuThuW9SgNoqPXdWQ/hEITHB7tQlEwLPk+dD1WGGLDwNezJ+8tPBLq7RAVv/w==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/bundle-builder@0.1.0':
-    resolution: {integrity: sha512-09aAjtDOnvUAFZv/v1lnDi3+QvYN5D/DhxC2t4GWgRNh/dDJPJdnbcA669pPnJx/b5ekBfSmjAYsFE5VtgVj3Q==}
-    engines: {node: '>=22.20.0'}
-
   '@ipab/bundle-builder@0.2.0':
     resolution: {integrity: sha512-FjFrwkhAK3U05V29vZLA65Kdr0VWTV8YSvIZRmMr60GWwGRR1zogxi6xLGrqPMgZ3KIVLVO/rMfebnEsH/aFBw==}
+    engines: {node: '>=22.20.0'}
+
+  '@ipab/bundle-builder@0.3.0-rc.0':
+    resolution: {integrity: sha512-+nvXQaX4dTwBgkI8X0dCq5jMSdJ5dWbOqLKL85gMhnredfhYynelNPetcglyJEPA7z1EFxJ+OVxc6mOhDR6LoA==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/bundle@0.1.0':
@@ -999,13 +998,21 @@ packages:
     resolution: {integrity: sha512-ScYnchwSQERF2R9NOsxp6zX2UzwY3eZpKnhzM+BMHsXB5SoD5xr6s8CeS6r24S2czeOC526XICWriAP3+U79Bw==}
     engines: {node: '>=22.20.0'}
 
-  '@ipab/cli@0.1.0':
-    resolution: {integrity: sha512-XlVKM2FMWgt24mio74b6zYckU/YN7fb+hi2RqulmUfLelJxxqrZk/zw/IeVjv62DPCz99mgSYv/LbDjUiYgJVA==}
+  '@ipab/bundle@0.3.0-rc.0':
+    resolution: {integrity: sha512-/ORv9Bsy2FNUTL3DowDGOHIO2mKpYThWZ3D9n/vzEIzH3ImkdNrEXTrXQ06MsL53U0Dktb9hTdKf3GUakRTuJQ==}
+    engines: {node: '>=22.20.0'}
+
+  '@ipab/cli@0.3.0-rc.0':
+    resolution: {integrity: sha512-n1OOGk3/pgRWktZ4xe8PlYqj4Ob3qgLO3M8Y0JT79BMSkEOdtzI2c8v8OdiJN2pBdvGTk3L+k6HGPsfjqNrSTQ==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
-  '@ipab/hub-protocol@0.1.0':
-    resolution: {integrity: sha512-Bzv1NKjaBNyPU9b2+OUk6EXr3nSZFxKS1D8+H4mskMM1P3xqxxsyre29HWrrVcNxWwSTIWBc5pniAC3c6V4DZQ==}
+  '@ipab/host-client@0.3.0-rc.0':
+    resolution: {integrity: sha512-XtEJ0rASqWL5rW+L4mpn7T7BV/+pinim0Gtbbvox1OiY/9QmPPBpiQGR/el6wCBK4E8bM86sAba6PIts8vArpg==}
+    engines: {node: '>=22.20.0'}
+
+  '@ipab/host@0.3.0-rc.0':
+    resolution: {integrity: sha512-gaekoQbR+W/OQ4va91RGLpiS4FrTM7LAW1102NYHfFHnaLHmiLsN7ZRTd/XG0epedAxGh8vZKeSBT2g/D5vNUQ==}
     engines: {node: '>=22.20.0'}
 
   '@ipab/ipfs-store@0.1.0':
@@ -1020,9 +1027,19 @@ packages:
     resolution: {integrity: sha512-f/palRP4vtb1pVVfA+1y6zI6kyf7X/HmWowz0xseG2WhtJ45vRWCPXbZlZ9GVAKkvfv4dAVT8RRnJQlbo+FXuQ==}
     engines: {node: '>=22.0.0'}
 
+  '@ipab/kernel-darwin-arm64@0.3.0':
+    resolution: {integrity: sha512-xjscdIK8o069xV1QnVR0mfE9fXkQzoQX6ji5cQseLbpW3aW8TSijnb0EDnVRv4vU640fbfQRgA2gZE64UG3nzA==}
+    cpu: [arm64]
+    os: [darwin]
+
   '@ipab/kernel-darwin-arm64@0.3.1-rc.0':
     resolution: {integrity: sha512-7d4AQU3/iQDQHshYXvRYv6ivbbnuDWQS4JgmA8bBBhsOY6LJOaKsiuLLSfhuWtpPjU9AtohSoRTHsawwPhy9DQ==}
     cpu: [arm64]
+    os: [darwin]
+
+  '@ipab/kernel-darwin-x64@0.3.0':
+    resolution: {integrity: sha512-ItzUYqYzBAuczwH5ykKO98+jnSBHm931xs7BiNHb2s13hmGPyH1zOvY0p4dz/U8wcNMf6z2JCVLZ/VBI5/SiCQ==}
+    cpu: [x64]
     os: [darwin]
 
   '@ipab/kernel-darwin-x64@0.3.1-rc.0':
@@ -1030,9 +1047,21 @@ packages:
     cpu: [x64]
     os: [darwin]
 
+  '@ipab/kernel-linux-arm64-gnu@0.3.0':
+    resolution: {integrity: sha512-EcBh5mbyiZHd4SFlSPqsgbT0CxuY8XRwLS8KbRHF6XCqU0dbx2mOhLas1M5PrkKciCjT58fC1fZrqXth9byu5w==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
   '@ipab/kernel-linux-arm64-gnu@0.3.1-rc.0':
     resolution: {integrity: sha512-p7QI4P2dlK30oCrk4Z1T8I+wxCrJGiorueTxuJxz8QCndQtt+tKeSgmWlxO2ld0IEXF0fqUlU8f8KkUF8He7Mw==}
     cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@ipab/kernel-linux-x64-gnu@0.3.0':
+    resolution: {integrity: sha512-Ld/0VlNc7kX7AzRr1yMG/sl3BGiGOi9r/CAOEZT283J9r1qg4/NNdBV61UFPlpqoc5c2jc/Nf7emkllySnvfoQ==}
+    cpu: [x64]
     os: [linux]
     libc: [glibc]
 
@@ -1042,15 +1071,30 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@ipab/kernel-win32-arm64-msvc@0.3.0':
+    resolution: {integrity: sha512-LrSmmZlLeJ+j8NN7FeYOQgWWs/A7MQq9lsypr1BST5DoH4QjoBqIFrmbap9g5Vutha5PWqdaiYsiB4lweozCSA==}
+    cpu: [arm64]
+    os: [win32]
+
   '@ipab/kernel-win32-arm64-msvc@0.3.1-rc.0':
     resolution: {integrity: sha512-EpGiajJNKst19YK/bVy3NKu0/ZT7Pw6fehdUb5ox1NqMyNYE1GlNKC2MGmfYx0Sc9VJ5frHELjc+q4W2xBd8TA==}
     cpu: [arm64]
+    os: [win32]
+
+  '@ipab/kernel-win32-x64-msvc@0.3.0':
+    resolution: {integrity: sha512-Q3tzY+9KiJjHd4vNrQqmdxMD44zmx4GpQHGcWkxJtC1SvMXmZWPMLvgshKXRExyJwvuBoHY+2hs2PSOeUIdRnQ==}
+    cpu: [x64]
     os: [win32]
 
   '@ipab/kernel-win32-x64-msvc@0.3.1-rc.0':
     resolution: {integrity: sha512-jibd69FMXV0eY+bK7vt08Y+ZXjxpKFNUvNxbfShWQyUtDdfIsjmNYScSZ4XVm8OvTQfVGhqUfXnn2EXs5Ufuvw==}
     cpu: [x64]
     os: [win32]
+
+  '@ipab/kernel@0.3.0':
+    resolution: {integrity: sha512-E3h3fckDX6uk3wR1BDKvUu8576b8+LM5XJ72k7eyr4CH413efY/N0GfS0WnCABrjveUOvGA6S9NjiN8skPe9Ew==}
+    engines: {node: '>=22.0.0'}
+    hasBin: true
 
   '@ipab/kernel@0.3.1-rc.0':
     resolution: {integrity: sha512-UHm0rnNpPQT778uG2jI1/QOdcmskKqnI7AEvBfVuLkbupt0bryIZSaB/oI2QcGK6pxhshFjTKnv2ZLO4psLrug==}
@@ -1090,10 +1134,6 @@ packages:
 
   '@ipshipyard/keychain@1.0.2':
     resolution: {integrity: sha512-otMCFOItScEX3VNy/gHF+CVd2QGPNo75uwZBoYUj2Rr8xnF5eq1nlbk6iEqH6cwqu2j/UuzFvtD2s2lmGo0mDA==}
-
-  '@isaacs/fs-minipass@4.0.1':
-    resolution: {integrity: sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w==}
-    engines: {node: '>=18.0.0'}
 
   '@isaacs/nonrecursive-glob-match@1.1.0':
     resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==}
@@ -1700,10 +1740,6 @@ packages:
   character-reference-invalid@2.0.1:
     resolution: {integrity: sha512-iBZ4F4wRbyORVsu0jPV7gXkOsGYjGHPmAyv+HiHG8gi5PtC9KI2j1+v8/tlibRvjoWX027ypmG/n0HtO5t7unw==}
 
-  chownr@3.0.0:
-    resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
-    engines: {node: '>=18'}
-
   classcat@5.0.5:
     resolution: {integrity: sha512-JhZUT7JFcQy/EzW605k/ktHtncoo9vnyW/2GspNYwFlN1C/WmjuV/xtS04e9SOkL2sTdw0VAZ2UGCcQ9lR6p6w==}
 
@@ -1713,10 +1749,6 @@ packages:
 
   comma-separated-tokens@2.0.3:
     resolution: {integrity: sha512-Fu4hJdvzeylCfQPp9SGWidpzrMs7tTrlu6Vb8XGaRGck8QSNZJJp538Wrb60Lax4fPwR64ViY468OIUTbRlGZg==}
-
-  commander@10.0.1:
-    resolution: {integrity: sha512-y4Mg2tXshplEbSGzx7amzPwKKOCGuoSRP/CjEdwwk0FOGlUbq6lKuoyDZTNZkmxHdJtp54hdfY/JUrdL7Xfdug==}
-    engines: {node: '>=14'}
 
   content-disposition@2.0.1:
     resolution: {integrity: sha512-e+H0ZXHSWYrENhQzw1LPuP4oF5MzVKmDU6d3hxlvaPEYLLg62MxtQNPRx4SYSuYJSBUgnQIG4HIN2tEtNv7Dog==}
@@ -2460,11 +2492,6 @@ packages:
     resolution: {integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==}
     engines: {node: '>= 12.0.0'}
 
-  liquidjs@10.30.1:
-    resolution: {integrity: sha512-P1Iz14WUHZdfbOYwHOIhtl/iAWIOYk1ks5l9rPZlDM6vZo+6BLeYIuWHAPkIz+U8Mm8HKZKITIrjX7DQJO2fqA==}
-    engines: {node: '>=16'}
-    hasBin: true
-
   locate-path@6.0.0:
     resolution: {integrity: sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw==}
     engines: {node: '>=10'}
@@ -2670,10 +2697,6 @@ packages:
     resolution: {integrity: sha512-tEBHqDnIoM/1rXME1zgka9g6Q2lcoCkxHLuc7ODJ5BxbP5d4c2Z5cGgtXAku59200Cx7diuHTOYfSBD8n6mm8A==}
     engines: {node: '>=16 || 14 >=14.17'}
 
-  minizlib@3.1.0:
-    resolution: {integrity: sha512-KZxYo1BUkWD2TVFLr0MQoM8vUUigWD3LlD83a/75BqC+4qE0Hb1Vo5v1FgcfaNXvfXzr+5EhQ6ing/CaBijTlw==}
-    engines: {node: '>= 18'}
-
   mortice@3.3.1:
     resolution: {integrity: sha512-t3oESfijIPGsmsdLEKjF+grHfrbnKSXflJtgb1wY14cjxZpS6GnhHRXTxxzCAoCCnq1YYfpEPwY3gjiCPhOufQ==}
 
@@ -2710,9 +2733,6 @@ packages:
     peerDependenciesMeta:
       encoding:
         optional: true
-
-  nostics@1.4.0:
-    resolution: {integrity: sha512-WjXHOuNuzY3MPKOoCT2zL1Sa3cS2mOUe4o8F94JvBOH2cGfyNItbQmCb2pNHIxoodd5O+vtmmHq7PoSZVGgCHA==}
 
   npm-normalize-package-bin@4.0.0:
     resolution: {integrity: sha512-TZKxPvItzai9kN9H/TkmCtx/ZN/hvr3vUycjlfmH0ootY9yFBzNOpiXAdIn1Iteqsvk4lQn6B5PTrt+n6h8k/w==}
@@ -3026,11 +3046,6 @@ packages:
     resolution: {integrity: sha512-6x6dK6zJdpTzF4sQeNYxwtvBzf6Eg4GtlesS94HOvTudUeyK2WXAaIfmDgsyslYrRBeFIlsi54AYsFGUuhmvrQ==}
     engines: {node: '>= 0.4'}
 
-  skills@1.9.1:
-    resolution: {integrity: sha512-apCGOld13FyVhv3282T/PmDKdtaH/UI5idOGvzAfhOEsFu5lR5ih+oaYk8QbruH8Zyxh2DgBJORnnmOpz5s1Rw==}
-    engines: {node: '>=22.20.0'}
-    hasBin: true
-
   source-map-js@1.3.0:
     resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==}
     engines: {node: '>=6.0.0'}
@@ -3075,10 +3090,6 @@ packages:
 
   symbol-tree@3.2.4:
     resolution: {integrity: sha512-9QNk5KwDF+Bvz+PyObkmSYjI5ksVUYtjW7AU22r2NKcfLJcXp96hkDWU3+XndOsUb+AQ9QhfzfCT2O+CNWT5Tw==}
-
-  tar@7.5.24:
-    resolution: {integrity: sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==}
-    engines: {node: '>=18'}
 
   time-span@5.1.0:
     resolution: {integrity: sha512-75voc/9G4rDIJleOo4jPvN4/YC4GRZrY8yy1uU4lwrB3XEQbWve8zXoO5No4eFrGcTAMYyoY67p8jRQdtA1HbA==}
@@ -3401,10 +3412,6 @@ packages:
 
   xmlchars@2.2.0:
     resolution: {integrity: sha512-JZnDKK8B0RCDw84FNdDAIpZK+JuJw+s7Lz8nksI7SIuU3UXJJslUthsi+uWBUYOwPFwW7W7PRLRfUKpxjtjFCw==}
-
-  yallist@5.0.0:
-    resolution: {integrity: sha512-YgvUTfwqyc7UXVMrB+SImsVYSmTS8X/tSrtdNZMImM+n7+QTriRXyXim0mBrTXNeqzVF0KWGgHPeiyViFFrNDw==}
-    engines: {node: '>=18'}
 
   yaml@2.9.1:
     resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
@@ -3835,8 +3842,6 @@ snapshots:
 
   '@humanwhocodes/retry@0.4.3': {}
 
-  '@ipab/app-protocol@0.1.0': {}
-
   '@ipab/app-protocol@0.3.0-rc.0': {}
 
   '@ipab/app-sdk@0.2.0-rc.0':
@@ -3844,9 +3849,9 @@ snapshots:
       '@ipab/app-protocol': 0.3.0-rc.0
       '@ipab/kernel-client': 0.3.0
 
-  '@ipab/bundle-builder@0.1.0(supports-color@10.2.2)':
+  '@ipab/bundle-builder@0.2.0(supports-color@10.2.2)':
     dependencies:
-      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
+      '@ipab/bundle': 0.2.0(supports-color@10.2.2)
       '@ipld/car': 5.4.6
       '@ipld/dag-pb': 4.2.0
       ipfs-unixfs: 13.1.2
@@ -3856,9 +3861,9 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/bundle-builder@0.2.0(supports-color@10.2.2)':
+  '@ipab/bundle-builder@0.3.0-rc.0(supports-color@10.2.2)':
     dependencies:
-      '@ipab/bundle': 0.2.0(supports-color@10.2.2)
+      '@ipab/bundle': 0.3.0-rc.0
       '@ipld/car': 5.4.6
       '@ipld/dag-pb': 4.2.0
       ipfs-unixfs: 13.1.2
@@ -3892,25 +3897,31 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/cli@0.1.0(supports-color@10.2.2)':
+  '@ipab/bundle@0.3.0-rc.0':
     dependencies:
-      '@ipab/app-protocol': 0.1.0
-      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
-      '@ipab/bundle-builder': 0.1.0(supports-color@10.2.2)
-      '@ipab/hub-protocol': 0.1.0(supports-color@10.2.2)
-      '@ipab/ipfs-store': 0.1.0(supports-color@10.2.2)
+      '@ipld/dag-cbor': 10.0.2
+      '@ipld/dag-pb': 4.2.0
+      ajv: 8.20.0
+      ipfs-unixfs-exporter: 16.2.3
+      multiformats: 14.0.5
+      typebox: 1.4.7
+      yaml: 2.9.1
+
+  '@ipab/cli@0.3.0-rc.0(supports-color@10.2.2)':
+    dependencies:
+      '@ipab/app-protocol': 0.3.0-rc.0
+      '@ipab/bundle': 0.3.0-rc.0
+      '@ipab/bundle-builder': 0.3.0-rc.0(supports-color@10.2.2)
+      '@ipab/host': 0.3.0-rc.0
+      '@ipab/host-client': 0.3.0-rc.0
       '@ipld/car': 5.4.6
       '@ipld/dag-cbor': 10.0.2
       '@ipld/dag-pb': 4.2.0
       '@modelcontextprotocol/sdk': 1.32.2(supports-color@10.2.2)(zod@4.6.7)
-      '@noble/curves': 2.4.0
-      esbuild: 0.28.2
       ignore: 7.0.16
       ipfs-unixfs: 13.1.2
       ipfs-unixfs-importer: 17.1.1(supports-color@10.2.2)
-      liquidjs: 10.30.1
       multiformats: 14.0.5
-      skills: 1.9.1
       string-width: 8.2.1
       yaml: 2.9.1
       zod: 4.6.7
@@ -3919,18 +3930,13 @@ snapshots:
       - encoding
       - supports-color
 
-  '@ipab/hub-protocol@0.1.0(supports-color@10.2.2)':
+  '@ipab/host-client@0.3.0-rc.0': {}
+
+  '@ipab/host@0.3.0-rc.0':
     dependencies:
-      '@ipab/bundle': 0.1.0(supports-color@10.2.2)
-      '@ipab/ipfs-store': 0.1.0(supports-color@10.2.2)
-      '@ipld/car': 5.4.6
-      '@ipld/dag-cbor': 10.0.2
-      '@ipld/dag-pb': 4.2.0
-      ipfs-unixfs: 13.1.2
-      multiformats: 14.0.5
-    transitivePeerDependencies:
-      - encoding
-      - supports-color
+      '@ipab/host-client': 0.3.0-rc.0
+      '@ipab/kernel': 0.3.0
+      '@ipab/kernel-client': 0.3.0
 
   '@ipab/ipfs-store@0.1.0(supports-color@10.2.2)':
     dependencies:
@@ -3968,23 +3974,50 @@ snapshots:
 
   '@ipab/kernel-client@0.3.0': {}
 
+  '@ipab/kernel-darwin-arm64@0.3.0':
+    optional: true
+
   '@ipab/kernel-darwin-arm64@0.3.1-rc.0':
+    optional: true
+
+  '@ipab/kernel-darwin-x64@0.3.0':
     optional: true
 
   '@ipab/kernel-darwin-x64@0.3.1-rc.0':
     optional: true
 
+  '@ipab/kernel-linux-arm64-gnu@0.3.0':
+    optional: true
+
   '@ipab/kernel-linux-arm64-gnu@0.3.1-rc.0':
+    optional: true
+
+  '@ipab/kernel-linux-x64-gnu@0.3.0':
     optional: true
 
   '@ipab/kernel-linux-x64-gnu@0.3.1-rc.0':
     optional: true
 
+  '@ipab/kernel-win32-arm64-msvc@0.3.0':
+    optional: true
+
   '@ipab/kernel-win32-arm64-msvc@0.3.1-rc.0':
+    optional: true
+
+  '@ipab/kernel-win32-x64-msvc@0.3.0':
     optional: true
 
   '@ipab/kernel-win32-x64-msvc@0.3.1-rc.0':
     optional: true
+
+  '@ipab/kernel@0.3.0':
+    optionalDependencies:
+      '@ipab/kernel-darwin-arm64': 0.3.0
+      '@ipab/kernel-darwin-x64': 0.3.0
+      '@ipab/kernel-linux-arm64-gnu': 0.3.0
+      '@ipab/kernel-linux-x64-gnu': 0.3.0
+      '@ipab/kernel-win32-arm64-msvc': 0.3.0
+      '@ipab/kernel-win32-x64-msvc': 0.3.0
 
   '@ipab/kernel@0.3.1-rc.0':
     optionalDependencies:
@@ -4065,10 +4098,6 @@ snapshots:
       multiformats: 14.0.5
       sanitize-filename: 1.6.5
       uint8arrays: 6.1.1
-
-  '@isaacs/fs-minipass@4.0.1':
-    dependencies:
-      minipass: 7.1.3
 
   '@isaacs/nonrecursive-glob-match@1.1.0': {}
 
@@ -4782,8 +4811,6 @@ snapshots:
 
   character-reference-invalid@2.0.1: {}
 
-  chownr@3.0.0: {}
-
   classcat@5.0.5: {}
 
   clone-regexp@3.0.0:
@@ -4791,8 +4818,6 @@ snapshots:
       is-regexp: 3.1.0
 
   comma-separated-tokens@2.0.3: {}
-
-  commander@10.0.1: {}
 
   content-disposition@2.0.1: {}
 
@@ -5686,10 +5711,6 @@ snapshots:
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
 
-  liquidjs@10.30.1:
-    dependencies:
-      commander: 10.0.1
-
   locate-path@6.0.0:
     dependencies:
       p-locate: 5.0.0
@@ -6102,10 +6123,6 @@ snapshots:
 
   minipass@7.1.3: {}
 
-  minizlib@3.1.0:
-    dependencies:
-      minipass: 7.1.3
-
   mortice@3.3.1:
     dependencies:
       abort-error: 1.0.2
@@ -6131,8 +6148,6 @@ snapshots:
   node-fetch@2.7.0:
     dependencies:
       whatwg-url: 5.0.0
-
-  nostics@1.4.0: {}
 
   npm-normalize-package-bin@4.0.0: {}
 
@@ -6517,12 +6532,6 @@ snapshots:
       side-channel-map: 1.0.1
       side-channel-weakmap: 1.0.2
 
-  skills@1.9.1:
-    dependencies:
-      nostics: 1.4.0
-      tar: 7.5.24
-      yaml: 2.9.1
-
   source-map-js@1.3.0: {}
 
   space-separated-tokens@2.0.2: {}
@@ -6564,14 +6573,6 @@ snapshots:
   supports-color@10.2.2: {}
 
   symbol-tree@3.2.4: {}
-
-  tar@7.5.24:
-    dependencies:
-      '@isaacs/fs-minipass': 4.0.1
-      chownr: 3.0.0
-      minipass: 7.1.3
-      minizlib: 3.1.0
-      yallist: 5.0.0
 
   time-span@5.1.0:
     dependencies:
@@ -6834,8 +6835,6 @@ snapshots:
   xml-name-validator@5.0.0: {}
 
   xmlchars@2.2.0: {}
-
-  yallist@5.0.0: {}
 
   yaml@2.9.1: {}
 

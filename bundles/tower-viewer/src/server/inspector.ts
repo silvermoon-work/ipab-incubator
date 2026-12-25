@@ -669,7 +669,7 @@ export function createBundleInspector(
         reachable: false,
         files: [],
         resolvedAppCid: null,
-        appSource: "swarm_default",
+        appSource: "unresolved",
         error: "Bundle inspector has no VFS source available.",
       };
     }
@@ -688,7 +688,7 @@ export function createBundleInspector(
         reachable: false,
         files: [],
         resolvedAppCid: null,
-        appSource: "swarm_default",
+        appSource: "unresolved",
         error: errorMessage(error),
       };
     }
@@ -699,7 +699,7 @@ export function createBundleInspector(
         reachable: false,
         files: [],
         resolvedAppCid: null,
-        appSource: "swarm_default",
+        appSource: "unresolved",
         error: "Target CID is not a directory Bundle.",
       };
     }
@@ -727,7 +727,7 @@ export function createBundleInspector(
         reachable: false,
         files,
         resolvedAppCid: null,
-        appSource: "swarm_default",
+        appSource: "unresolved",
         error: `Invalid or missing .bundle.yaml: ${errorMessage(error)}`,
       };
     }
@@ -755,7 +755,7 @@ export function createBundleInspector(
         description: manifest.description,
         files,
         resolvedAppCid: null,
-        appSource: "swarm_default",
+        appSource: "unresolved",
         error: `Invalid or missing bundle type (${manifest.type}): ${errorMessage(error)}`,
       };
     }
@@ -779,7 +779,7 @@ export function createBundleInspector(
       preview,
       files,
       resolvedAppCid: null,
-      appSource: "swarm_default",
+      appSource: "unresolved",
     };
 
     cache.set(bundleCid, inspection);
@@ -911,7 +911,7 @@ export function createBundleInspector(
       ? resolveLayerAppCid(layer, options.inlineAppCid)
       : options.inlineAppCid
         ? { appCid: options.inlineAppCid, source: "inline" as const }
-        : { appCid: null, source: "swarm_default" as const };
+        : { appCid: null, source: "unresolved" as const };
 
     return {
       ...base,

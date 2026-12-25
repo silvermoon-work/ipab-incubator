@@ -87,7 +87,6 @@ export async function buildApp() {
         content,
         "--output",
         join(root, "dist", "draft.car"),
-        "--no-import",
         "--replace",
       ],
       { stdio: "inherit", shell: false },

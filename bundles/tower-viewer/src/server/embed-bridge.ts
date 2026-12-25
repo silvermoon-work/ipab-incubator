@@ -8,8 +8,8 @@ import {
   type EmbedRpcRequest,
   type EmbedRpcResponse,
   type EmbedSessionHandle,
-  type EmbedSessionOpenRequest,
 } from "@ipab/mcp-apps-sdk/view";
+import type { TowerEmbedOpenRequest } from "../shared/model.js";
 
 export type EmbedJsonRpcMessage = Readonly<Record<string, unknown>>;
 
@@ -72,7 +72,7 @@ export interface EmbedBridge {
   getAppCid(): string | null;
   getActiveEmbedIds(): readonly string[];
   open(
-    request: EmbedSessionOpenRequest,
+    request: TowerEmbedOpenRequest,
     signal?: AbortSignal,
   ): Promise<EmbedOpenResult>;
   rpc(
@@ -281,7 +281,7 @@ export function createEmbedChannelBridge(
   };
 
   const open = async (
-    request: EmbedSessionOpenRequest,
+    request: TowerEmbedOpenRequest,
     signal?: AbortSignal,
   ): Promise<EmbedOpenResult> => {
     const appCid = getAppCid();

@@ -2398,7 +2398,7 @@ describe(
 
       // 3. Session with offline editor (no VFS) + embed proxy tools + quota fallback + stakeholder proxy confirm
       const env = await createV3TestSessionEnv();
-      const { channel } = createMockEmbedChannel((method, params) => {
+      const { channel, sent } = createMockEmbedChannel((method, params) => {
         const p = params as Record<string, unknown>;
         if (method === "open") {
           return Promise.resolve({
@@ -2478,15 +2478,19 @@ describe(
         storage: env.storage,
       });
 
-      // Exercise all embed_* proxy tools with optional fields
+      const cid = env.bpNewCid;
       await quotaSession.query("embed_open", {
         kind: "target",
-        target: "bafy-d1",
-        swarm: "local",
+        target: cid,
         appCid: "bafy-a1",
         newSession: true,
         viewUri: "ui://test",
         readOnly: true,
+      });
+      await quotaSession.query("embed_open", {
+        kind: "target",
+        target: "/deliverables/d1",
+        readOnly: false,
       });
       await quotaSession.query("embed_open", {
         kind: "session",
@@ -2494,6 +2498,36 @@ describe(
         viewUri: "ui://test",
         readOnly: false,
       });
+      await expect(
+        quotaSession.query("embed_open", {
+          kind: "target",
+          target: " ipab://local/deliverables/d1",
+        }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      await expect(
+        quotaSession.query("embed_open", {
+          kind: "target",
+          target: "/deliverables/d1",
+          swarm: "local",
+        }),
+      ).rejects.toThrow(/swarm/);
+      expect(sent.map((message) => message["params"])).toEqual([
+        {
+          kind: "target",
+          target: cid,
+          appCid: "bafy-a1",
+          newSession: true,
+          viewUri: "ui://test",
+          readOnly: true,
+        },
+        { kind: "target", target: "/deliverables/d1", readOnly: true },
+        {
+          kind: "session",
+          sessionId: "s-existing",
+          viewUri: "ui://test",
+          readOnly: true,
+        },
+      ]);
       await quotaSession.query("embed_rpc", {
         embedId: "e-proxy-1",
         payload: {
@@ -2522,16 +2556,32 @@ describe(
         .structuredContent as { focus: FocusState };
       expect(focusL1.focus.layerId).toBe("l1-brief");
 
-      // put_deliverable sameCid + newCid hitting maxInlineFiles quota fallback + optional targetUri/swarm/title
+      // Same CID update, followed by quota fallback for a new CID.
       const snapQ0 = (await quotaSession.query("read_tower", {}))
         .structuredContent as { hash: string };
+      const before = structuredClone(quotaSession.model);
+      const deliverableInput = {
+        expectedModelHash: snapQ0.hash,
+        layerId: "l1-brief",
+        bundleCid: "bafy-d1",
+      };
+      await expect(
+        quotaSession.apply("put_deliverable", {
+          ...deliverableInput,
+          targetUri: "ipab://local/deliverables/d1",
+        }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      await expect(
+        quotaSession.apply("put_deliverable", {
+          ...deliverableInput,
+          swarm: "local",
+        }),
+      ).rejects.toThrow(/swarm/);
+      expect(quotaSession.model).toEqual(before);
       const afterSameD1 = (
         await quotaSession.apply("put_deliverable", {
-          expectedModelHash: snapQ0.hash,
-          layerId: "l1-brief",
-          bundleCid: "bafy-d1",
-          targetUri: "ipab://local/d1",
-          swarm: "local",
+          ...deliverableInput,
+          targetUri: "/deliverables/d1",
           title: "Custom Title",
           updatedBy: "director",
         })
@@ -2603,7 +2653,18 @@ describe(
       });
 
       const savedQuota = await quotaSession.save();
-      expect(savedQuota.status).toBe("saved");
+      if (savedQuota.status !== "saved") {
+        throw new Error(`Expected saved, received ${savedQuota.status}`);
+      }
+      const reopened = await createViewerSession({
+        viewer: quotaEditor,
+        bundleCid: savedQuota.bundleCid,
+        storage: env.storage,
+      });
+      expect(reopened.model.deliverables["l1-brief"]?.targetUri).toBe(
+        "/deliverables/d1",
+      );
+      await reopened.close();
       await quotaSession.close();
 
       // Offline editor (no VFS source at all) can still read_tower, update_blueprint, and save cleanly

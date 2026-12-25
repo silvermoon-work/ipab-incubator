@@ -1,9 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -12,13 +10,10 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as buildEsbuild } from "esbuild";
+import { packAppBundleCar } from "../../../../scripts/lib/build-app-car.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(import.meta.url);
-
-const COMPARE_BUNDLE_TYPE = {
-  contentType: "text/html",
-};
 
 const DISCOVERY_METADATA = {
   version: 1,
@@ -107,33 +102,35 @@ export async function buildCli() {
   });
 }
 
-export async function prebuild() {
-  const output = process.env.IPAB_BUILD_DIR;
-  if (!output) throw new Error("Run prepareApp to provide IPAB_BUILD_DIR.");
-  mkdirSync(output, { recursive: true });
+export async function prebuild(output = process.env.IPAB_BUILD_DIR) {
+  if (!output) throw new Error("Provide IPAB_BUILD_DIR or output directory.");
+  const resources = join(output, "resources");
+  mkdirSync(join(resources, "web"), { recursive: true });
 
   writeFileSync(
-    join(output, "ipab-discovery.v1.json"),
+    join(resources, "ipab-discovery.v1.json"),
     `${JSON.stringify(DISCOVERY_METADATA)}\n`,
     "utf8",
   );
 
   await buildViewer();
   const viewerSource = readVerifiedViewerSource();
-  mkdirSync(join(output, "web"), { recursive: true });
   copyFileSync(
     join(root, "dist", "web", "viewer.js"),
-    join(output, "web", "viewer.js"),
+    join(resources, "web", "viewer.js"),
   );
 
   await buildEsbuild({
     entryPoints: [join(root, "src", "opener", "main.ts")],
-    outfile: join(output, "app.cjs"),
+    outfile: join(output, "app.mjs"),
     platform: "node",
-    format: "cjs",
+    format: "esm",
     target: "node22.20",
     bundle: true,
     minify: true,
+    banner: {
+      js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',
+    },
     define: {
       __IPAB_EVAL_EMBEDDED_VIEWER_JS__: JSON.stringify(viewerSource),
     },
@@ -141,78 +138,24 @@ export async function prebuild() {
 }
 
 export async function buildApp() {
-  await buildViewer();
+  const stageDir = join(root, "dist", "prepared-app");
+  rmSync(stageDir, { recursive: true, force: true });
+  await prebuild(stageDir);
   await buildCli();
 
-  const work = mkdtempSync(join(root, ".ipab-eval-build-"));
-  try {
-    const { prepareApp } = await import("@ipab/cli/devtools");
-    await prepareApp(root, {
-      replace: true,
-      supportedTypes: [COMPARE_BUNDLE_TYPE],
-    });
-
-    const packagedViewerPath = join(
-      root,
-      "dist",
-      "prepared-app",
-      "resources",
-      "web",
-      "viewer.js",
+  const packagedOpener = readFileSync(join(stageDir, "app.mjs"), "utf8");
+  if (
+    !packagedOpener.includes("Source Axis Matrix") ||
+    !packagedOpener.includes("data-focus-key")
+  ) {
+    throw new Error(
+      "Prepared app.mjs does not embed the full interactive Compare viewer bundle.",
     );
-    if (!existsSync(packagedViewerPath)) {
-      throw new Error(
-        `Prepared app is missing required interactive viewer asset: ${packagedViewerPath}`,
-      );
-    }
-    const packagedViewer = readFileSync(packagedViewerPath, "utf8");
-    if (
-      !packagedViewer.includes("Source Axis Matrix") ||
-      !packagedViewer.includes("data-focus-key")
-    ) {
-      throw new Error(
-        "Prepared app viewer.js does not contain the full interactive Compare viewer bundle.",
-      );
-    }
-    const packagedAppCjs = readFileSync(
-      join(root, "dist", "prepared-app", "resources", "app.cjs"),
-      "utf8",
-    );
-    if (
-      !packagedAppCjs.includes("Source Axis Matrix") ||
-      !packagedAppCjs.includes("data-focus-key")
-    ) {
-      throw new Error(
-        "Prepared app.cjs does not embed the full interactive Compare viewer bundle.",
-      );
-    }
-
-    const cli = join(
-      dirname(fileURLToPath(import.meta.resolve("@ipab/cli/package.json"))),
-      "dist",
-      "main.js",
-    );
-    const assemble = spawnSync(
-      process.execPath,
-      [
-        cli,
-        "--state-dir",
-        join(work, "state"),
-        "bundle",
-        "assemble",
-        join(root, "dist", "prepared-app"),
-        "--output",
-        join(root, "dist", "app.car"),
-        "--no-import",
-        "--replace",
-      ],
-      { stdio: "inherit", shell: false },
-    );
-    if (assemble.error) throw assemble.error;
-    if (assemble.status !== 0) {
-      throw new Error(`App CAR assemble failed (${String(assemble.status)})`);
-    }
-  } finally {
-    rmSync(work, { recursive: true, force: true });
   }
+  await packAppBundleCar({
+    stageDir,
+    outCar: join(root, "dist", "app.car"),
+    title: "IPAB Eval Compare Opener",
+    description: DISCOVERY_METADATA.summary,
+  });
 }

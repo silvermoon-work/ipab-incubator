@@ -10,7 +10,7 @@ import { createKernelAppContext } from "./context.js";
 import { exportDocument, openDocument, parseCanonicalCid } from "./opener.js";
 
 export const LOCAL_COPY_NOTICE =
-  "Opening a local copy. Edits are not saved to IPAB or published to the Swarm.";
+  "Opening a local copy. Edits are not saved back to IPAB.";
 
 export interface OfficeOpenerDeps {
   createContext?: typeof createKernelAppContext;

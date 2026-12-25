@@ -1,9 +1,9 @@
 # Weekly Draft Viewer
 
 Private MCP Apps Bundle for one portable contribution draft. Agents edit the
-validated model through `@ipab/viewer-sdk@0.1.0`; the browser is read-only.
-Nothing contacts Weekly, uploads files, or publishes. The body is **plain
-text**, not a claim of Weekly Markdown support.
+validated model through `@ipab/viewer-sdk`; the browser is read-only. Nothing
+contacts Weekly, uploads files, or publishes. The body is **plain text**, not a
+claim of Weekly Markdown support.
 
 ## Build and open
 
@@ -14,29 +14,28 @@ pnpm install
 pnpm exec turbo run build --filter=@ipab/weekly-draft-viewer
 ```
 
-Import the generated CARs, then run with the App CID and content CID:
+Select the local workbench with `IPAB_STATE_DIR`, then register the generated
+CARs from the repository root:
 
 ```powershell
-$app = (pnpm --filter @ipab/weekly-draft-viewer exec ipab --json bundle import .\dist\app.car | ConvertFrom-Json).cid
-$draft = (pnpm --filter @ipab/weekly-draft-viewer exec ipab --json bundle import .\dist\draft.car | ConvertFrom-Json).cid
-pnpm --filter @ipab/weekly-draft-viewer exec ipab exec $app $draft
+ipab app set weekly-draft .\bundles\weekly-draft-viewer\dist\app.car
+ipab fs set /drafts/weekly .\bundles\weekly-draft-viewer\dist\draft.car
+$draft = ipab --json bundle inspect /drafts/weekly | ConvertFrom-Json
+ipab binding set $draft.schemaCid weekly-draft
+ipab exec weekly-draft -- $draft.cid
 ```
 
 The browser displays the draft, attribution, source link, attachments and live
 `revision`, `dirty`, and `confirmedCid` state. There are no editing forms or
-save buttons. Ask an Agent to edit and call `save` for a new content CID. While
-the app is running, independently retain it with
-`ipab --swarm local fs set snapshots/draft CID` (replace `CID` with the saved
-value) if it must survive cancellation or history deletion. Closing the session
-returns the final Bundle through execution history when enabled; closing a tab
-does not finish the MCP session. The Daemon hosts the browser UI; the app opens
-no HTTP port and declares no legacy Web interface. Its offline HTML includes its
-browser code and uses MCP Apps postMessage calls over the zero-port `ipab.mcp`
-channel. Trusted Node app, **not a sandbox**.
+save buttons. Ask an Agent to edit and call `save` for a new content CID. To
+retain it under a local path in the same workbench, run
+`ipab fs set /snapshots/draft SAVED_CID`. Neither operation publishes or submits
+the draft. Closing the browser tab does not stop the MCP session. The App
+provides offline MCP Apps assets, not its own HTTP listener. Trusted Node app,
+**not a sandbox**.
 
-Outputs are `dist/app.car`, `dist/app.source.car`, and a blank `dist/draft.car`.
-Build does not import, retain, register, or publish. Register the content's
-exact type CID to the App CID in a selected Swarm to use `ipab open`.
+Outputs are `dist/app.car` and a blank `dist/draft.car`. Build does not import,
+retain, register, or publish.
 
 ## Format and authoring
 
@@ -57,18 +56,16 @@ Untouched files retain their original links on save.
 
 ## Agent interface
 
-Use the public CLI MCP service (`ipab mcp`) to start or attach to a Daemon
-session. `session_exec` accepts the App CAR path and content CID in `argv`;
-`session_view` displays the `ui://ipab-weekly-draft-viewer/viewer` view. Domain
-tools are available through `session_call`, and browser calls through
-`session_ui_call`; there is no app-owned HTTP MCP endpoint.
+Use a compatible IPAB MCP Apps client to call the active App session's tools and
+display `ui://ipab-weekly-draft-viewer/viewer` when the host exposes it. There
+is no app-owned HTTP MCP endpoint.
 
 - `read_draft`: returns `{draft,hash}` from one snapshot.
 - `update_draft`: `{expectedModelHash,draft}`; queued hash checks reject stale
   writes. Agent-only.
 - `validate_submission`: errors, warnings, Unicode character counts.
 - `prepare_contribution`: working-copy fields and attachment list, no network.
-- `save`: Agent-only checkpoint creation and optional target CAS write-back.
+- `save`: Agent-only creation of a new content Bundle.
 - `load_bundle`: Agent-only `{bundleCid,force?:boolean}` in-place live reload.
   Unsaved edits are protected unless `force: true`.
 - `set_citations`: Agent-only citation and panel control, without changing the
@@ -120,6 +117,3 @@ pnpm --filter @ipab/weekly-draft-viewer typecheck
 pnpm --filter @ipab/weekly-draft-viewer test
 pnpm check
 ```
-
-See [Open App](../../docs/open-app.md) for immutable inputs, exact-type routing,
-snapshot retention and completion semantics.

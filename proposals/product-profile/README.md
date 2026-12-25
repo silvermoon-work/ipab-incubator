@@ -13,28 +13,17 @@ No SSH keys, machine settings, generated App CARs or dependencies are included.
 Open [proposal.md](proposal.md) in your editor's Markdown preview, or read it on
 GitHub. This requires no installation or connection to the author's computer.
 
-## Open with Markdown Reader
+## Open in a local IPAB workbench
 
-With a compatible IPAB CLI already installed and the repository's documented
-Node/pnpm environment prepared, run from the repository root:
-
-```sh
-pnpm install
-pnpm --filter @ipab/markdown-reader build
-ipab --swarm local --json bundle import ./bundles/markdown-reader/dist/app.car
-ipab --swarm local --json bundle import ./proposals/product-profile
-```
-
-Use the `cid` returned by each import, not its `schemaCid`:
+With a compatible IPAB CLI and a Markdown-capable App already installed in your
+selected local workbench (`IPAB_STATE_DIR`), run from the repository root:
 
 ```sh
-ipab --swarm local exec <reader-app-cid> <proposal-content-cid>
+ipab --json bundle import ./proposals/product-profile
 ```
 
-The reader opens in the browser on **your own computer**. Imports do not publish
-to a collaborative Swarm or register an application association. No application
-or content CID from the author's local Store is required.
-
-Building the reader requires the published core dependencies to be available. If
-installation or building fails, Markdown preview remains available; do not
-substitute cross-repository core source paths or weaken checks.
+Use the import result's `cid` (not `schemaCid`) with your installed Markdown
+App's documented invocation. The import neither publishes the proposal nor
+registers an App or binding. This repository does not build a Markdown reader or
+a dedicated Product Profile Viewer; without a compatible App, use the Markdown
+preview above.

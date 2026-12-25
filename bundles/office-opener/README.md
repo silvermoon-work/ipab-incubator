@@ -14,9 +14,9 @@ not the untrusted entry's extension. Each invocation gets its own copy so it
 does not overwrite previous edits. Bundle resource files are not exported.
 
 **This is an external-app launcher, not an editable Open SDK session.** It does
-not parse Office files, wait for the user to finish editing, checkpoint, return
-edited content or publish anything. Successful handoff does not prove that the
-external application rendered the document. Local copies remain after exit,
+not parse Office files, wait for the user to finish editing, checkpoint, save
+edits back to IPAB or publish anything. Successful handoff does not prove that
+the external application rendered the document. Local copies remain after exit,
 including on launch failure; remove them manually when no longer needed. Failed
 exports remove only their own incomplete directory.
 
@@ -64,22 +64,31 @@ pnpm --filter @ipab/office-opener test-coverage
 pnpm check
 ```
 
-Build writes `dist/app.car` and a source CAR without importing into the device
-Store or publishing to a Swarm.
+Build writes `dist/app.car` without importing or publishing it.
 
-## Publish and register explicitly
+## Local registration
+
+From the repository root, select the local workbench with `IPAB_STATE_DIR`:
 
 ```sh
-ipab --json --swarm DAMoE fs set apps/office-opener --source bundles/office-opener/dist/app.car
-ipab --swarm DAMoE binding set TYPE_CID ipab:///apps/office-opener
-ipab --swarm DAMoE binding list
-ipab --swarm DAMoE open CONTENT_CID
+ipab app set office-opener ./bundles/office-opener/dist/app.car
+ipab binding set TYPE_CID office-opener
+ipab binding list
 ```
 
 Repeat `binding set` for the six exact type CIDs computed from the format
 definitions. Existing associations must be reviewed before explicitly replacing
-them; rebuilding or updating the App Name does not update registry CIDs. For raw
-Office files, create a Content Bundle with a manifest whose `entry` points to
-the file and whose `type` points to the appropriate complete type definition. An
-arbitrary Office MIME type plus an extra `schema` field is a different type and
-is deliberately not registered.
+them; updating the registered App does not update existing bindings. To invoke
+with the pinned CLI, use the canonical Bundle CID and explicitly send the
+request to the returned activity:
+
+```sh
+ipab --json exec office-opener -- CONTENT_CID
+ipab session request ACTIVITY_ID '{"op":"office.open"}'
+ipab session suspend ACTIVITY_ID
+```
+
+For raw Office files, create a Content Bundle with a manifest whose `entry`
+points to the file and whose `type` points to the appropriate complete type
+definition. An arbitrary Office MIME type plus an extra `schema` field is a
+different type and is deliberately not registered.

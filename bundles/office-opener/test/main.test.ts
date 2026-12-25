@@ -125,7 +125,7 @@ describe("Office App Kernel ABI 1.0.0 entry", { tags: ["mock"] }, () => {
     expect(first).toEqual({
       ok: true,
       file: "local-document.docx",
-      warning: LOCAL_COPY_NOTICE,
+      warning: "Opening a local copy. Edits are not saved back to IPAB.",
     });
     expect(second).toEqual(first);
     expect(exportDocument).toHaveBeenCalledTimes(1);

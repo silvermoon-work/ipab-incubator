@@ -80,7 +80,7 @@ function makeInspection(
     description: `Desc ${bundleCid}`,
     files: [".bundle.yaml", ".bundle-type.yaml", "entry.json"],
     resolvedAppCid: null,
-    appSource: "swarm_default",
+    appSource: "unresolved",
     ...overrides,
   };
 }
@@ -365,6 +365,42 @@ describe(
       ).toThrow();
     });
 
+    it("rejects retired targets and fields in v3 metadata", () => {
+      for (const [schema, value] of [
+        [
+          blueprintSlotMetaSchema,
+          {
+            kind: "tower-blueprint-meta",
+            version: 3,
+            bundleCid: "bafy-bp",
+            inlined: false,
+          },
+        ],
+        [
+          layerDeliverableMetaSchema,
+          {
+            kind: "tower-layer-meta",
+            version: 3,
+            layerId: "l1",
+            inlined: false,
+            baseRefs: {},
+            consensusEvents: [],
+            feedback: [],
+          },
+        ],
+      ] as const) {
+        expect(
+          schema.parse({ ...value, targetUri: "/tree/target" }).targetUri,
+        ).toBe("/tree/target");
+        expect(() =>
+          schema.parse({ ...value, targetUri: "ipab://local/tree/target" }),
+        ).toThrow(/Unsupported target URI scheme/);
+        expect(() => schema.parse({ ...value, swarm: "local" })).toThrow(
+          /swarm/,
+        );
+      }
+    });
+
     it("loads offline self-contained v3 towers with zero VFS calls, falls back to VFS when inlined=false, and rejects v2 bundles", async () => {
       const bpV1: TowerBlueprint = {
         kind: "tower-blueprint",
@@ -405,6 +441,7 @@ describe(
             activeBundlePath: bpSlotPath,
             bundleCid: materializedBp.cid,
             inlined: true,
+            targetUri: "/blueprints/brief",
           }),
         ],
         ...Object.entries(materializedBp.files).map(
@@ -435,6 +472,7 @@ describe(
         "第一行提示\n第二行提示",
       );
       expect(loadedOffline.blueprintMeta.inlined).toBe(true);
+      expect(loadedOffline.blueprintMeta.targetUri).toBe("/blueprints/brief");
 
       // Even with a VFS spy attached, inlined=true MUST NOT touch external VFS
       const vfsGetSpy = vi.fn(() => Promise.reject(new Error("Must not call")));
@@ -961,20 +999,20 @@ describe(
       expect(l1BpInsp?.resolvedAppCid).toBe("APP_L1_BLUEPRINT");
       expect(l1BpInsp?.appSource).toBe("blueprint");
 
-      // Priority 3: swarm_default -> resolvedAppCid === null
+      // No explicit candidate: leave the default lookup to the host.
       const bpDefaultInsp = await inlineInspector.inspectBlueprintBundle(
         matBp.cid,
         { blueprintMeta: {} },
       );
       expect(bpDefaultInsp.resolvedAppCid).toBeNull();
-      expect(bpDefaultInsp.appSource).toBe("swarm_default");
+      expect(bpDefaultInsp.appSource).toBe("unresolved");
 
       const l2DefaultInsp = await inlineInspector.inspectLayer(bp.layers[1], {
         ...createEmptyLayerMeta("l2-arch"),
         bundleCid: "bafy-d1",
       });
       expect(l2DefaultInsp?.resolvedAppCid).toBeNull();
-      expect(l2DefaultInsp?.appSource).toBe("swarm_default");
+      expect(l2DefaultInsp?.appSource).toBe("unresolved");
 
       // Direct pure resolver checks
       expect(
@@ -986,14 +1024,14 @@ describe(
       });
       expect(resolveBlueprintAppCid({})).toEqual({
         appCid: null,
-        source: "swarm_default",
+        source: "unresolved",
       });
       expect(
         resolveLayerAppCid({ embed: { appCid: "APP_CUSTOM" } }, undefined),
       ).toEqual({ appCid: "APP_CUSTOM", source: "blueprint" });
       expect(resolveLayerAppCid({}, undefined)).toEqual({
         appCid: null,
-        source: "swarm_default",
+        source: "unresolved",
       });
 
       // Legacy v2 path isolation: blueprint/apps/l1-brief MUST be completely ignored
@@ -1397,7 +1435,7 @@ describe(
           reachable: false,
           files: [],
           resolvedAppCid: null,
-          appSource: "swarm_default",
+          appSource: "unresolved",
           error: "Offline block missing",
         },
       });
@@ -1428,7 +1466,7 @@ describe(
           reachable: false,
           files: [],
           resolvedAppCid: null,
-          appSource: "swarm_default",
+          appSource: "unresolved",
         },
       });
       expect(reduced2.layers[1]?.signals[0]?.detail).toContain(

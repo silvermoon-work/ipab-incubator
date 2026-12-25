@@ -31,11 +31,18 @@ pnpm check
 
 ### IPAB compatibility
 
-The workspace catalog pins the Kernel ABI 1.0.0 core packages: `@ipab/kernel`
-`0.3.0`, `@ipab/kernel-client` `0.2.0`, `@ipab/app-sdk` `0.2.0`,
-`@ipab/mcp-apps-sdk` `0.2.0`, `@ipab/web-app-sdk` `0.2.0`, `@ipab/viewer-sdk`
-`0.3.0`, `@ipab/bundle` `0.2.0`, `@ipab/bundle-builder` `0.2.0`, and `@ipab/cli`
-`0.1.0`.
+The [workspace catalog](pnpm-workspace.yaml) pins Kernel ABI 1.0.0 tooling:
+`@ipab/kernel` `0.3.1-rc.0`, `@ipab/kernel-client` `0.3.0`, `@ipab/app-protocol`
+and `@ipab/viewer-sdk` `0.3.0-rc.0`, the App, MCP Apps and Web App SDKs
+`0.2.0-rc.0`, and the direct `@ipab/bundle` and `@ipab/bundle-builder`
+dependencies `0.2.0`. The single-tree `@ipab/cli` `0.3.0-rc.0` brings its own
+host and Bundle tooling.
+
+For local operations select the workbench with `IPAB_STATE_DIR` or the CLI
+global `--state-dir` option. Use single-tree paths to store or look up content.
+The pinned CLI's `open` does not pass the content CID in App arguments; launch
+these Apps with `ipab exec APP -- CONTENT_CID`. Authority URIs are not workbench
+selectors or aliases for paths.
 
 The migrated App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` +
 `KernelClient`). Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`,

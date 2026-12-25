@@ -5,7 +5,6 @@ import type {
   EmbedEventsResponse,
   EmbedRpcRequest,
   EmbedRpcResponse,
-  EmbedSessionOpenRequest,
 } from "@ipab/mcp-apps-sdk/view";
 import type {
   CallToolResult,
@@ -27,6 +26,7 @@ import {
   type FocusState,
   type LayerDeliverableMeta,
   type TowerBlueprint,
+  type TowerEmbedOpenRequest,
   type TowerModel,
   type TowerProjectEntry,
 } from "../shared/model.js";
@@ -48,7 +48,7 @@ export interface TowerSnapshot {
 }
 
 export interface TowerEmbedTransportClient {
-  embedOpen(request: EmbedSessionOpenRequest): Promise<EmbedOpenResult>;
+  embedOpen(request: TowerEmbedOpenRequest): Promise<EmbedOpenResult>;
   embedRpc(request: EmbedRpcRequest): Promise<EmbedRpcResponse>;
   embedEvents(request: EmbedEventsRequest): Promise<EmbedEventsResponse>;
   embedDetach(request: EmbedDetachRequest): Promise<EmbedDetachResult>;

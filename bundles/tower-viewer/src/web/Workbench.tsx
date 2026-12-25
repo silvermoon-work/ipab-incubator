@@ -306,7 +306,7 @@ export function Workbench({
                 appSource={
                   blueprint
                     ? snapshot.blueprintInspection.appSource
-                    : (inspection?.appSource ?? "swarm_default")
+                    : (inspection?.appSource ?? "unresolved")
                 }
                 {...(layer?.layer.embed?.viewUri
                   ? { viewUri: layer.layer.embed.viewUri }

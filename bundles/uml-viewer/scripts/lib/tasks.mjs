@@ -220,7 +220,6 @@ export async function buildApp() {
         sampleDir,
         "--output",
         join(samplesOutDir, "order-checkout.car"),
-        "--no-import",
         "--replace",
       ],
       { stdio: "inherit", shell: false },

@@ -73,10 +73,12 @@ offline in Docker and requires no token.
 
 ## IPAB Opener
 
-- `src/opener/main.ts` / `src/opener/opener.ts`: `@ipab/app-sdk` `open`
-  entrypoint that verifies the requested `Compare` Bundle CID, schema CID, and
-  entry path, consumes runtime `ReadableStream<Uint8Array>` files under a strict
-  byte cap, validates packaged JSON manifests, and renders trusted local viewer
+- The build prepares and packs `dist/app.car` offline. A Kernel ABI client
+  starts the App with the exact Compare Bundle CID as its sole business argument
+  and sends `{"op":"compare.open"}`. The pinned CLI does not dispatch that
+  request automatically. The App verifies the Bundle CID, schema CID, and entry
+  path, consumes runtime `ReadableStream<Uint8Array>` files under a strict byte
+  cap, validates packaged JSON manifests, and renders trusted local viewer
   assets before launching the browser.
 
 ## Scenario Bundle Conventions

@@ -7,8 +7,8 @@ ready-to-publish Order Checkout sample content Bundle.
 
 ## Overview
 
-- **Zero-port `ipab.mcp` channel**: Runs inside the IPAB Daemon and serves an
-  offline multi-file React + React Flow + ELK + SVG view from `resources/mcp/`.
+- **Kernel MCP transport**: Runs as an IPAB Kernel App and provides an offline
+  multi-file React + React Flow + ELK + SVG view from `resources/mcp/`.
 - **Read-only interactive View + bidirectional Citations + Agent-only write
   boundary**: Uses `defineViewer`, `runViewer`, and `bootViewer`. The browser
   View renders a pure read-only UML Studio workspace with live `revision` /
@@ -82,6 +82,20 @@ Running `pnpm --filter @ipab/uml-viewer build` generates:
 - `dist/samples/order-checkout.car` — the multi-diagram Order Checkout System
   content Bundle (5 shared entities, 5 events, State Diagram + Sequence Diagram
   with cross-diagram `triggersTransition` and `stateRef` links)
+
+Select the local workbench with `IPAB_STATE_DIR`. From the repository root:
+
+```sh
+ipab app set uml ./bundles/uml-viewer/dist/app.car
+ipab fs set /examples/order-checkout ./bundles/uml-viewer/dist/samples/order-checkout.car
+ipab --json bundle inspect /examples/order-checkout
+ipab binding set UML_SCHEMA_CID uml
+ipab exec uml -- CONTENT_CID
+```
+
+Use `schemaCid` as `UML_SCHEMA_CID` and `cid` as `CONTENT_CID` from the
+inspection. Agent `save` returns a content CID; it does not publish or move the
+sample path.
 
 ## Build & Test
 

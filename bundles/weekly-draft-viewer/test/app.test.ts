@@ -49,6 +49,10 @@ describe("Weekly Draft Viewer CAR", { tags: ["release-e2e"] }, () => {
       expect(view.mimeType).toBe("text/html;profile=mcp-app");
       expect(view._meta?.ui.assetEntry).toBe("resources/mcp/index.html");
       expect(view.text).toContain("Weekly Draft Viewer");
+      expect(view.text).toContain(
+        "Saving a snapshot does not publish or submit it.",
+      );
+      expect(view.text).not.toContain("--swarm");
       expect(view.text).toContain('<script src="draft.js" defer></script>');
 
       const read = z

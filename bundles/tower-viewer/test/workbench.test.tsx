@@ -284,7 +284,7 @@ function makeFrame() {
     targetLabel: "L1",
     bundleCid: "deliverable-1",
     resolvedAppCid: null,
-    appSource: "swarm_default",
+    appSource: "unresolved",
     readOnly: true,
     viewportHeight: 720,
     embedAvailable: true,
@@ -1013,7 +1013,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
         ?.getAttribute("data-ipab-excerpt"),
     ).toBe("Preview description");
     expect(container.textContent).toContain(
-      "ipab open deliverable-1 --app app-note",
+      "ipab exec app-note -- deliverable-1",
     );
     expect(container.textContent).not.toContain("IPAB_SESSION_EMBED_ALLOWLIST");
     const writeText = vi.fn(() => Promise.resolve());
@@ -1137,7 +1137,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
             actualSchemaCid: item.expectedSchemaCid!,
             files: [],
             resolvedAppCid: null,
-            appSource: "swarm_default" as const,
+            appSource: "unresolved" as const,
           },
         ]),
       ),

@@ -1,5 +1,35 @@
 import { z } from "zod";
 
+export const singleTreeTargetSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (target) =>
+      !/^ipab:/i.test(target) &&
+      (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target) ||
+        target.startsWith("ipfs://")),
+    "Unsupported target URI scheme. Use a single-tree path, CID, or ipfs:// CID reference.",
+  );
+
+export const embedOpenInputSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("target"),
+    target: singleTreeTargetSchema,
+    appCid: z.string().min(1).nullable().optional(),
+    newSession: z.boolean().optional(),
+    viewUri: z.string().min(1).nullable().optional(),
+    readOnly: z.boolean().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("session"),
+    sessionId: z.string().min(1),
+    viewUri: z.string().min(1).nullable().optional(),
+    readOnly: z.boolean().optional(),
+  }),
+]);
+export type TowerEmbedOpenRequest = z.infer<typeof embedOpenInputSchema>;
+
 export const consensusLevelSchema = z.enum([
   "supervisor",
   "director",
@@ -97,8 +127,7 @@ export const blueprintSlotMetaSchema = z
     bundleCid: z.string().min(1),
     inlined: z.boolean(),
     editorAppCid: z.string().min(1).optional(),
-    targetUri: z.string().min(1).optional(),
-    swarm: z.string().min(1).optional(),
+    targetUri: singleTreeTargetSchema.optional(),
     updatedAt: z.string().min(1).optional(),
     updatedBy: z.enum(["director", "supervisor", "embedded_app"]).optional(),
   })
@@ -156,8 +185,7 @@ export const layerDeliverableMetaSchema = z
     activeBundlePath: z.string().min(1).optional(),
     bundleCid: z.string().min(1).optional(),
     inlined: z.boolean(),
-    targetUri: z.string().min(1).optional(),
-    swarm: z.string().min(1).optional(),
+    targetUri: singleTreeTargetSchema.optional(),
     title: z.string().min(1).max(200).optional(),
     baseRefs: z.record(z.string(), z.string()),
     updatedAt: z.string().min(1).optional(),
@@ -249,7 +277,7 @@ export const deliverableInspectionSchema = z
     files: z.array(z.string()),
     inlinedAppCid: z.string().min(1).optional(),
     resolvedAppCid: z.string().min(1).nullable(),
-    appSource: z.enum(["inline", "blueprint", "swarm_default"]),
+    appSource: z.enum(["inline", "blueprint", "unresolved"]),
     error: z.string().optional(),
   })
   .strict();
@@ -267,7 +295,7 @@ export const blueprintInspectionSchema = z
     files: z.array(z.string()),
     inlinedAppCid: z.string().min(1).optional(),
     resolvedAppCid: z.string().min(1).nullable(),
-    appSource: z.enum(["inline", "blueprint_meta", "swarm_default"]),
+    appSource: z.enum(["inline", "blueprint_meta", "unresolved"]),
     error: z.string().optional(),
   })
   .strict();
@@ -306,7 +334,7 @@ export function resolveLayerAppCid(
   inlineAppCid?: string,
 ): {
   readonly appCid: string | null;
-  readonly source: "inline" | "blueprint" | "swarm_default";
+  readonly source: "inline" | "blueprint" | "unresolved";
 } {
   if (inlineAppCid) {
     return { appCid: inlineAppCid, source: "inline" };
@@ -315,7 +343,7 @@ export function resolveLayerAppCid(
   if (configured) {
     return { appCid: configured, source: "blueprint" };
   }
-  return { appCid: null, source: "swarm_default" };
+  return { appCid: null, source: "unresolved" };
 }
 
 export function resolveBlueprintAppCid(
@@ -323,7 +351,7 @@ export function resolveBlueprintAppCid(
   inlineBlueprintAppCid?: string,
 ): {
   readonly appCid: string | null;
-  readonly source: "inline" | "blueprint_meta" | "swarm_default";
+  readonly source: "inline" | "blueprint_meta" | "unresolved";
 } {
   if (inlineBlueprintAppCid) {
     return { appCid: inlineBlueprintAppCid, source: "inline" };
@@ -332,7 +360,7 @@ export function resolveBlueprintAppCid(
   if (configured) {
     return { appCid: configured, source: "blueprint_meta" };
   }
-  return { appCid: null, source: "swarm_default" };
+  return { appCid: null, source: "unresolved" };
 }
 
 export function buildBlueprintPreviewDescription(

@@ -27,7 +27,7 @@ export type HostBridgeFactory = (
 ) => EmbeddedSessionHostBridge;
 
 export type AppSourceKind =
-  "inline" | "blueprint" | "blueprint_meta" | "swarm_default";
+  "inline" | "blueprint" | "blueprint_meta" | "unresolved";
 
 export interface EmbeddedSessionFrameProps {
   readonly slotKey: EmbedSlotKey;
@@ -76,7 +76,7 @@ export const APP_SOURCE_LABEL: Readonly<Record<AppSourceKind, string>> = {
   inline: "内联",
   blueprint: "蓝图指定",
   blueprint_meta: "蓝图指定",
-  swarm_default: "Swarm 默认",
+  unresolved: "未解析",
 };
 
 export function buildFullscreenControlParams(
@@ -105,8 +105,8 @@ export function describeEmbedError(
         title: "未找到绑定的 IPAB App",
         detail:
           targetKind === "blueprint"
-            ? "当前项目既未在 apps/blueprint/ 内联 Blueprint Viewer，也未配置 Swarm 默认绑定，已切换为只读结构摘要视图。"
-            : "当前层既未在 apps/layers/<layerId>/ 内联 App，也未配置蓝图或 Swarm 默认 Schema 绑定，无法自动内嵌打开。",
+            ? "没有可用于此蓝图的 App，已切换为只读结构摘要视图。"
+            : "没有可用于此层交付件的 App，无法自动内嵌打开。",
       };
     case "EMBED_FORBIDDEN":
       return {
@@ -258,8 +258,8 @@ export function EmbeddedSessionFrame({
   const effectivePreview =
     previewCard ?? deliverableInspection?.preview ?? null;
   const openCommand = resolvedAppCid
-    ? `ipab open ${bundleCid} --app ${resolvedAppCid}`
-    : `ipab open ${bundleCid}`;
+    ? `ipab exec ${resolvedAppCid} -- ${bundleCid}`
+    : `ipab binding resolve ${bundleCid}`;
 
   // Hot-update fullscreen height on window.resize without reopening child session
   useEffect(() => {
@@ -646,7 +646,7 @@ export function EmbeddedSessionFrame({
                   </dd>
                   <dt>解析 App</dt>
                   <dd>
-                    <code>{resolvedAppCid ?? "Swarm 默认绑定"}</code>
+                    <code>{resolvedAppCid ?? "由宿主尝试按绑定解析"}</code>
                     <span className="source-pill">
                       {APP_SOURCE_LABEL[appSource]}
                     </span>
@@ -773,7 +773,7 @@ export function EmbeddedSessionFrame({
                   </dd>
                   <dt>解析 App CID</dt>
                   <dd>
-                    <code>{resolvedAppCid ?? "Swarm 默认绑定"}</code>
+                    <code>{resolvedAppCid ?? "由宿主尝试按绑定解析"}</code>
                     <span className="source-pill">
                       {APP_SOURCE_LABEL[appSource]}
                     </span>
@@ -805,7 +805,9 @@ export function EmbeddedSessionFrame({
             )}
 
             <div className="fallback-command-box">
-              <span className="fallback-section-label">独立打开命令</span>
+              <span className="fallback-section-label">
+                {resolvedAppCid ? "独立打开命令" : "查找绑定的 App"}
+              </span>
               <div className="copy-code-row">
                 <pre
                   className="copy-code-block"

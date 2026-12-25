@@ -7,6 +7,7 @@ import {
   blueprintLayerSchema,
   consensusLevelSchema,
   createEmptyLayerMeta,
+  embedOpenInputSchema,
   extractSlotFromActivePath,
   focusStateSchema,
   hashLayerPrompt,
@@ -16,6 +17,7 @@ import {
   resolveBlueprintAppCid,
   resolveLayerAppCid,
   shortCid,
+  singleTreeTargetSchema,
   towerBlueprintSchema,
   towerModelSchema,
   type BlueprintInspection,
@@ -63,28 +65,6 @@ export const readLayerPreviewInputSchema = z
   })
   .strict();
 
-export const embedOpenInputSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("target"),
-      target: z.string().min(1),
-      swarm: z.string().min(1).nullable().optional(),
-      appCid: z.string().min(1).nullable().optional(),
-      newSession: z.boolean().optional(),
-      viewUri: z.string().min(1).nullable().optional(),
-      readOnly: z.boolean().optional(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("session"),
-      sessionId: z.string().min(1),
-      viewUri: z.string().min(1).nullable().optional(),
-      readOnly: z.boolean().optional(),
-    })
-    .strict(),
-]);
-
 export const embedRpcInputSchema = z
   .object({
     embedId: z.string().min(1),
@@ -120,8 +100,7 @@ export const putDeliverableInputSchema = z
     expectedModelHash: z.string().min(1),
     layerId: layerIdSchema,
     bundleCid: z.string().min(1),
-    targetUri: z.string().min(1).optional(),
-    swarm: z.string().min(1).optional(),
+    targetUri: singleTreeTargetSchema.optional(),
     title: z.string().min(1).max(200).optional(),
     updatedBy: z
       .enum(["director", "supervisor", "worker", "embedded_app"])
@@ -511,7 +490,7 @@ export function createTowerViewer(
           ? resolveLayerAppCid(layer, inlineAppCid)
           : inlineAppCid
             ? { appCid: inlineAppCid, source: "inline" as const }
-            : { appCid: null, source: "swarm_default" as const };
+            : { appCid: null, source: "unresolved" as const };
         result[layerId] = {
           bundleCid: meta.bundleCid,
           reachable: false,
@@ -735,40 +714,11 @@ export function createTowerViewer(
       },
       embed_open: {
         description:
-          "Open an Embedded App Session over ipab.embed/v1 for a deliverable or Blueprint Bundle CID (or return structured capability_not_granted / error details for UI fallback).",
+          "Open an Embedded App Session over ipab.embed/v1 by single-tree path or CID, or attach by session ID. Returns structured capability or error details for UI fallback.",
         input: embedOpenInputSchema,
         execute: async (_model, input, ctx) => {
-          const req =
-            input.kind === "target"
-              ? {
-                  kind: "target" as const,
-                  target: input.target,
-                  ...(input.swarm !== undefined ? { swarm: input.swarm } : {}),
-                  ...(input.appCid !== undefined
-                    ? { appCid: input.appCid }
-                    : {}),
-                  ...(input.newSession !== undefined
-                    ? { newSession: input.newSession }
-                    : {}),
-                  ...(input.viewUri !== undefined
-                    ? { viewUri: input.viewUri }
-                    : {}),
-                  ...(input.readOnly !== undefined
-                    ? { readOnly: input.readOnly }
-                    : {}),
-                }
-              : {
-                  kind: "session" as const,
-                  sessionId: input.sessionId,
-                  ...(input.viewUri !== undefined
-                    ? { viewUri: input.viewUri }
-                    : {}),
-                  ...(input.readOnly !== undefined
-                    ? { readOnly: input.readOnly }
-                    : {}),
-                };
           const result = await embedBridge.open(
-            { ...req, readOnly: true },
+            { ...input, readOnly: true },
             ctx.signal,
           );
           return okResult({ ...result });
@@ -907,7 +857,6 @@ export function createTowerViewer(
             ...(input.targetUri !== undefined
               ? { targetUri: input.targetUri }
               : {}),
-            ...(input.swarm !== undefined ? { swarm: input.swarm } : {}),
             ...(input.title !== undefined ? { title: input.title } : {}),
             baseRefs,
             updatedAt: now().toISOString(),
@@ -1020,7 +969,7 @@ export function createTowerViewer(
       },
       refresh_deliverables: {
         description:
-          "Force-refresh cached Bundle inspections (exact Schema CID & Card Preview) for one layer, the Blueprint Bundle, or all Bundles, e.g. after Swarm sync makes previously unreachable CIDs available.",
+          "Force-refresh cached Bundle inspections (exact Schema CID & Card Preview) for one layer, the Blueprint Bundle, or all Bundles, e.g. after importing a previously unavailable Bundle.",
         input: refreshDeliverablesInputSchema,
         async apply(prev, input, { signal }) {
           if (input.layerId) {

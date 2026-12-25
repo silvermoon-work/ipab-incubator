@@ -19,6 +19,7 @@
     "test-coverage": "node scripts/test-coverage.mjs"
   },
   "dependencies": {
+    "@ipab/app-sdk": "catalog:",
     "@ipab/bundle": "catalog:",
     "@ipab/bundle-builder": "catalog:",
     "ipfs-unixfs-importer": "17.1.1",

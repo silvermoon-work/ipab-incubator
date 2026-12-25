@@ -47,7 +47,6 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
               rendered,
               "--output",
               join(work.root, "new-bug.car"),
-              "--no-import",
             ]),
           );
         const inspected = await work.inspectBundle(inputCid);

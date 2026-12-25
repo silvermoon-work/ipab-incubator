@@ -147,7 +147,6 @@ export async function buildApp() {
           input,
           "--output",
           join(root, "dist", `${name}.car`),
-          "--no-import",
           "--replace",
         ],
         { stdio: "inherit", shell: false },

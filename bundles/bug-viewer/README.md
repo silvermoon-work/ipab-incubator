@@ -2,8 +2,8 @@
 
 A private Viewer with Agent-only editing for portable Bug reports. The exact
 complete type is defined in [schemas/bug.json](schemas/bug.json). No npm
-publication, automatic Swarm writes, external media hosting or issue-tracker
-integration is involved.
+publication, automatic tree-path updates, external media hosting or
+issue-tracker integration is involved.
 
 ## Contract
 
@@ -66,16 +66,16 @@ image/video playback without granting remote network access. Playback is loaded
 on demand, has no autoplay and reports unsupported formats. Agents supply
 accessible descriptions; stored paths use SHA-256 names.
 
-## Use in a Swarm
+## Open in a local workbench
 
-After explicit publication and registration (below), with the target Swarm
-selected:
+From the repository root, select the local workbench with `IPAB_STATE_DIR`.
+After registering the App and binding the exact type (below), open the sample:
 
 ```sh
-ipab template render bug "Draft disappears" -o ./my-bug
-ipab bundle build ./my-bug
-ipab open CONTENT_CID
+ipab exec bug -- CONTENT_CID
 ```
+
+Use `cid` from `ipab --json bundle inspect /examples/bug` as `CONTENT_CID`.
 
 The browser is read-only: it renders title, product/version, priority, severity,
 environment, ordered steps, expected/actual results and image/video evidence. It
@@ -102,11 +102,9 @@ dirty state. Highlights and the dock sit above the sticky header (z-index
 10/20/30 for header/overlay/dock). Live rendering resynchronizes DOM citations;
 unmount disposes selection listeners and media URLs without closing the session.
 
-No automatic publication or Name update occurs. A checkpoint is retained only
-while the execution lives; explicitly retain it under a local Swarm path before
-closing if needed, for example `ipab --swarm local fs set snapshots/bug CID`.
-Finish retention follows enabled execution history. Cancel, closing a tab and
-terminating the process are not Finish. Input Bundles remain unchanged;
+Saving returns a new content CID without publishing or moving a tree path.
+Explicitly retain it in the same workbench if needed:
+`ipab fs set /snapshots/bug SAVED_CID`. Input Bundles remain unchanged;
 unmodified resources/metadata retain their original links. Removed media can
 remain as unreferenced files because the Viewer SDK patch API preserves other
 files. Do not treat removal from a report as erasure of published historical
@@ -123,35 +121,35 @@ npx prettier --check bundles/bug-viewer
 pnpm --filter @ipab/bug-viewer test-coverage
 ```
 
-Build creates `dist/app.car`, `dist/app.source.car`, `dist/bug-example.car`,
-`dist/bug-template.car` and `dist/bug-contract.car`, without importing into the
-device Store. The template and example get the authoritative type directly from
-the App schema, not a parallel hand-maintained definition. The template uses the
-standard exact Template type. App support is derived from its Viewer codecs.
+Build creates `dist/app.car`, `dist/bug-example.car`, `dist/bug-template.car`
+and `dist/bug-contract.car`, without importing into the device Store. The
+template and example get the authoritative type directly from the App schema,
+not a parallel hand-maintained definition. The template uses the standard exact
+Template type. App support is derived from its Viewer codecs.
 
-Authorized operators can explicitly publish and register:
+In the selected local workbench:
 
 ```sh
-ipab --swarm DAMoE fs set apps/bug --source ./bundles/bug-viewer/dist/app.car
-ipab --swarm DAMoE fs publish types/bug ./bundles/bug-viewer/dist/bug-contract.car
-ipab --swarm DAMoE template set bug ./bundles/bug-viewer/dist/bug-template.car
-ipab --swarm DAMoE fs publish examples/bug ./bundles/bug-viewer/dist/bug-example.car
-ipab binding set BUG_TYPE_CID APP_CID --swarm DAMoE
+ipab app set bug ./bundles/bug-viewer/dist/app.car
+ipab fs set /types/bug ./bundles/bug-viewer/dist/bug-contract.car
+ipab fs set /examples/bug ./bundles/bug-viewer/dist/bug-example.car
+ipab --json bundle inspect /examples/bug
+ipab binding set BUG_TYPE_CID bug
 ```
 
-Use the Swarm's configured template prefix if it differs from `ipab/template`.
-Inspect the example to get its exact Bug type CID; the `types/bug` content CID
-identifies the documentation Bundle, **not** the Bug type itself. Occupied Names
-require inspecting the current target and explicit `--expect OLD_TARGET_CID`; do
-not blindly overwrite existing content.
+Use `schemaCid` from the example inspection as `BUG_TYPE_CID`. The `/types/bug`
+content CID identifies the documentation Bundle, **not** the Bug type. Inspect
+occupied paths and bindings before using `--expect OLD_TARGET_CID`. These are
+local writes, not publication. The template CAR is still a build artifact; this
+CLI does not provide `template set` or `template render`.
 
-The App uses `defineViewer` / `runViewer` from `@ipab/viewer-sdk@0.1.0` over the
-zero-port `ipab.mcp` channel, with no application HTTP listener, stdout
-descriptor or generic filesystem/CID proxy. Its offline `resources/mcp` view
-assets are hosted by the Daemon. `read_bug` and `read_media` are read-only
-queries with visibility `["model", "app"]`. `update_bug`, `attach_media`,
-`save`, `load_bundle` and `set_citations` have visibility `["model"]`: the
-browser cannot invoke writes. `session_state`, `close` and `session_suspend` are
-SDK-managed app-only lifecycle tools. The browser boots with `bootViewer` and
-mounts `mountViewerSelection` from `@ipab/viewer-sdk/view`; no legacy SDK
-compatibility layer remains. Trusted Node execution is not a sandbox.
+The App uses `defineViewer` / `runViewer` from `@ipab/viewer-sdk` over Kernel
+MCP transport, with no application HTTP listener or generic filesystem/CID
+proxy. Its offline view assets are under `resources/mcp`. `read_bug` and
+`read_media` are read-only queries with visibility `["model", "app"]`.
+`update_bug`, `attach_media`, `save`, `load_bundle` and `set_citations` have
+visibility `["model"]`: the browser cannot invoke writes. `session_state`,
+`close` and `session_suspend` are SDK-managed app-only lifecycle tools. The
+browser boots with `bootViewer` and mounts `mountViewerSelection` from
+`@ipab/viewer-sdk/view`; no legacy SDK compatibility layer remains. Trusted Node
+execution is not a sandbox.

@@ -1,8 +1,12 @@
 import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { decodePayloadBytes, encodePayloadBytes } from "@ipab/app-sdk";
 import { encodeSchema } from "@ipab/bundle";
+import { KernelClient } from "@ipab/kernel-client";
 import { JSDOM } from "jsdom";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { mcpFixture } from "../../../test/mcp-fixture.js";
 import {
   formatBundleManifestYaml,
   formatBundleTypeYaml,
@@ -11,6 +15,7 @@ import {
 } from "../src/bundle.js";
 import { executeCompare, resolveViewerScript } from "../src/compare/pack.js";
 import { EXIT_OK, EXIT_REGRESSION, EXIT_USAGE } from "../src/errors.js";
+import { createCompareOpenerApp } from "../src/opener/main.js";
 import { openCompareBundle } from "../src/opener/opener.js";
 import { executeRun } from "../src/run/driver.js";
 import { executeScore } from "../src/score/host.js";
@@ -73,6 +78,29 @@ afterAll(async () => {
     await rm(workDir, { recursive: true, force: true });
   }
 });
+
+it(
+  "starts the packed Compare Opener on a real Kernel and rejects a legacy target before opening",
+  { tags: ["release-e2e"], timeout: 60_000 },
+  async () => {
+    const fixture = await mcpFixture();
+    try {
+      const session = await fixture.startRawSession(
+        join(ROOT, "dist", "app.car"),
+        ["ipab://local/compare"],
+      );
+      await expect(
+        session.requestJson({ op: "compare.open" }),
+      ).rejects.toThrow();
+      expect((await session.waitForExit()).process.state).toMatchObject({
+        kind: "exited",
+        exit: { kind: "code", code: 1 },
+      });
+    } finally {
+      await fixture.close();
+    }
+  },
+);
 
 describe(
   "compare bundle, regression gate, and self-contained offline Web App (T16–T21)",
@@ -199,39 +227,75 @@ describe(
         const compareSchemaCid = (
           await encodeSchema({ contentType: BUNDLE_CONTENT_TYPES.compare })
         ).cid.toString();
-        const launchedPaths: string[] = [];
-        const opened = await openCompareBundle(
-          {
-            inspectBundle: (cid) =>
-              Promise.resolve({
-                cid,
-                schemaCid: compareSchemaCid,
-                entry: BUNDLE_ENTRIES.compare,
-                files: [
-                  "compare.json",
-                  "index.html",
-                  "viewer.js",
-                  "viewer.css",
-                ],
-              }),
-            readFile: async (_cid, filePath) =>
-              bytesToStream(
-                new Uint8Array(await readFile(join(relocatedDir, filePath))),
-              ),
-          },
-          cmpReg.cid,
-          {
-            baseDir: join(workDir, "opener-out"),
-            launchBrowser: (targetPath) => {
-              launchedPaths.push(targetPath);
-              return Promise.resolve();
+        const client = new KernelClient({ stateDir: workDir });
+        const inspect = vi.spyOn(client.content, "inspect").mockResolvedValue({
+          rootCid: cmpReg.cid,
+          cid: cmpReg.cid,
+          node: {
+            kind: "bundle",
+            tid: compareSchemaCid,
+            entries: "0",
+            manifestCid: cmpReg.cid,
+            manifest: {
+              title: "Compare",
+              description: "",
+              type: ".bundle-type.yaml",
+              entry: BUNDLE_ENTRIES.compare,
+              preview: null,
             },
           },
+        });
+        vi.spyOn(client, "downloadFile").mockImplementation(
+          async ({ target }) => {
+            const bytes = await readFile(
+              join(relocatedDir, target.path.slice(1)),
+            );
+            return {
+              status: 200,
+              rootCid: cmpReg.cid,
+              nodeCid: cmpReg.cid,
+              etag: cmpReg.cid,
+              acceptRanges: "bytes",
+              contentLength: bytes.length,
+              contentRange: null,
+              stream: Readable.from([bytes]),
+            };
+          },
         );
-        expect(opened.cid).toBe(cmpReg.cid);
-        expect(launchedPaths).toHaveLength(1);
-        expect(launchedPaths[0]).toBe(opened.entryPath);
-        const openedHtml = await readFile(opened.entryPath, "utf8");
+        const launchBrowser = vi
+          .fn<(file: string) => Promise<void>>()
+          .mockResolvedValue(undefined);
+        const app = createCompareOpenerApp({
+          baseDir: join(workDir, "opener-out"),
+          launchBrowser,
+        });
+        const signal = new AbortController().signal;
+        const ctx = {
+          client,
+          signal,
+          argv: [cmpReg.cid],
+          emit: () => Promise.resolve(),
+        };
+        const request = (body: object) =>
+          encodePayloadBytes(new TextEncoder().encode(JSON.stringify(body)));
+        await expect(
+          app.request(ctx, request({ op: "compare.open", cid: cmpOk.cid })),
+        ).rejects.toThrow();
+        expect(inspect).not.toHaveBeenCalled();
+        const body = request({ op: "compare.open" });
+        const reply = await app.request(ctx, body);
+        expect(await app.request(ctx, body)).toEqual(reply);
+        expect(inspect).toHaveBeenCalledExactlyOnceWith(
+          {
+            target: { root: cmpReg.cid, path: "/" },
+          },
+          { signal },
+        );
+        const { file } = JSON.parse(
+          new TextDecoder().decode(decodePayloadBytes(reply)),
+        ) as { file: string };
+        expect(launchBrowser).toHaveBeenCalledExactlyOnceWith(file);
+        const openedHtml = await readFile(file, "utf8");
         expect(openedHtml).toContain("IPAB Eval Compare");
 
         // Opener rejects wrong schemaCid (#12)
