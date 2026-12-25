@@ -18,6 +18,7 @@ import {
   resolveLayerAppCid,
   shortCid,
   singleTreeTargetSchema,
+  targetCidSchema,
   towerBlueprintSchema,
   towerModelSchema,
   type BlueprintInspection,
@@ -61,7 +62,7 @@ export const readLayerInputSchema = z
 
 export const readLayerPreviewInputSchema = z
   .object({
-    bundleCid: z.string().min(1),
+    bundleCid: targetCidSchema,
   })
   .strict();
 
@@ -99,7 +100,7 @@ export const putDeliverableInputSchema = z
   .object({
     expectedModelHash: z.string().min(1),
     layerId: layerIdSchema,
-    bundleCid: z.string().min(1),
+    bundleCid: targetCidSchema,
     targetUri: singleTreeTargetSchema.optional(),
     title: z.string().min(1).max(200).optional(),
     updatedBy: z
@@ -112,7 +113,7 @@ export const putDeliverableInputSchema = z
 export const putBlueprintInputSchema = z
   .object({
     expectedModelHash: z.string().min(1),
-    bundleCid: z.string().min(1),
+    bundleCid: targetCidSchema,
     updatedBy: z
       .enum(["director", "supervisor", "embedded_app"])
       .default("embedded_app"),

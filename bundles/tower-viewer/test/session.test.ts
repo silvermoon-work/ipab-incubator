@@ -46,6 +46,7 @@ import {
 } from "../src/shared/blueprint-bundle.js";
 import {
   createEmptyLayerMeta,
+  hashTowerModel,
   type BlueprintInspection,
   type BlueprintLayer,
   type BlueprintSlotMeta,
@@ -1253,6 +1254,7 @@ describe(
       return {
         editor,
         inspector,
+        vfs,
         storage,
         snapshots,
         bpNewCid: matNewBp.cid,
@@ -1261,6 +1263,67 @@ describe(
         },
       };
     }
+
+    it("rejects retired URI targets before reads or saves but retains unreachable deliverable CIDs", async () => {
+      const env = await createV3TestSessionEnv();
+      const session = await createViewerSession({
+        viewer: env.editor,
+        bundleCid: "bafy-tower-init",
+        storage: env.storage,
+      });
+      const readTarget = vi.spyOn(env.vfs, "get");
+      const persist = vi.spyOn(env.storage, "save");
+      const before = structuredClone(session.model);
+      const expectedModelHash = hashTowerModel(before);
+      const legacyCid = "ipab://local/d1";
+
+      await expect(
+        session.apply("put_deliverable", {
+          expectedModelHash,
+          layerId: "l1-brief",
+          bundleCid: legacyCid,
+        }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      await expect(
+        session.apply("put_blueprint", {
+          expectedModelHash,
+          bundleCid: " IPAB://local/blueprint",
+        }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      await expect(
+        session.query("read_layer_preview", { bundleCid: legacyCid }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      expect(session.model).toEqual(before);
+      expect(await session.save()).toEqual({
+        status: "unchanged",
+        bundleCid: "bafy-tower-init",
+        revision: 0,
+      });
+      expect(readTarget).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+
+      const missingCid = (await encodeSchema(NOTE_SCHEMA)).cid.toString();
+      await session.apply("put_deliverable", {
+        expectedModelHash,
+        layerId: "l1-brief",
+        bundleCid: missingCid,
+      });
+      const saved = await session.save();
+      if (saved.status !== "saved") {
+        throw new Error(`Expected saved, received ${saved.status}`);
+      }
+      const reopened = await createViewerSession({
+        viewer: env.editor,
+        bundleCid: saved.bundleCid,
+        storage: env.storage,
+      });
+      expect(reopened.model.deliverables["l1-brief"]).toMatchObject({
+        bundleCid: missingCid,
+        inlined: false,
+      });
+      await reopened.close();
+      await session.close();
+    });
 
     it("exposes streamlined v3 toolset without record_supervisor_acceptance, supports dual focus, put_blueprint, update_blueprint materialization, unified confirm_consensus, and lossless save/reopen", async () => {
       expect(await supportedTypes(towerViewer)).toHaveLength(1);
@@ -2502,6 +2565,13 @@ describe(
         quotaSession.query("embed_open", {
           kind: "target",
           target: " ipab://local/deliverables/d1",
+        }),
+      ).rejects.toThrow(/Unsupported target URI scheme/);
+      await expect(
+        quotaSession.query("embed_open", {
+          kind: "target",
+          target: cid,
+          appCid: "ipab://local/apps/editor",
         }),
       ).rejects.toThrow(/Unsupported target URI scheme/);
       await expect(

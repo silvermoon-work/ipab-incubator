@@ -482,6 +482,43 @@ describe(
       await spyCodec.load(makeReader("bafy-tower-v3", v3Files), {});
       expect(vfsGetSpy).not.toHaveBeenCalled();
 
+      for (const [path, field] of [
+        ["blueprint/meta.yaml", "bundleCid"],
+        ["deliverables/l1-brief/meta.yaml", "bundleCid"],
+        ["blueprint/meta.yaml", "editorAppCid"],
+      ] as const) {
+        const meta = parseYaml(v3Files.get(path)!) as Record<string, unknown>;
+        const invalidFiles = new Map(v3Files);
+        invalidFiles.set(
+          path,
+          encodeYaml({
+            ...meta,
+            ...(field === "bundleCid" ? { inlined: false } : {}),
+            [field]: "ipab://local/d1",
+          }),
+        );
+        await expect(
+          spyCodec.load(makeReader("bafy-tower-v3", invalidFiles), {}),
+        ).rejects.toThrow(
+          new RegExp(`${field}[\\s\\S]*Unsupported target URI scheme`),
+        );
+      }
+      const invalidBlueprint = new Map(v3Files);
+      invalidBlueprint.set(
+        `${bpSlotPath}/blueprint.yaml`,
+        encodeYaml({
+          ...bpV1,
+          layers: bpV1.layers.map((layer) => ({
+            ...layer,
+            embed: { appCid: "ipab://local/apps/editor" },
+          })),
+        }),
+      );
+      await expect(
+        spyCodec.load(makeReader("bafy-tower-v3", invalidBlueprint), {}),
+      ).rejects.toThrow(/appCid[\s\S]*Unsupported target URI scheme/);
+      expect(vfsGetSpy).not.toHaveBeenCalled();
+
       // 2. Reject v2 tower fixture cleanly
       const v2Files = new Map<string, Uint8Array>([
         [

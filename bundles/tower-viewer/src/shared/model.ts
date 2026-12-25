@@ -1,12 +1,24 @@
 import { z } from "zod";
 
+function isRetiredTarget(target: string): boolean {
+  return /^ipab:/i.test(target.trim());
+}
+
+export const targetCidSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (target) => !isRetiredTarget(target),
+    "Unsupported target URI scheme. Provide a CID, not an ipab: URI.",
+  );
+
 export const singleTreeTargetSchema = z
   .string()
   .trim()
   .min(1)
   .refine(
     (target) =>
-      !/^ipab:/i.test(target) &&
+      !isRetiredTarget(target) &&
       (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target) ||
         target.startsWith("ipfs://")),
     "Unsupported target URI scheme. Use a single-tree path, CID, or ipfs:// CID reference.",
@@ -16,7 +28,7 @@ export const embedOpenInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("target"),
     target: singleTreeTargetSchema,
-    appCid: z.string().min(1).nullable().optional(),
+    appCid: targetCidSchema.nullable().optional(),
     newSession: z.boolean().optional(),
     viewUri: z.string().min(1).nullable().optional(),
     readOnly: z.boolean().optional(),
@@ -80,7 +92,7 @@ export function extractSlotFromActivePath(
 
 export const layerEmbedHintsSchema = z
   .object({
-    appCid: z.string().min(1).optional(),
+    appCid: targetCidSchema.optional(),
     viewUri: z.string().min(1).optional(),
     defaultReadOnly: z.boolean().optional(),
   })
@@ -124,9 +136,9 @@ export const blueprintSlotMetaSchema = z
     kind: z.literal("tower-blueprint-meta"),
     version: z.literal(3),
     activeBundlePath: z.string().min(1).optional(),
-    bundleCid: z.string().min(1),
+    bundleCid: targetCidSchema,
     inlined: z.boolean(),
-    editorAppCid: z.string().min(1).optional(),
+    editorAppCid: targetCidSchema.optional(),
     targetUri: singleTreeTargetSchema.optional(),
     updatedAt: z.string().min(1).optional(),
     updatedBy: z.enum(["director", "supervisor", "embedded_app"]).optional(),
@@ -183,7 +195,7 @@ export const layerDeliverableMetaSchema = z
     version: z.literal(3),
     layerId: layerIdSchema,
     activeBundlePath: z.string().min(1).optional(),
-    bundleCid: z.string().min(1).optional(),
+    bundleCid: targetCidSchema.optional(),
     inlined: z.boolean(),
     targetUri: singleTreeTargetSchema.optional(),
     title: z.string().min(1).max(200).optional(),
