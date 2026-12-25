@@ -34,12 +34,19 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
         });
         const title = 'Report with "quotes"';
         const render = async (file: string): Promise<string> =>
-          engine.parseAndRender(
-            (
-              await work.readBundleFile(templateCid, `project/${file}.liquid`)
-            ).toString("utf8"),
-            { name: title, description: "" },
-          );
+          z
+            .string()
+            .parse(
+              await engine.parseAndRender(
+                (
+                  await work.readBundleFile(
+                    templateCid,
+                    `project/${file}.liquid`,
+                  )
+                ).toString("utf8"),
+                { name: title, description: "" },
+              ),
+            );
         const bugJson = await render("bug.json");
         expect(bugSchema.parse(JSON.parse(bugJson)).title).toBe(title);
         await writeFile(join(rendered, "bug.json"), bugJson);
