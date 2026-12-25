@@ -72,10 +72,11 @@ From the repository root, select the local workbench with `IPAB_STATE_DIR`.
 After registering the App and binding the exact type (below), open the sample:
 
 ```sh
-ipab exec bug -- CONTENT_CID
+ipab exec bug -- --app-cid APP_CID CONTENT_CID
 ```
 
-Use `cid` from `ipab --json bundle inspect /examples/bug` as `CONTENT_CID`.
+Use `cid` from `ipab --json bundle inspect /examples/bug` as `CONTENT_CID` and
+from `ipab --json app inspect bug` as `APP_CID`.
 
 The browser is read-only: it renders title, product/version, priority, severity,
 environment, ordered steps, expected/actual results and image/video evidence. It

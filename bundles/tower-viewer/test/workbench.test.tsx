@@ -1013,7 +1013,7 @@ describe("read-only Tower Viewer", { tags: ["mock"] }, () => {
         ?.getAttribute("data-ipab-excerpt"),
     ).toBe("Preview description");
     expect(container.textContent).toContain(
-      "ipab exec app-note -- deliverable-1",
+      "ipab exec app-note -- --app-cid app-note deliverable-1",
     );
     expect(container.textContent).not.toContain("IPAB_SESSION_EMBED_ALLOWLIST");
     const writeText = vi.fn(() => Promise.resolve());

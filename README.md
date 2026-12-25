@@ -41,8 +41,10 @@ host and Bundle tooling.
 For local operations select the workbench with `IPAB_STATE_DIR` or the CLI
 global `--state-dir` option. Use single-tree paths to store or look up content.
 The pinned CLI's `open` does not pass the content CID in App arguments; launch
-these Apps with `ipab exec APP -- CONTENT_CID`. Authority URIs are not workbench
-selectors or aliases for paths.
+these Apps with `ipab exec APP -- CONTENT_CID`. MCP Viewers also need
+`--app-cid APP_CID` as an App argument before the content CID so they can read
+their packaged UI. Authority URIs are not workbench selectors or aliases for
+paths.
 
 The migrated App Bundles run under Kernel ABI 1.0.0 (`runKernelApp` +
 `KernelClient`). Viewer SDK bundles (`bug-viewer`, `weekly-draft-viewer`,

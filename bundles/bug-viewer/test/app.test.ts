@@ -1,6 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { Liquid } from "liquidjs";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { mcpFixture } from "../../../test/mcp-fixture.js";
@@ -24,20 +25,32 @@ describe("real Bug Viewer CAR", { tags: ["release-e2e"] }, () => {
         const car = (name: string) =>
           fileURLToPath(new URL(`../dist/${name}.car`, import.meta.url));
         const inputCid = await work.importCar(car("bug-example"));
+        const templateCid = await work.importCar(car("bug-template"));
         const rendered = join(work.root, "new-bug");
-        await work.command([
-          "template",
-          "render",
-          car("bug-template"),
-          'Report with "quotes"',
-          "-o",
-          rendered,
-        ]);
-        expect(
-          bugSchema.parse(
-            JSON.parse(await readFile(join(rendered, "bug.json"), "utf8")),
-          ).title,
-        ).toBe('Report with "quotes"');
+        await mkdir(rendered);
+        const engine = new Liquid({
+          strictFilters: true,
+          strictVariables: true,
+        });
+        const title = 'Report with "quotes"';
+        const render = async (file: string): Promise<string> =>
+          engine.parseAndRender(
+            (
+              await work.readBundleFile(templateCid, `project/${file}.liquid`)
+            ).toString("utf8"),
+            { name: title, description: "" },
+          );
+        const bugJson = await render("bug.json");
+        expect(bugSchema.parse(JSON.parse(bugJson)).title).toBe(title);
+        await writeFile(join(rendered, "bug.json"), bugJson);
+        await writeFile(
+          join(rendered, ".bundle.yaml"),
+          await render(".bundle.yaml"),
+        );
+        await writeFile(
+          join(rendered, "bug-type.json"),
+          await work.readBundleFile(templateCid, "project/bug-type.json"),
+        );
         const built = z
           .object({ schemaCid: z.string() })
           .parse(

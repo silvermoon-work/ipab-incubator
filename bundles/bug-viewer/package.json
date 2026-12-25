@@ -32,6 +32,7 @@
     "@types/jsdom": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "jsdom": "catalog:",
+    "liquidjs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "esbuild": "catalog:"

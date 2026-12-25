@@ -14,25 +14,25 @@ pnpm exec turbo run build --filter=@ipab/tower-viewer
 执行下列命令。已有同名路径或绑定时，核对当前 CID 后用 `--expect` 更新，
 不要盲目覆盖。
 
-启动宿主前，将 `IPAB_KERNEL_BIN` 指向工作区锁定的 Kernel 0.3.1-rc.0
-可执行文件；可从仓库根目录用下列命令取得其路径。CLI 自带的 Kernel
-0.3.0 不会将重估样例识别为 Bundle。
-
-```sh
-node --input-type=module -e "import { resolveKernelBinaryPath } from '@ipab/kernel'; console.log(resolveKernelBinaryPath())"
-```
+重估样例的原始 CAR 包含嵌入演示数据；直接导入后，当前 Kernel 将其识别为
+目录而非 Bundle。先将样例导入临时树路径、导出至新的本地目录，再用当前 CLI
+构建可绑定的根 Bundle。以下示例保留原始 CAR 不变：
 
 ```sh
 ipab app set tower-viewer ./bundles/tower-viewer/dist/app.car
-ipab fs set /towers/hetero-demo ./bundles/tower-viewer/dist/samples/tower-hetero-demo.car
-ipab fs set /towers/hetero-reeval ./bundles/tower-viewer/dist/samples/tower-hetero-reeval.car
+ipab fs set /staging/hetero-reeval ./bundles/tower-viewer/dist/samples/tower-hetero-reeval.car
+ipab fs get /staging/hetero-reeval -o ./tower-export
+ipab bundle build ./tower-export --output ./tower-rebuilt.car
+ipab fs set /towers/hetero-reeval ./tower-rebuilt.car
 ipab --json bundle inspect /towers/hetero-reeval
 ipab binding set TOWER_SCHEMA_CID tower-viewer
-ipab exec tower-viewer -- CONTENT_CID
+ipab binding resolve /towers/hetero-reeval
+ipab exec tower-viewer -- --app-cid APP_CID CONTENT_CID
 ```
 
-用检查结果的 `schemaCid` 设置绑定，用 `cid` 作为 `CONTENT_CID`。
-常规样例同理，从 `/towers/hetero-demo` 获取内容 CID。命令只操作所选工作台，
+用内容检查结果的 `schemaCid` 设置绑定，用 `cid` 作为 `CONTENT_CID`；
+将 `app set` 返回的 CID 用作 `APP_CID`。常规样例可将 `hetero-reeval`
+替换为 `hetero-demo` 并使用不同的本地导出路径。命令只操作所选工作台，
 不发布内容。打开 App 仍须满足本地宿主的 Trust 策略。
 
 ## 验收

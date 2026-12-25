@@ -18,11 +18,11 @@ Select the local workbench with `IPAB_STATE_DIR`, then register the generated
 CARs from the repository root:
 
 ```powershell
-ipab app set weekly-draft .\bundles\weekly-draft-viewer\dist\app.car
+$app = ipab --json app set weekly-draft .\bundles\weekly-draft-viewer\dist\app.car | ConvertFrom-Json
 ipab fs set /drafts/weekly .\bundles\weekly-draft-viewer\dist\draft.car
 $draft = ipab --json bundle inspect /drafts/weekly | ConvertFrom-Json
 ipab binding set $draft.schemaCid weekly-draft
-ipab exec weekly-draft -- $draft.cid
+ipab exec weekly-draft -- --app-cid $app.cid $draft.cid
 ```
 
 The browser displays the draft, attribution, source link, attachments and live

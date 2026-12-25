@@ -90,12 +90,12 @@ ipab app set uml ./bundles/uml-viewer/dist/app.car
 ipab fs set /examples/order-checkout ./bundles/uml-viewer/dist/samples/order-checkout.car
 ipab --json bundle inspect /examples/order-checkout
 ipab binding set UML_SCHEMA_CID uml
-ipab exec uml -- CONTENT_CID
+ipab exec uml -- --app-cid APP_CID CONTENT_CID
 ```
 
 Use `schemaCid` as `UML_SCHEMA_CID` and `cid` as `CONTENT_CID` from the
-inspection. Agent `save` returns a content CID; it does not publish or move the
-sample path.
+inspection. Use `cid` from `ipab --json app inspect uml` as `APP_CID`. Agent
+`save` returns a content CID; it does not publish or move the sample path.
 
 ## Build & Test
 

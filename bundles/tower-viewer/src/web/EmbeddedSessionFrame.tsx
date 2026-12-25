@@ -258,7 +258,7 @@ export function EmbeddedSessionFrame({
   const effectivePreview =
     previewCard ?? deliverableInspection?.preview ?? null;
   const openCommand = resolvedAppCid
-    ? `ipab exec ${resolvedAppCid} -- ${bundleCid}`
+    ? `ipab exec ${resolvedAppCid} -- --app-cid ${resolvedAppCid} ${bundleCid}`
     : `ipab binding resolve ${bundleCid}`;
 
   // Hot-update fullscreen height on window.resize without reopening child session
